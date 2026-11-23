@@ -8,7 +8,9 @@ Rust مناسب لبناء compiler لما يقدمه من أنواع وأدوا
 
 ## تدفق المترجم المستهدف
 
-`source -> lexer/source map -> parser -> AST -> name/type/flow checks -> effect checks -> HIR -> backend -> runtime/capability boundary`
+`source -> lexer/source map -> parser -> AST -> name/type/flow/result/contract checks -> [effect checks] -> typed HIR -> Rust backend -> runtime/capability boundary`
+
+المنفذ حالياً كل ما سبق ما عدا effect checks وruntime capability boundary. الـbackend يقرأ HIR فقط.
 
 المراحل المفقودة لا تُعرض في واجهة CLI كأنها منفذة. parser السطري الحالي انتقال مؤقت إلى grammar المعيارية؛ ويجب أن تتبع أي توسعة قواعد `docs/irq-0.1-language-spec.md` وتحدّث `implemented-subset.ebnf` والاختبارات.
 
@@ -18,9 +20,9 @@ Rust مناسب لبناء compiler لما يقدمه من أنواع وأدوا
 
 تصريحات `reads/writes` لا تمنع النظام من الوصول إلى الموارد. عند إضافة IO، نحتاج تحليل آثار ساكن عابر للاستدعاءات **و**تمرير capabilities صريحة وإنفاذاً عند runtime/OS. لا يوصف التقرير الساكن بأنه sandbox. حماية المسارات والروابط الرمزية وTOCTOU وحدود CPU/ذاكرة/وقت شروط قبل ادعاء العزل.
 
-## العقود والنتائج
+## العقود والنتائج (IRQ 0.2)
 
-`requires` و`ensures` annotations غير فعّالة حالياً؛ لا يوجد SMT أو runtime contract evaluator. نتيجة `Result` المصدرية و`try/ok/err/match` معرفة في المواصفة كهدف لكن غير منفذة في compiler الحالي. لا يساوي `Result` الداخلي في Rust backend نظام الأخطاء المصدرّي الكامل.
+`requires`/`ensures` يُفحص نوعهما ساكناً، ويولّد الـbackend لهما wrapper يفحصهما وقت التشغيل ويوقف البرنامج بـ`ContractViolation` عند الفشل. هذا ليس إثباتاً. `T | err(...)` و`ok/err/try/match` منفذة. تمثيلها في Rust: الدالة غير القابلة للفشل تصبح `Result<T, IrqTrap>`، والقابلة للفشل `Result<Result<T, IrqError>, IrqTrap>`، فيبقى الـtrap منفصلاً عن الخطأ المعلن.
 
 ## معايير قبول المعمارية
 

@@ -1,0 +1,10 @@
+mod digit_sum
+
+pub fn digit_sum(n: u64) -> u64
+  body:
+    let mut rest: u64 = n
+    let mut sum: u64 = 0
+    while rest > 0:
+      sum = sum + rest % 10
+      rest = rest / 10
+    return sum

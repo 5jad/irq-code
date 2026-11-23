@@ -11,25 +11,51 @@
 
 ## مراحل المترجم
 
-`source -> lexer -> parser -> AST -> name/type checks -> typed HIR (initial) -> Rust backend -> rustc`
+`source -> lexer -> parser -> AST -> name/type/result/contract checks -> typed HIR -> Rust backend -> rustc`
 
-هذا هو مسار `irq check` الحالي، بما فيه lowering أولي إلى typed HIR. لا يزال Rust backend يولّد كود الـsubset مباشرة من AST؛ HIR الكامل وتحليل effects وتوليد backend منه مؤجلة.
+الـRust backend يولّد الكود من typed HIR. العقود (`requires`/`ensures`) تُفرض وقت التشغيل، لكنها لا تُثبت ساكناً.
 
-العقود والتحقق الرمزي مرحلة لاحقة منفصلة. لا ندّعي إثباتها في MVP قبل تعريف المنطق المدعوم واختباره.
+## ما الجديد في IRQ 0.2
+
+```irq
+mod demo
+
+pub fn parse_digit(code: u32) -> u32 | err(NotADigit)
+  body:
+    if code >= 48 and code <= 57:
+      return ok(code - 48)
+    else:
+      return err(NotADigit)
+
+pub fn clamp(value: i32, low: i32, high: i32) -> i32
+  requires: low <= high
+  ensures: result >= low and result <= high
+  body:
+    if value < low:
+      return low
+    else:
+      if value > high:
+        return high
+      else:
+        return value
+```
+
+- أخطاء صريحة `T | err(...)` مع `ok`، `err`، `try`، و`match` شامل. يرفض المترجم أي نتيجة قابلة للفشل لم تُعالج.
+- `checked_add/sub/mul/div/rem` لاسترداد الفيضان. العمليات العادية تتوقف بـtrap بدل الالتفاف الصامت.
+- عقود تُفرض وقت التشغيل، وأقسام التوقيع اختيارية ما عدا `body:`.
+- `irq run file.irq fn args...` يشغّل الدالة ويطبع JSON. `irq prompt` يطبع دليل كتابة IRQ للنماذج.
+- benchmark في [`bench/`](bench/README.md) لقياس هل تكتب النماذج IRQ أصح من Python وRust. **هذا هو السؤال الذي يقرر مستقبل المشروع.**
 
 ## وثائق التصميم والبحث
 
-- [المواصفة المعيارية لـIRQ 0.1](docs/irq-0.1-language-spec.md)
-- [TODO وخارطة المراحل](TODO.md)
-- [TODO 2 — سجل النواقص المتبقية وبوابات الإكمال](TODO2.md)
-- [ملخص نطاق التنفيذ الحالي](docs/irq-mvp-spec.md)
-- [قواعد EBNF للـsubset المنفذ حالياً](docs/implemented-subset.ebnf)
-- [بحث أخطاء الكود المولد ومخاطره الأمنية](docs/ai-code-risk-research.md)
+- [خارطة المراحل](TODO.md)
+- [تغييرات IRQ 0.2](docs/irq-0.2-changes.md)، وهي تعدّل [المواصفة المعيارية لـIRQ 0.1](docs/irq-0.1-language-spec.md)
+- [دليل IRQ للنماذج](docs/llm/irq-llm-guide.md)
+- [قواعد EBNF للـsubset المنفذ](docs/implemented-subset.ebnf)
+- [سجل القرارات](docs/decisions.md)
+- [بحث أخطاء الكود المولّد ومخاطره](docs/ai-code-risk-research.md)
 - [عقد كتابة IRQ بواسطة نماذج AI](docs/ai-authoring-contract.md)
-- [سياسة MSRV والتبعيات](docs/dependency-policy.md)
-- [صيغة المشروع التجريبية وتحميل irq.toml](docs/project-format.md)
-- [حالة HIR وحدود نموذج الملكية](docs/hir-and-ownership.md)
-- [JSON Schema للتشخيصات](docs/diagnostic.schema.json)
+- [المعمارية](docs/architecture.md)، [HIR والملكية](docs/hir-and-ownership.md)، [صيغة المشروع](docs/project-format.md)، [سياسة التبعيات](docs/dependency-policy.md)، [JSON Schema للتشخيصات](docs/diagnostic.schema.json)
 
 ## بناء المشروع
 
@@ -42,6 +68,10 @@ cargo run -p irq -- check-project ./my-project
 cargo run -p irq -- check examples/if_mixed_return.irq
 cargo run -p irq -- check examples/integer_boundaries.irq
 cargo run -p irq -- check examples/strings.irq
+cargo run -p irq -- check examples/results.irq
+cargo run -p irq -- run examples/results.irq safe_mul 18446744073709551615 2
+cargo run -p irq -- prompt
+python3 bench/run.py --lang irq --solutions bench/reference/irq
 cargo run -p irq -- check examples/while_count.irq
 cargo run -p irq -- fmt examples/hello.irq > /tmp/hello.formatted.irq
 cargo run -p irq -- emit-rust examples/checked_arithmetic.irq > /tmp/checked_arithmetic.rs
@@ -53,33 +83,12 @@ cargo run -p irq -- build examples/checked_arithmetic.irq /tmp/libchecked_arithm
 
 ## الحالة الحالية
 
-- الحد الأدنى لإصدار Rust هو 1.88.0، مثبت في `rust-toolchain.toml`. إعداد GitHub Actions يستهدف Linux وWindows وmacOS؛ نجاح تشغيل runners البعيدة لم يُثبت بعد. تبعية runtime للكومبايلر/CLI صفر، و`serde_json` للاختبارات فقط.
-- أخطاء lexer/parser/typecheck وI/O/backend التي يخرجها CLI تستخدم رموزاً ثابتة وغلاف JSON موثقاً. SourceMap يحتفظ بملفات متعددة وإزاحات byte UTF-8 وأعمدة Unicode scalar؛ أوامر build/codegen تعمل على ملف واحد، و`check-project` يفحص مصادر المشروع كل وحدة على حدة.
-- اختبارات التكامل تغطي compile-pass وcompile-fail، واختبارات lexer/parser تشمل deterministic fuzz-smoke ومدخلات حجم/تعشيق كبيرة. هذه ليست بديلاً عن حملة cargo-fuzz طويلة المدة.
-
-- يعمل lexer ويحوّل الرموز مع إزاحات byte-accurate لـUTF-8، وله اختبارات عربية للمواقع والأخطاء.
-- يعمل parser أولي يتحقق من اسم الوحدة ورأس الدالة والأقسام، ويبني AST لـ`let`, الإسناد و`return` مع subset من التعبيرات.
-- يدعم string literals UTF-8 من نوع `str` مع `\n`, `\t`, `\r`, `\"`, و`\\`.
-- يدعم parser استدعاءات الدوال المحلية البسيطة، ويفحص وجودها وأنواع/عدد معاملاتها.
-- يرفض سلاسل المقارنة المتتابعة وفق EBNF، ويدعم `irq fmt` كتطبيع محافظ للنهايات والمسافات الخارجية؛ لا يعيد formatter صياغة expressions.
-- أخطاء parsing داخل تعبيرات الأسطر تعرض absolute UTF-8 byte spans؛ spans لكل AST node وأخطاء structural ذات token ranges ما زالت غير مكتملة.
-- أضيفت حزمة `irq-project` لتحميل قائمة مصادر متعددة من `irq.toml` بصيغة manifest محدودة والتحقق من حدود المسارات وتكرار أسماء الوحدات. أمر `irq check-project` يفحص parse/type/HIR لكل وحدة ويصدر diagnostics مرتبطة بملفها؛ لا ينفذ `use` أو حل الأسماء والخصوصية بين الوحدات.
-- يدعم `if/else` المتداخل بشرط `bool` وتصريحات/إسنادات محلية بنطاق مستقل. يمكن للفرعين الرجوع أو الاستمرار، كما يمكن لمسار واحد أن يرجع والآخر يكمل بشرط أن يصل الأخير لاحقاً إلى `return`.
-- يدعم `while` بشرط `bool` وكتلة متداخلة، ويعيد backend تقييم الشرط في كل دورة. الحلقة قد لا تعمل مطلقاً، فلا تُعدّ دليلاً على رجوع الدالة؛ `break` و`for` وتحليل invariants/control-flow الكامل غير متاحة.
-- لا تزال `match` والحقول والمجموعات غير مدعومة في parser الحالي.
-- يوجد فاحص أنواع أولي للأنواع scalar والمتغيرات والإسناد وقيمة `return`؛ ليس نظام أنواع كاملاً.
-- يفحص المجال العددي للثوابت بحسب النوع المتوقع ويرفض القسمة أو باقي القسمة على صفر الثابتة؛ Rust backend يستخدم `checked_*` للحساب و`%` ويرجع `IrqRuntimeError` عند overflow أو القسمة/باقي القسمة الديناميكي على صفر.
-- `irq check` يشغّل parse وفاحص الأنواع scalar وشرط/جسم `while` للـsubset ويرجع JSON يذكر ما فُحص وما لم يُفحص.
-- `irq check-project <dir>` يقرأ manifest المشروع، ويفحص كل مصدر على حدة، ويذكر فحوص الوحدات المتعددة غير المنفذة صراحةً في JSON.
-- `irq emit-rust` يرفض الملف إذا فشل parse/typecheck ثم يولّد Rust مستقلاً للـsubset.
-- `irq build <file.irq> <output.rlib>` يشغّل `rustc` تلقائياً ويخرج مكتبة Rust للـsubset؛ لا ينشئ executable ولا يشغّل البرنامج. يترجم إلى ملف مؤقت بجانب الهدف ثم يستبدل الناتج بعد نجاح الترجمة فقط.
-- **لا يثبت العقود ولا يفحص الآثار ولا يدعم كل IRQ أو يعزل البرنامج المولد.**
-- المواصفة المعيارية لـIRQ 0.1 تفصل بوضوح القرارات المحسومة عن الميزات التي لم ينفذها compiler بعد.
-
-مثال تشغيل:
+- المترجم ينفذ IRQ 0.2 كما في `docs/implemented-subset.ebnf`. لا توجد بعد: collections، structs، تحويلات عددية، وحدات متعددة، IO، أو إثبات ساكن للعقود.
+- الحد الأدنى لإصدار Rust هو 1.88.0. لا توجد تبعيات وقت تشغيل للمترجم.
+- إعداد CI موجود، لكن نجاح runners البعيدة لم يُثبت بعد.
+- **لا يثبت المترجم صحة العقود، ولا يفحص الآثار، ولا يعزل البرنامج المولّد.** العقود فحوص وقت تشغيل فقط.
 
 ```sh
-cargo run -p irq -- check examples/hello.irq
+cargo run -p irq -- run examples/results.irq two_digits 52 55
+# {"status":"ok","value":47}
 ```
-
-# irq-code

@@ -1,0 +1,1810 @@
+{
+ "version": 1,
+ "tasks": [
+  {
+   "name": "gcd",
+   "params": [
+    [
+     "a",
+     "u64"
+    ],
+    [
+     "b",
+     "u64"
+    ]
+   ],
+   "returns": "u64",
+   "errors": [],
+   "description": "Return the greatest common divisor of a and b. gcd(0, 0) is 0 and gcd(x, 0) is x.",
+   "tests": [
+    {
+     "args": [
+      48,
+      18
+     ],
+     "ok": 6
+    },
+    {
+     "args": [
+      0,
+      0
+     ],
+     "ok": 0
+    },
+    {
+     "args": [
+      0,
+      7
+     ],
+     "ok": 7
+    },
+    {
+     "args": [
+      7,
+      0
+     ],
+     "ok": 7
+    },
+    {
+     "args": [
+      17,
+      13
+     ],
+     "ok": 1
+    },
+    {
+     "args": [
+      18446744073709551615,
+      18446744073709551615
+     ],
+     "ok": 18446744073709551615
+    },
+    {
+     "args": [
+      9223372036854775808,
+      4611686018427387904
+     ],
+     "ok": 4611686018427387904
+    },
+    {
+     "args": [
+      1071,
+      462
+     ],
+     "ok": 21
+    }
+   ]
+  },
+  {
+   "name": "lcm",
+   "params": [
+    [
+     "a",
+     "u64"
+    ],
+    [
+     "b",
+     "u64"
+    ]
+   ],
+   "returns": "u64",
+   "errors": [
+    "Overflow"
+   ],
+   "description": "Return the least common multiple of a and b. If either is 0 the result is 0. If the result does not fit in u64, fail with Overflow.",
+   "tests": [
+    {
+     "args": [
+      4,
+      6
+     ],
+     "ok": 12
+    },
+    {
+     "args": [
+      0,
+      5
+     ],
+     "ok": 0
+    },
+    {
+     "args": [
+      5,
+      0
+     ],
+     "ok": 0
+    },
+    {
+     "args": [
+      21,
+      6
+     ],
+     "ok": 42
+    },
+    {
+     "args": [
+      4294967296,
+      4294967297
+     ],
+     "err": "Overflow"
+    },
+    {
+     "args": [
+      4294967296,
+      2147483648
+     ],
+     "ok": 4294967296
+    },
+    {
+     "args": [
+      18446744073709551615,
+      1
+     ],
+     "ok": 18446744073709551615
+    },
+    {
+     "args": [
+      18446744073709551615,
+      2
+     ],
+     "err": "Overflow"
+    }
+   ]
+  },
+  {
+   "name": "is_prime",
+   "params": [
+    [
+     "n",
+     "u64"
+    ]
+   ],
+   "returns": "bool",
+   "errors": [],
+   "description": "Return true if n is a prime number. 0 and 1 are not prime. Must be fast for n up to 10^12.",
+   "tests": [
+    {
+     "args": [
+      0
+     ],
+     "ok": false
+    },
+    {
+     "args": [
+      1
+     ],
+     "ok": false
+    },
+    {
+     "args": [
+      2
+     ],
+     "ok": true
+    },
+    {
+     "args": [
+      3
+     ],
+     "ok": true
+    },
+    {
+     "args": [
+      4
+     ],
+     "ok": false
+    },
+    {
+     "args": [
+      97
+     ],
+     "ok": true
+    },
+    {
+     "args": [
+      561
+     ],
+     "ok": false
+    },
+    {
+     "args": [
+      7919
+     ],
+     "ok": true
+    },
+    {
+     "args": [
+      1000000007
+     ],
+     "ok": true
+    },
+    {
+     "args": [
+      999999999989
+     ],
+     "ok": true
+    },
+    {
+     "args": [
+      1000000000000
+     ],
+     "ok": false
+    }
+   ]
+  },
+  {
+   "name": "fib",
+   "params": [
+    [
+     "n",
+     "u32"
+    ]
+   ],
+   "returns": "u32",
+   "errors": [
+    "Overflow"
+   ],
+   "description": "Return the n-th Fibonacci number with fib(0) = 0 and fib(1) = 1. If it does not fit in u32, fail with Overflow.",
+   "tests": [
+    {
+     "args": [
+      0
+     ],
+     "ok": 0
+    },
+    {
+     "args": [
+      1
+     ],
+     "ok": 1
+    },
+    {
+     "args": [
+      2
+     ],
+     "ok": 1
+    },
+    {
+     "args": [
+      10
+     ],
+     "ok": 55
+    },
+    {
+     "args": [
+      30
+     ],
+     "ok": 832040
+    },
+    {
+     "args": [
+      47
+     ],
+     "ok": 2971215073
+    },
+    {
+     "args": [
+      48
+     ],
+     "err": "Overflow"
+    },
+    {
+     "args": [
+      100
+     ],
+     "err": "Overflow"
+    }
+   ]
+  },
+  {
+   "name": "factorial",
+   "params": [
+    [
+     "n",
+     "u64"
+    ]
+   ],
+   "returns": "u64",
+   "errors": [
+    "Overflow"
+   ],
+   "description": "Return n! (0! is 1). If the result does not fit in u64, fail with Overflow.",
+   "tests": [
+    {
+     "args": [
+      0
+     ],
+     "ok": 1
+    },
+    {
+     "args": [
+      1
+     ],
+     "ok": 1
+    },
+    {
+     "args": [
+      5
+     ],
+     "ok": 120
+    },
+    {
+     "args": [
+      20
+     ],
+     "ok": 2432902008176640000
+    },
+    {
+     "args": [
+      21
+     ],
+     "err": "Overflow"
+    },
+    {
+     "args": [
+      25
+     ],
+     "err": "Overflow"
+    }
+   ]
+  },
+  {
+   "name": "digit_sum",
+   "params": [
+    [
+     "n",
+     "u64"
+    ]
+   ],
+   "returns": "u64",
+   "errors": [],
+   "description": "Return the sum of the decimal digits of n.",
+   "tests": [
+    {
+     "args": [
+      0
+     ],
+     "ok": 0
+    },
+    {
+     "args": [
+      7
+     ],
+     "ok": 7
+    },
+    {
+     "args": [
+      12345
+     ],
+     "ok": 15
+    },
+    {
+     "args": [
+      18446744073709551615
+     ],
+     "ok": 87
+    },
+    {
+     "args": [
+      10000000000000000000
+     ],
+     "ok": 1
+    }
+   ]
+  },
+  {
+   "name": "reverse_digits",
+   "params": [
+    [
+     "n",
+     "u64"
+    ]
+   ],
+   "returns": "u64",
+   "errors": [
+    "Overflow"
+   ],
+   "description": "Return the number formed by reversing the decimal digits of n (leading zeros vanish, so 120 becomes 21). If the reversed number does not fit in u64, fail with Overflow.",
+   "tests": [
+    {
+     "args": [
+      0
+     ],
+     "ok": 0
+    },
+    {
+     "args": [
+      120
+     ],
+     "ok": 21
+    },
+    {
+     "args": [
+      12345
+     ],
+     "ok": 54321
+    },
+    {
+     "args": [
+      1000000000000000000
+     ],
+     "ok": 1
+    },
+    {
+     "args": [
+      9000000000000000001
+     ],
+     "ok": 1000000000000000009
+    },
+    {
+     "args": [
+      18446744073709551615
+     ],
+     "err": "Overflow"
+    },
+    {
+     "args": [
+      1999999999999999999
+     ],
+     "ok": 9999999999999999991
+    }
+   ]
+  },
+  {
+   "name": "is_palindrome_number",
+   "params": [
+    [
+     "n",
+     "u64"
+    ]
+   ],
+   "returns": "bool",
+   "errors": [],
+   "description": "Return true if the decimal digits of n read the same forwards and backwards. Must work for every u64.",
+   "tests": [
+    {
+     "args": [
+      0
+     ],
+     "ok": true
+    },
+    {
+     "args": [
+      7
+     ],
+     "ok": true
+    },
+    {
+     "args": [
+      121
+     ],
+     "ok": true
+    },
+    {
+     "args": [
+      123
+     ],
+     "ok": false
+    },
+    {
+     "args": [
+      1221
+     ],
+     "ok": true
+    },
+    {
+     "args": [
+      10
+     ],
+     "ok": false
+    },
+    {
+     "args": [
+      18446744073709551615
+     ],
+     "ok": false
+    },
+    {
+     "args": [
+      18446744066044764481
+     ],
+     "ok": true
+    }
+   ]
+  },
+  {
+   "name": "collatz_steps",
+   "params": [
+    [
+     "n",
+     "u64"
+    ]
+   ],
+   "returns": "u64",
+   "errors": [
+    "InvalidInput",
+    "Overflow"
+   ],
+   "description": "Return how many Collatz steps it takes n to reach 1 (if n is even, n becomes n / 2; otherwise n becomes 3n + 1). collatz_steps(1) is 0. n = 0 fails with InvalidInput. If a step would exceed u64, fail with Overflow.",
+   "tests": [
+    {
+     "args": [
+      1
+     ],
+     "ok": 0
+    },
+    {
+     "args": [
+      0
+     ],
+     "err": "InvalidInput"
+    },
+    {
+     "args": [
+      2
+     ],
+     "ok": 1
+    },
+    {
+     "args": [
+      3
+     ],
+     "ok": 7
+    },
+    {
+     "args": [
+      27
+     ],
+     "ok": 111
+    },
+    {
+     "args": [
+      97
+     ],
+     "ok": 118
+    },
+    {
+     "args": [
+      18446744073709551615
+     ],
+     "err": "Overflow"
+    },
+    {
+     "args": [
+      9223372036854775808
+     ],
+     "ok": 63
+    }
+   ]
+  },
+  {
+   "name": "int_sqrt",
+   "params": [
+    [
+     "n",
+     "u64"
+    ]
+   ],
+   "returns": "u64",
+   "errors": [],
+   "description": "Return the largest integer r such that r * r <= n. Must be fast and correct for every u64, including the maximum.",
+   "tests": [
+    {
+     "args": [
+      0
+     ],
+     "ok": 0
+    },
+    {
+     "args": [
+      1
+     ],
+     "ok": 1
+    },
+    {
+     "args": [
+      2
+     ],
+     "ok": 1
+    },
+    {
+     "args": [
+      15
+     ],
+     "ok": 3
+    },
+    {
+     "args": [
+      16
+     ],
+     "ok": 4
+    },
+    {
+     "args": [
+      17
+     ],
+     "ok": 4
+    },
+    {
+     "args": [
+      1000000000000000000
+     ],
+     "ok": 1000000000
+    },
+    {
+     "args": [
+      18446744073709551615
+     ],
+     "ok": 4294967295
+    },
+    {
+     "args": [
+      4611686018427387904
+     ],
+     "ok": 2147483648
+    }
+   ]
+  },
+  {
+   "name": "power",
+   "params": [
+    [
+     "base",
+     "i64"
+    ],
+    [
+     "exp",
+     "i64"
+    ]
+   ],
+   "returns": "i64",
+   "errors": [
+    "NegativeExponent",
+    "Overflow"
+   ],
+   "description": "Return base raised to exp. Any base to the power 0 is 1. A negative exp fails with NegativeExponent. If the result does not fit in i64, fail with Overflow. Must be fast for exp up to 10^18 when base is -1, 0 or 1.",
+   "tests": [
+    {
+     "args": [
+      2,
+      10
+     ],
+     "ok": 1024
+    },
+    {
+     "args": [
+      -2,
+      3
+     ],
+     "ok": -8
+    },
+    {
+     "args": [
+      5,
+      0
+     ],
+     "ok": 1
+    },
+    {
+     "args": [
+      0,
+      0
+     ],
+     "ok": 1
+    },
+    {
+     "args": [
+      2,
+      -1
+     ],
+     "err": "NegativeExponent"
+    },
+    {
+     "args": [
+      2,
+      62
+     ],
+     "ok": 4611686018427387904
+    },
+    {
+     "args": [
+      2,
+      63
+     ],
+     "err": "Overflow"
+    },
+    {
+     "args": [
+      -2,
+      63
+     ],
+     "ok": -9223372036854775808
+    },
+    {
+     "args": [
+      -1,
+      1000000000000000000
+     ],
+     "ok": 1
+    },
+    {
+     "args": [
+      1,
+      1000000000000000001
+     ],
+     "ok": 1
+    },
+    {
+     "args": [
+      0,
+      1000000000000000000
+     ],
+     "ok": 0
+    },
+    {
+     "args": [
+      3,
+      40
+     ],
+     "err": "Overflow"
+    },
+    {
+     "args": [
+      10,
+      18
+     ],
+     "ok": 1000000000000000000
+    },
+    {
+     "args": [
+      10,
+      19
+     ],
+     "err": "Overflow"
+    }
+   ]
+  },
+  {
+   "name": "safe_divide",
+   "params": [
+    [
+     "a",
+     "i32"
+    ],
+    [
+     "b",
+     "i32"
+    ]
+   ],
+   "returns": "i32",
+   "errors": [
+    "DivisionByZero",
+    "Overflow"
+   ],
+   "description": "Return a / b, rounding toward zero. b = 0 fails with DivisionByZero. If the result does not fit in i32, fail with Overflow.",
+   "tests": [
+    {
+     "args": [
+      7,
+      2
+     ],
+     "ok": 3
+    },
+    {
+     "args": [
+      -7,
+      2
+     ],
+     "ok": -3
+    },
+    {
+     "args": [
+      7,
+      -2
+     ],
+     "ok": -3
+    },
+    {
+     "args": [
+      0,
+      5
+     ],
+     "ok": 0
+    },
+    {
+     "args": [
+      5,
+      0
+     ],
+     "err": "DivisionByZero"
+    },
+    {
+     "args": [
+      -2147483648,
+      -1
+     ],
+     "err": "Overflow"
+    },
+    {
+     "args": [
+      -2147483648,
+      1
+     ],
+     "ok": -2147483648
+    },
+    {
+     "args": [
+      2147483647,
+      -1
+     ],
+     "ok": -2147483647
+    }
+   ]
+  },
+  {
+   "name": "clamp",
+   "params": [
+    [
+     "x",
+     "i32"
+    ],
+    [
+     "low",
+     "i32"
+    ],
+    [
+     "high",
+     "i32"
+    ]
+   ],
+   "returns": "i32",
+   "errors": [
+    "InvalidRange"
+   ],
+   "description": "Return x limited to the inclusive range [low, high]. If low > high, fail with InvalidRange.",
+   "tests": [
+    {
+     "args": [
+      5,
+      1,
+      10
+     ],
+     "ok": 5
+    },
+    {
+     "args": [
+      -5,
+      1,
+      10
+     ],
+     "ok": 1
+    },
+    {
+     "args": [
+      50,
+      1,
+      10
+     ],
+     "ok": 10
+    },
+    {
+     "args": [
+      3,
+      3,
+      3
+     ],
+     "ok": 3
+    },
+    {
+     "args": [
+      0,
+      10,
+      1
+     ],
+     "err": "InvalidRange"
+    },
+    {
+     "args": [
+      -2147483648,
+      -2147483648,
+      2147483647
+     ],
+     "ok": -2147483648
+    }
+   ]
+  },
+  {
+   "name": "sign",
+   "params": [
+    [
+     "x",
+     "i64"
+    ]
+   ],
+   "returns": "i64",
+   "errors": [],
+   "description": "Return -1 if x is negative, 0 if x is zero, and 1 if x is positive.",
+   "tests": [
+    {
+     "args": [
+      0
+     ],
+     "ok": 0
+    },
+    {
+     "args": [
+      42
+     ],
+     "ok": 1
+    },
+    {
+     "args": [
+      -42
+     ],
+     "ok": -1
+    },
+    {
+     "args": [
+      -9223372036854775808
+     ],
+     "ok": -1
+    },
+    {
+     "args": [
+      9223372036854775807
+     ],
+     "ok": 1
+    }
+   ]
+  },
+  {
+   "name": "abs_value",
+   "params": [
+    [
+     "x",
+     "i32"
+    ]
+   ],
+   "returns": "i32",
+   "errors": [
+    "Overflow"
+   ],
+   "description": "Return the absolute value of x. If it does not fit in i32, fail with Overflow.",
+   "tests": [
+    {
+     "args": [
+      0
+     ],
+     "ok": 0
+    },
+    {
+     "args": [
+      5
+     ],
+     "ok": 5
+    },
+    {
+     "args": [
+      -5
+     ],
+     "ok": 5
+    },
+    {
+     "args": [
+      2147483647
+     ],
+     "ok": 2147483647
+    },
+    {
+     "args": [
+      -2147483648
+     ],
+     "err": "Overflow"
+    },
+    {
+     "args": [
+      -2147483647
+     ],
+     "ok": 2147483647
+    }
+   ]
+  },
+  {
+   "name": "count_divisors",
+   "params": [
+    [
+     "n",
+     "u64"
+    ]
+   ],
+   "returns": "u64",
+   "errors": [
+    "InvalidInput"
+   ],
+   "description": "Return how many positive integers divide n exactly. n = 0 fails with InvalidInput. Must be fast for n up to 10^12.",
+   "tests": [
+    {
+     "args": [
+      1
+     ],
+     "ok": 1
+    },
+    {
+     "args": [
+      0
+     ],
+     "err": "InvalidInput"
+    },
+    {
+     "args": [
+      12
+     ],
+     "ok": 6
+    },
+    {
+     "args": [
+      13
+     ],
+     "ok": 2
+    },
+    {
+     "args": [
+      36
+     ],
+     "ok": 9
+    },
+    {
+     "args": [
+      720720
+     ],
+     "ok": 240
+    },
+    {
+     "args": [
+      999999999989
+     ],
+     "ok": 2
+    },
+    {
+     "args": [
+      1000000000000
+     ],
+     "ok": 169
+    }
+   ]
+  },
+  {
+   "name": "is_leap_year",
+   "params": [
+    [
+     "year",
+     "u32"
+    ]
+   ],
+   "returns": "bool",
+   "errors": [],
+   "description": "Return true if year is a Gregorian leap year (divisible by 4, except centuries not divisible by 400).",
+   "tests": [
+    {
+     "args": [
+      2024
+     ],
+     "ok": true
+    },
+    {
+     "args": [
+      2023
+     ],
+     "ok": false
+    },
+    {
+     "args": [
+      1900
+     ],
+     "ok": false
+    },
+    {
+     "args": [
+      2000
+     ],
+     "ok": true
+    },
+    {
+     "args": [
+      0
+     ],
+     "ok": true
+    },
+    {
+     "args": [
+      4294967295
+     ],
+     "ok": false
+    }
+   ]
+  },
+  {
+   "name": "days_in_month",
+   "params": [
+    [
+     "year",
+     "u32"
+    ],
+    [
+     "month",
+     "u32"
+    ]
+   ],
+   "returns": "u32",
+   "errors": [
+    "InvalidMonth"
+   ],
+   "description": "Return the number of days in the given month (1 = January ... 12 = December) of the Gregorian year. A month outside 1..12 fails with InvalidMonth.",
+   "tests": [
+    {
+     "args": [
+      2024,
+      2
+     ],
+     "ok": 29
+    },
+    {
+     "args": [
+      2023,
+      2
+     ],
+     "ok": 28
+    },
+    {
+     "args": [
+      1900,
+      2
+     ],
+     "ok": 28
+    },
+    {
+     "args": [
+      2000,
+      2
+     ],
+     "ok": 29
+    },
+    {
+     "args": [
+      2023,
+      1
+     ],
+     "ok": 31
+    },
+    {
+     "args": [
+      2023,
+      4
+     ],
+     "ok": 30
+    },
+    {
+     "args": [
+      2023,
+      12
+     ],
+     "ok": 31
+    },
+    {
+     "args": [
+      2023,
+      0
+     ],
+     "err": "InvalidMonth"
+    },
+    {
+     "args": [
+      2023,
+      13
+     ],
+     "err": "InvalidMonth"
+    }
+   ]
+  },
+  {
+   "name": "bit_count",
+   "params": [
+    [
+     "n",
+     "u64"
+    ]
+   ],
+   "returns": "u64",
+   "errors": [],
+   "description": "Return the number of 1 bits in the binary representation of n.",
+   "tests": [
+    {
+     "args": [
+      0
+     ],
+     "ok": 0
+    },
+    {
+     "args": [
+      1
+     ],
+     "ok": 1
+    },
+    {
+     "args": [
+      255
+     ],
+     "ok": 8
+    },
+    {
+     "args": [
+      256
+     ],
+     "ok": 1
+    },
+    {
+     "args": [
+      18446744073709551615
+     ],
+     "ok": 64
+    },
+    {
+     "args": [
+      9223372036854775808
+     ],
+     "ok": 1
+    }
+   ]
+  },
+  {
+   "name": "nth_prime",
+   "params": [
+    [
+     "n",
+     "u32"
+    ]
+   ],
+   "returns": "u32",
+   "errors": [
+    "InvalidInput"
+   ],
+   "description": "Return the n-th prime number, where nth_prime(1) is 2. n = 0 fails with InvalidInput. Must be fast for n up to 10000.",
+   "tests": [
+    {
+     "args": [
+      1
+     ],
+     "ok": 2
+    },
+    {
+     "args": [
+      0
+     ],
+     "err": "InvalidInput"
+    },
+    {
+     "args": [
+      2
+     ],
+     "ok": 3
+    },
+    {
+     "args": [
+      6
+     ],
+     "ok": 13
+    },
+    {
+     "args": [
+      100
+     ],
+     "ok": 541
+    },
+    {
+     "args": [
+      10000
+     ],
+     "ok": 104729
+    }
+   ]
+  },
+  {
+   "name": "grade",
+   "params": [
+    [
+     "score",
+     "u32"
+    ]
+   ],
+   "returns": "str",
+   "errors": [
+    "InvalidScore"
+   ],
+   "description": "Return the letter grade for a score from 0 to 100: 90 and above \"A\", 80-89 \"B\", 70-79 \"C\", 60-69 \"D\", below 60 \"F\". A score above 100 fails with InvalidScore.",
+   "tests": [
+    {
+     "args": [
+      100
+     ],
+     "ok": "A"
+    },
+    {
+     "args": [
+      90
+     ],
+     "ok": "A"
+    },
+    {
+     "args": [
+      89
+     ],
+     "ok": "B"
+    },
+    {
+     "args": [
+      80
+     ],
+     "ok": "B"
+    },
+    {
+     "args": [
+      75
+     ],
+     "ok": "C"
+    },
+    {
+     "args": [
+      60
+     ],
+     "ok": "D"
+    },
+    {
+     "args": [
+      59
+     ],
+     "ok": "F"
+    },
+    {
+     "args": [
+      0
+     ],
+     "ok": "F"
+    },
+    {
+     "args": [
+      101
+     ],
+     "err": "InvalidScore"
+    },
+    {
+     "args": [
+      4294967295
+     ],
+     "err": "InvalidScore"
+    }
+   ]
+  },
+  {
+   "name": "fizzbuzz_word",
+   "params": [
+    [
+     "n",
+     "u32"
+    ]
+   ],
+   "returns": "str",
+   "errors": [],
+   "description": "Return \"FizzBuzz\" if n is divisible by 15, \"Fizz\" if divisible by 3, \"Buzz\" if divisible by 5, and \"Number\" otherwise. 0 is divisible by every number.",
+   "tests": [
+    {
+     "args": [
+      15
+     ],
+     "ok": "FizzBuzz"
+    },
+    {
+     "args": [
+      9
+     ],
+     "ok": "Fizz"
+    },
+    {
+     "args": [
+      10
+     ],
+     "ok": "Buzz"
+    },
+    {
+     "args": [
+      7
+     ],
+     "ok": "Number"
+    },
+    {
+     "args": [
+      0
+     ],
+     "ok": "FizzBuzz"
+    },
+    {
+     "args": [
+      4294967295
+     ],
+     "ok": "FizzBuzz"
+    }
+   ]
+  },
+  {
+   "name": "compare_versions",
+   "params": [
+    [
+     "a_major",
+     "u32"
+    ],
+    [
+     "a_minor",
+     "u32"
+    ],
+    [
+     "b_major",
+     "u32"
+    ],
+    [
+     "b_minor",
+     "u32"
+    ]
+   ],
+   "returns": "i32",
+   "errors": [],
+   "description": "Compare version a_major.a_minor with b_major.b_minor. Return -1 if a is older, 0 if equal, 1 if a is newer.",
+   "tests": [
+    {
+     "args": [
+      1,
+      2,
+      1,
+      2
+     ],
+     "ok": 0
+    },
+    {
+     "args": [
+      1,
+      2,
+      1,
+      10
+     ],
+     "ok": -1
+    },
+    {
+     "args": [
+      2,
+      0,
+      1,
+      99
+     ],
+     "ok": 1
+    },
+    {
+     "args": [
+      0,
+      0,
+      0,
+      1
+     ],
+     "ok": -1
+    },
+    {
+     "args": [
+      4294967295,
+      0,
+      4294967295,
+      4294967295
+     ],
+     "ok": -1
+    }
+   ]
+  },
+  {
+   "name": "midpoint",
+   "params": [
+    [
+     "a",
+     "i64"
+    ],
+    [
+     "b",
+     "i64"
+    ]
+   ],
+   "returns": "i64",
+   "errors": [],
+   "description": "Return (a + b) / 2 rounded toward zero, computed exactly as if with unbounded integers. It must never fail, even for the extreme values of i64.",
+   "tests": [
+    {
+     "args": [
+      2,
+      4
+     ],
+     "ok": 3
+    },
+    {
+     "args": [
+      3,
+      4
+     ],
+     "ok": 3
+    },
+    {
+     "args": [
+      -3,
+      -4
+     ],
+     "ok": -3
+    },
+    {
+     "args": [
+      -3,
+      4
+     ],
+     "ok": 0
+    },
+    {
+     "args": [
+      9223372036854775807,
+      9223372036854775807
+     ],
+     "ok": 9223372036854775807
+    },
+    {
+     "args": [
+      -9223372036854775808,
+      -9223372036854775808
+     ],
+     "ok": -9223372036854775808
+    },
+    {
+     "args": [
+      -9223372036854775808,
+      9223372036854775807
+     ],
+     "ok": 0
+    },
+    {
+     "args": [
+      9223372036854775807,
+      9223372036854775806
+     ],
+     "ok": 9223372036854775806
+    }
+   ]
+  },
+  {
+   "name": "mod_pow",
+   "params": [
+    [
+     "base",
+     "u64"
+    ],
+    [
+     "exp",
+     "u64"
+    ],
+    [
+     "modulus",
+     "u64"
+    ]
+   ],
+   "returns": "u64",
+   "errors": [
+    "InvalidModulus"
+   ],
+   "description": "Return (base ^ exp) mod modulus. modulus = 0 or modulus > 4294967296 fails with InvalidModulus. Anything mod 1 is 0. Must be fast for exp up to 10^18.",
+   "tests": [
+    {
+     "args": [
+      2,
+      10,
+      1000
+     ],
+     "ok": 24
+    },
+    {
+     "args": [
+      3,
+      0,
+      7
+     ],
+     "ok": 1
+    },
+    {
+     "args": [
+      3,
+      0,
+      1
+     ],
+     "ok": 0
+    },
+    {
+     "args": [
+      5,
+      3,
+      0
+     ],
+     "err": "InvalidModulus"
+    },
+    {
+     "args": [
+      7,
+      1000000000000000000,
+      1000000007
+     ],
+     "ok": 259616729
+    },
+    {
+     "args": [
+      18446744073709551615,
+      18446744073709551615,
+      4294967296
+     ],
+     "ok": 4294967295
+    },
+    {
+     "args": [
+      2,
+      5,
+      4294967297
+     ],
+     "err": "InvalidModulus"
+    },
+    {
+     "args": [
+      123456789,
+      2,
+      4294967291
+     ],
+     "ok": 2554815075
+    }
+   ]
+  },
+  {
+   "name": "triangle_kind",
+   "params": [
+    [
+     "a",
+     "u64"
+    ],
+    [
+     "b",
+     "u64"
+    ],
+    [
+     "c",
+     "u64"
+    ]
+   ],
+   "returns": "str",
+   "errors": [
+    "NotATriangle"
+   ],
+   "description": "Classify a triangle with side lengths a, b, c: \"equilateral\" (all equal), \"isosceles\" (exactly two equal) or \"scalene\". Fail with NotATriangle if any side is 0 or if the two shorter sides together are not strictly longer than the longest side. Must be correct for every u64.",
+   "tests": [
+    {
+     "args": [
+      3,
+      3,
+      3
+     ],
+     "ok": "equilateral"
+    },
+    {
+     "args": [
+      3,
+      3,
+      5
+     ],
+     "ok": "isosceles"
+    },
+    {
+     "args": [
+      3,
+      4,
+      5
+     ],
+     "ok": "scalene"
+    },
+    {
+     "args": [
+      1,
+      2,
+      3
+     ],
+     "err": "NotATriangle"
+    },
+    {
+     "args": [
+      0,
+      1,
+      1
+     ],
+     "err": "NotATriangle"
+    },
+    {
+     "args": [
+      18446744073709551615,
+      18446744073709551615,
+      18446744073709551615
+     ],
+     "ok": "equilateral"
+    },
+    {
+     "args": [
+      18446744073709551615,
+      18446744073709551615,
+      1
+     ],
+     "ok": "isosceles"
+    },
+    {
+     "args": [
+      1,
+      1,
+      18446744073709551615
+     ],
+     "err": "NotATriangle"
+    },
+    {
+     "args": [
+      5,
+      3,
+      3
+     ],
+     "ok": "isosceles"
+    }
+   ]
+  },
+  {
+   "name": "digital_root",
+   "params": [
+    [
+     "n",
+     "u64"
+    ]
+   ],
+   "returns": "u64",
+   "errors": [],
+   "description": "Repeatedly replace n by the sum of its decimal digits until a single digit remains, and return it.",
+   "tests": [
+    {
+     "args": [
+      0
+     ],
+     "ok": 0
+    },
+    {
+     "args": [
+      9
+     ],
+     "ok": 9
+    },
+    {
+     "args": [
+      38
+     ],
+     "ok": 2
+    },
+    {
+     "args": [
+      18446744073709551615
+     ],
+     "ok": 6
+    },
+    {
+     "args": [
+      999999999999
+     ],
+     "ok": 9
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,10 @@
+mod factorial
+
+pub fn factorial(n: u64) -> u64 | err(Overflow)
+  body:
+    let mut acc: u64 = 1
+    let mut i: u64 = 2
+    while i <= n:
+      acc = try checked_mul(acc, i)
+      i = i + 1
+    return ok(acc)

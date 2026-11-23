@@ -1,58 +1,54 @@
-# IRQ implemented subset — EBNF
+# IRQ implemented subset — EBNF (IRQ 0.2)
 
-هذه القواعد تصف **الـsubset البنيوي الذي يستهدفه parser الحالي**، وليست grammar المعيارية الكاملة؛ المرجع المعياري هو [`irq-0.1-language-spec.md`](irq-0.1-language-spec.md). القبول النحوي لا يعني أن الدلالات مفحوصة: `reads`, `writes`, `requires`, و`ensures` أقسام مطلوبة ومرتبة وفريدة، لكن فحص الآثار وتقييم العقود غير منفذ بعد.
+هذه القواعد تصف **ما يقبله المترجم الحالي فعلياً**. المرجع المعياري هو [`irq-0.1-language-spec.md`](irq-0.1-language-spec.md) مع تعديلات [`irq-0.2-changes.md`](irq-0.2-changes.md).
 
 ```ebnf
-module       = hspace, "mod", hspace, identifier, newline, function, { newline, function } ;
-function     = hspace, [ "pub", hspace ], "fn", hspace, identifier, "(", [ parameters ], ")", hspace, "->", hspace, type, newline,
-               hspace, section("reads"), newline,
-               hspace, section("writes"), newline,
-               hspace, section("requires"), newline,
-               hspace, section("ensures"), newline,
-               hspace, section("body"), newline, block(4) ;
-section(name)= name, ":", { any_non_newline_character } ;
- hspace      = { " " | "\t" } ;
-parameters   = parameter, { ",", parameter } ;
-parameter    = identifier, ":", type ;
-type         = "()" | nonempty_text ;
-block(n)     = indent(n), statement(n), { newline, indent(n), statement(n) } ;
-statement(n) = let_stmt | assignment | return_stmt | if_stmt(n) | while_stmt(n) ;
-let_stmt     = "let", [ "mut" ], identifier, ":", type, "=", expression ;
-assignment   = identifier, "=", expression ;
-return_stmt  = "return", expression ;
-if_stmt(n)   = "if", expression, ":", newline, block(n + 2),
-               newline, indent(n), "else:", newline, block(n + 2) ;
-while_stmt(n) = "while", expression, ":", newline, block(n + 2) ;
-expression   = logical_or ;
-logical_or   = logical_and, { "or", logical_and } ;
-logical_and  = comparison, { "and", comparison } ;
-comparison   = sum, [ ( "==" | "!=" | "<" | "<=" | ">" | ">=" ), sum ] ;
-sum          = product, { ( "+" | "-" ), product } ;
-product      = unary, { ( "*" | "/" | "%" ), unary } ;
-unary        = ( "not" | "-" ), unary | call | primary ;
-call         = identifier, "(", [ arguments ], ")" ;
-arguments    = expression, { ",", expression } ;
-primary      = integer | string | "true" | "false" | identifier | "()" | "(", expression, ")" ;
-string       = '"', { character | escape }, '"' ;
-escape       = "\\n" | "\\t" | "\\r" | "\\\"" | "\\\\" ;
-identifier   = ASCII letter or "_", { ASCII letter | digit | "_" }, excluding reserved words ;
+module        = "mod", SP, identifier, NL, function, { NL, function } ;
+function      = [ "pub", SP ], "fn", SP, identifier, "(", [ parameters ], ")", SP, "->", SP, return_type, NL,
+                [ indent(2), "reads: none", NL ],
+                [ indent(2), "writes: none", NL ],
+                [ indent(2), "requires:", SP, expression, NL ],
+                [ indent(2), "ensures:", SP, expression, NL ],
+                indent(2), "body:", NL, block(4) ;
+return_type   = value_type, [ SP, "|", SP, "err(", error_name, { ",", SP, error_name }, ")" ] ;
+value_type    = "i32" | "i64" | "u32" | "u64" | "bool" | "str" | "()" ;
+parameters    = parameter, { ",", SP, parameter } ;
+parameter     = identifier, ":", SP, value_type ;
+block(n)      = indent(n), statement(n), { NL, indent(n), statement(n) } ;
+statement(n)  = let_stmt | assignment | return_stmt | if_stmt(n) | while_stmt(n) | match_stmt(n) ;
+let_stmt      = "let", [ SP, "mut" ], SP, identifier, ":", SP, value_type, SP, "=", SP, expression ;
+assignment    = identifier, SP, "=", SP, expression ;
+return_stmt   = "return", SP, ( expression | "ok(", expression, ")" | "err(", identifier, ")" ) ;
+if_stmt(n)    = "if", SP, expression, ":", NL, block(n + 2), NL, indent(n), "else:", NL, block(n + 2) ;
+while_stmt(n) = "while", SP, expression, ":", NL, block(n + 2) ;
+match_stmt(n) = "match", SP, call, ":", NL,
+                indent(n + 2), "ok(", identifier, "):", NL, block(n + 4), NL,
+                indent(n + 2), "err(", identifier, "):", NL, block(n + 4) ;
+expression    = logical_or ;
+logical_or    = logical_and, { SP, "or", SP, logical_and } ;
+logical_and   = comparison, { SP, "and", SP, comparison } ;
+comparison    = sum, [ ( "==" | "!=" | "<" | "<=" | ">" | ">=" ), sum ] ;
+sum           = product, { ( "+" | "-" ), product } ;
+product       = unary, { ( "*" | "/" | "%" ), unary } ;
+unary         = ( "not" | "-" | "try" ), unary | call | primary ;
+call          = identifier, "(", [ expression, { ",", SP, expression } ], ")" ;
+primary       = integer | string | "true" | "false" | identifier | "()" | "(", expression, ")" ;
+string        = '"', { character | escape }, '"' ;
+escape        = "\\n" | "\\t" | "\\r" | "\\\"" | "\\\\" ;
+error_name    = identifier ;   (* any non-reserved identifier except ContractViolation *)
+identifier    = ( ASCII_ALPHA | "_" ), { ASCII_ALNUM | "_" } ;   (* excluding reserved words *)
 ```
 
-`indent(n)` تعني بالضبط `n` مسافة في جسم الدالة؛ هذه grammar بصيغة EBNF موسعة لأنها تستخدم وسيط العمق `n` لتعريف الكتل المتداخلة. التنفيذ الحالي يحمي `#` داخل السلاسل، يقبل تعليقات الأسطر المستقلة فقط، ويرفض الكلمات المحجوزة كأسماء ويراجع indentation لرأس الوحدة/الدوال وأقسام التوقيع. يتحقق من `reads/writes: none` ومن نحو تعبيرات العقود، ويفرض `SP` حول `and`/`or` وبعد commas وفي توقيعات الدوال؛ وتُرفض سلاسل المقارنة المتتابعة إلا مع أقواس صريحة. أخطاء التعابير داخل أسطر الجسم تحمل absolute UTF-8 spans؛ أما AST nodes وكل structural errors فلم تحصل بعد على spans عقدية كاملة. لا تزال القواعد تُنفذ عبر parser سطري لا عبر token grammar كاملة، لذا تبقى فجوات سياقية ونحوية.
+`indent(n)` تعني بالضبط `n` مسافة. التعليقات أسطر مستقلة تبدأ بـ`#`.
 
-الكلمات المحجوزة المعروفة للـprofile الحالي والمخطط هي `mod`, `pub`, `fn`, `reads`, `writes`, `requires`, `ensures`, `body`, `none`, `let`, `mut`, `if`, `else`, `while`, `return`, `or`, `and`, `not`, `true`, `false`, `i32`, `u32`, `i64`, `u64`, `bool`, `str`, `Result`, `use`, `const`, `struct`, `enum`, `errdef`, `test`, `for`, `break`, `old`, `null`, `opt`, `match`, `try`, `ok`, و`err`.
+## قيود دلالية يفرضها الفاحص
 
-## القيود الحالية
+- الأنواع لا تُخلط في العمليات، ولا توجد تحويلات. literal الصحيح يأخذ النوع المتوقع من سياقه، وافتراضياً `i32`.
+- `let mut` شرط للإسناد. لا إعادة تعريف لاسم داخل الدالة. `return` آخر جملة في كتلته، وكل مسار ينتهي بـ`return`. `while` لا تثبت الرجوع.
+- `ok`/`err` فقط بعد `return` في دالة تعلن أخطاء، وكل `return` فيها يستخدم أحدهما. `try`/`match` تطبق على استدعاء دالة قابلة للفشل أو دالة مدمجة `checked_*`. `try` يتطلب أن تشمل أخطاء الدالة الحالية أخطاء المستدعى.
+- `requires`/`ensures` من نوع `bool` ويريان المعاملات و`result` فقط. يُفرضان وقت التشغيل.
+- العمليات الحسابية العادية trap عند الفيضان أو القسمة على صفر وقت التشغيل. الثوابت التي يثبت فشلها تُرفض ساكناً.
 
-- الملف يحتوي وحدة واحدة ودالة واحدة أو أكثر. كل دالة يجب أن تحتوي أقسام التوقيع بالترتيب المبين، مرة واحدة لكل قسم. النص داخل أقسام العقود والآثار لا يُفسر دلالياً حالياً.
-- `if` يتطلب `else`، وكل كتلة `if` و`while` غير فارغة. المستوى الأعلى داخل جسم الدالة يبدأ بأربع مسافات، ويزيد التداخل بمسافتين لكل مستوى؛ أي indentation آخر مرفوض حالياً.
-- فاحص الأنواع يدعم `i32`, `i64`, `u32`, `u64`, `bool`, و`str` إضافةً إلى النوع والقيمة `()`؛ يمكن استعمال unit في annotations للمعاملات والمحليات والإرجاع. string literals تدعم UTF-8 escapes المحددة أعلاه.
-- الأعداد الصحيحة literals غير المسندة إلى سياق نوعي يكون نوعها الافتراضي `i32`؛ في سياق عددي متوقع تُفحص الثوابت ضمن `i32`/`i64`/`u32`/`u64`. يخزن AST القيمة مؤقتاً كـ`i128` كي يمثّل حدود الأنواع المستهدفة قبل فحصها.
-- أسماء الدوال تستدعى محلياً داخل الوحدة فقط؛ لا يوجد `use` أو modules متعددة الملفات. استدعاء التعبير يسمح باسم دالة فقط.
-- `if/else` يمكن أن يرجع من الفرعين، أو يستمر من كليهما، أو يرجع من فرع ويستمر من الآخر إذا وجد `return` لاحق. `while` قد تنفذ صفراً أو أكثر من المرات ولا تثبت وحدها رجوع الدالة؛ لذلك يلزم return قابل للوصول بعد الحلقة. لا يوجد `break` حالياً.
-- هذا subset لا يضم `for`, `match`, field access، generics، structs/enums، error propagation، أو contract expressions.
-- `a / b` و`a % b` مع مقام ثابت محسوب إلى صفر يُرفضان ساكناً. Rust emitter للـsubset يحول العمليات العددية المدعومة إلى `checked_*` ويرجع `IrqRuntimeError` للـoverflow والمقام الديناميكي الصفري؛ `irq check` وحده لا يشغل هذه الفحوص.
+## غير مدعوم
 
-## أسبقية العمليات
-
-من الأضعف إلى الأقوى: `or`, `and`, المقارنات، `+ -`, `* / %`, ثم unary `not` و`-`. المحلل يستخدم Pratt parser؛ العمليات في المستوى الواحد تُحلل يسارياً. يفضل عدم كتابة مقارنات متسلسلة مثل `a < b < c` إلى أن تضبط دلالاتها صراحة.
+`Result<T,E>` كنوع محلي، `else if`، `if` بلا `else`، `for`، `break`، التحويلات العددية، collections، structs/enums، `use` والوحدات المتعددة، IO والقدرات، الإثبات الساكن للعقود.

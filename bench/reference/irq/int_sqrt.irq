@@ -1,0 +1,14 @@
+mod int_sqrt
+
+pub fn int_sqrt(n: u64) -> u64
+  ensures: result <= 4294967295
+  body:
+    let mut low: u64 = 0
+    let mut high: u64 = 4294967295
+    while low < high:
+      let mid: u64 = low + (high - low + 1) / 2
+      if mid <= n / mid:
+        low = mid
+      else:
+        high = mid - 1
+    return low

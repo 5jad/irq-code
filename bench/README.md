@@ -1,0 +1,44 @@
+# IRQ benchmark
+
+السؤال الذي يقيسه: **هل يكتب نموذج AI كوداً أصح بـIRQ منه بـPython أو Rust، للمهمة نفسها؟** هذا هو مبرر وجود اللغة. نحتاج إجابته قبل توسيعها.
+
+## المحتوى
+
+| الملف | الوظيفة |
+| --- | --- |
+| `build_tasks.py` | يعرّف 27 مهمة، ويحسب القيم المتوقعة بـoracles، ويكتب `tasks.json` |
+| `tasks.json` | المهام، و203 اختبارات تركز على الحالات الحدّية (الصفر، حدود الأنواع، الفيضان) |
+| `reference/{irq,python,rust}/` | حلول مرجعية مستقلة. كل لغة 203/203، وهذا يثبت صحة المهام والمقيّم |
+| `run.py` | يقيّم مجلد حلول. stdlib فقط، وكل اختبار في عملية مستقلة مع timeout |
+| `generate.py` | يولّد الحلول بـClaude مع حلقة إصلاح تعتمد على المترجم، ثم يقيّمها ويكتب تقريراً |
+
+## التشغيل
+
+```sh
+cargo build --release -p irq
+
+# التحقق من المهام والمقيّم
+python3 bench/run.py --lang irq --solutions bench/reference/irq
+python3 bench/generate.py --mock            # كل المسار بدون API
+
+# تشغيل حقيقي (يكلّف tokens)
+pip install anthropic
+export ANTHROPIC_API_KEY=...
+python3 bench/generate.py --model claude-opus-5-5 --effort medium --run-id opus-medium
+python3 bench/generate.py --model claude-haiku-5-5 --effort low --run-id haiku-low
+```
+
+النتائج في `bench/runs/<run-id>/`: الحلول، و`generation.json` (المحاولات وtokens والـfallback)، و`results.json`، و`report.md`.
+
+## قواعد عدالة المقارنة
+
+- نص المهمة واحد لكل اللغات. تختلف فقط صيغة التوقيع وطريقة الإبلاغ عن الخطأ: `err(Name)` في IRQ، و`ValueError("Name")` في Python، و`Err("Name")` في Rust.
+- حلقة الإصلاح تعطي النموذج **رسائل المترجم فقط**، ولا تكشف الاختبارات. عدد الجولات واحد لكل اللغات (`--repair`، والافتراضي 2).
+- Python غير محدودة الأعداد، لذا عليها فرض نطاقات الأنواع يدوياً. Rust تُبنى مع `overflow-checks=on`، وIRQ تتوقف بـtrap عند الفيضان. في اللغات الثلاث يُحسب الـcrash والـtrap فشلاً.
+- العينات التي خدمها نموذج fallback (بعد رفض) تُعلَّم في التقرير، ويجب استبعادها من المقارنة.
+
+## حدود معروفة
+
+- المهام عددية فقط، لأن IRQ 0.2 بلا collections ولا عمليات نصوص. النتيجة لا تعمم على البرامج الحقيقية قبل المرحلة F.
+- 27 مهمة عدد صغير. الفروق أقل من بضع مهام ليست دالة إحصائياً، فيجب تكرار التشغيل.
+- النماذج رأت Python وRust ملايين المرات، ورأت IRQ في الـprompt فقط. هذا هو الوضع الحقيقي الذي يجب أن تتغلب عليه اللغة.

@@ -26,3 +26,5 @@ Thumbs.db
 .vscode/
 *.swp
 *.swo
+bench/runs/
+__pycache__/

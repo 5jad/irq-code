@@ -28,3 +28,11 @@ jobs:
         run: cargo test --locked --workspace
       - name: Lint workspace
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Benchmark reference solutions (IRQ, Python, Rust)
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --release --locked -p irq
+          python3 bench/run.py --lang irq --solutions bench/reference/irq
+          python3 bench/run.py --lang python --solutions bench/reference/python
+          python3 bench/run.py --lang rust --solutions bench/reference/rust
+          python3 bench/generate.py --mock --run-id ci

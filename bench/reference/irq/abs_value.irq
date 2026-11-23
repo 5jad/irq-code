@@ -1,0 +1,9 @@
+mod abs_value
+
+pub fn abs_value(x: i32) -> i32 | err(Overflow)
+  ensures: result >= 0
+  body:
+    if x < 0:
+      return ok(try checked_sub(0, x))
+    else:
+      return ok(x)

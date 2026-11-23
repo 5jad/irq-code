@@ -1,0 +1,19 @@
+mod is_palindrome_number
+
+fn reverse(n: u64) -> u64 | err(Overflow)
+  body:
+    let mut rest: u64 = n
+    let mut out: u64 = 0
+    while rest > 0:
+      out = try checked_add(try checked_mul(out, 10), rest % 10)
+      rest = rest / 10
+    return ok(out)
+
+pub fn is_palindrome_number(n: u64) -> bool
+  body:
+    # A palindrome reverses to itself, so a reversal that overflows is not one.
+    match reverse(n):
+      ok(reversed):
+        return reversed == n
+      err(problem):
+        return false
