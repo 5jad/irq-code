@@ -1,0 +1,121 @@
+//! Compiles generated Rust with `rustc --test` and runs behavioural checks.
+
+use std::fs;
+use std::process::Command;
+
+#[test]
+fn generated_rust_compiles_and_enforces_checked_arithmetic() {
+    let irq = "mod backend\nfn add(a: i32, b: i32) -> i32\n  reads: none\n  writes: none\n  requires: true\n  ensures: true\n  body:\n    return a + b\nfn subtract(a: i32, b: i32) -> i32\n  reads: none\n  writes: none\n  requires: true\n  ensures: true\n  body:\n    return a - b\nfn multiply(a: i32, b: i32) -> i32\n  reads: none\n  writes: none\n  requires: true\n  ensures: true\n  body:\n    return a * b\nfn negate(a: i32) -> i32\n  reads: none\n  writes: none\n  requires: true\n  ensures: true\n  body:\n    return -a\nfn add_u64(a: u64, b: u64) -> u64\n  reads: none\n  writes: none\n  requires: true\n  ensures: true\n  body:\n    return a + b\nfn divide(a: i32, b: i32) -> i32\n  reads: none\n  writes: none\n  requires: true\n  ensures: true\n  body:\n    return a / b\nfn min_i64() -> i64\n  reads: none\n  writes: none\n  requires: true\n  ensures: true\n  body:\n    return -9223372036854775808\nfn echo(value: str) -> str\n  reads: none\n  writes: none\n  requires: true\n  ensures: true\n  body:\n    return value\nfn greeting() -> str\n  reads: none\n  writes: none\n  requires: true\n  ensures: true\n  body:\n    return echo(\"مرحبا\")\nfn compare_return(value: str) -> str\n  reads: none\n  writes: none\n  requires: true\n  ensures: true\n  body:\n    if value == \"مرحبا\":\n      return value\n    else:\n      return value\n";
+    let irq = format!(
+        "{irq}fn bool_expr(a: bool, b: bool, c: bool) -> bool\n  reads: none\n  writes: none\n  requires: true\n  ensures: true\n  body:\n    return (a or b) and c\n"
+    );
+    let irq = format!(
+        "{irq}fn count_to_three() -> i32\n  reads: none\n  writes: none\n  requires: true\n  ensures: true\n  body:\n    let mut n: i32 = 0\n    while n < 3:\n      n = n + 1\n    return n\n"
+    );
+    let irq = format!(
+        "{irq}fn remainder(a: i32, b: i32) -> i32\n  reads: none\n  writes: none\n  requires: true\n  ensures: true\n  body:\n    return a % b\n"
+    );
+    let irq = format!(
+        "{irq}fn echo_unit(value: ()) -> ()\n  reads: none\n  writes: none\n  requires: true\n  ensures: true\n  body:\n    return value\nfn make_unit() -> ()\n  reads: none\n  writes: none\n  requires: true\n  ensures: true\n  body:\n    return ()\n"
+    );
+    let module = irq_parser::parse(&irq).unwrap();
+    irq_check::check(&module).unwrap();
+    let generated = irq_codegen_rust::emit(&irq_hir::lower(&module).unwrap()).unwrap();
+    let test_harness = r#"
+#[cfg(test)]
+mod generated_tests {
+use super::*;
+#[test] fn ordinary_addition() { assert_eq!(__irq_add(2, 3), Ok(5)); }
+#[test] fn addition_overflow_is_returned() { assert_eq!(__irq_add(i32::MAX, 1), Err(IrqTrap::Overflow)); }
+#[test] fn subtraction_overflow_is_returned() { assert_eq!(__irq_subtract(i32::MIN, 1), Err(IrqTrap::Overflow)); }
+#[test] fn multiplication_overflow_is_returned() { assert_eq!(__irq_multiply(i32::MAX, 2), Err(IrqTrap::Overflow)); }
+#[test] fn negation_overflow_is_returned() { assert_eq!(__irq_negate(i32::MIN), Err(IrqTrap::Overflow)); }
+#[test] fn unsigned_overflow_is_returned() { assert_eq!(__irq_add_u64(u64::MAX, 1), Err(IrqTrap::Overflow)); }
+#[test] fn division_by_zero_is_returned() { assert_eq!(__irq_divide(8, 0), Err(IrqTrap::DivisionByZero)); }
+#[test] fn signed_division_overflow_is_returned() { assert_eq!(__irq_divide(i32::MIN, -1), Err(IrqTrap::Overflow)); }
+#[test] fn ordinary_remainder() { assert_eq!(__irq_remainder(17, 5), Ok(2)); }
+#[test] fn remainder_by_zero_is_returned() { assert_eq!(__irq_remainder(8, 0), Err(IrqTrap::DivisionByZero)); }
+#[test] fn signed_remainder_overflow_is_returned() { assert_eq!(__irq_remainder(i32::MIN, -1), Err(IrqTrap::Overflow)); }
+#[test] fn signed_minimum_literal_is_preserved() { assert_eq!(__irq_min_i64(), Ok(i64::MIN)); }
+#[test] fn unicode_string_round_trips() { assert_eq!(__irq_greeting(), Ok(String::from("مرحبا"))); }
+#[test] fn string_comparison_does_not_consume_value() { assert_eq!(__irq_compare_return(String::from("مرحبا")), Ok(String::from("مرحبا"))); }
+#[test] fn boolean_precedence_matches_irq_ast() { assert_eq!(__irq_bool_expr(true, false, false), Ok(false)); }
+#[test] fn while_rechecks_condition_and_mutates_outer_local() { assert_eq!(__irq_count_to_three(), Ok(3)); }
+#[test] fn unit_value_is_preserved() { assert_eq!(__irq_echo_unit(()), Ok(())); assert_eq!(__irq_make_unit(), Ok(())); }
+}
+"#;
+    compile_and_run("scalars", &generated, test_harness);
+}
+
+#[test]
+fn results_contracts_and_builtins_run_end_to_end() {
+    let irq = "mod results\n\nfn half(x: i32) -> i32 | err(Odd)\n  body:\n    if x % 2 == 0:\n      return ok(x / 2)\n    else:\n      return err(Odd)\n\nfn quarter(x: i32) -> i32 | err(Odd)\n  body:\n    let h: i32 = try half(x)\n    return ok(try half(h))\n\nfn quarter_or_zero(x: i32) -> i32\n  body:\n    match quarter(x):\n      ok(value):\n        return value\n      err(problem):\n        return 0\n\nfn relay(x: i32) -> i32 | err(Odd, Big)\n  body:\n    if x > 100:\n      return err(Big)\n    else:\n      match half(x):\n        ok(v):\n          return ok(v)\n        err(e):\n          return err(e)\n\nfn mul_checked(a: i64, b: i64) -> i64 | err(Overflow)\n  body:\n    return ok(try checked_mul(a, b))\n\nfn div_or(a: u32, b: u32, fallback: u32) -> u32\n  body:\n    match checked_div(a, b):\n      ok(q):\n        return q\n      err(e):\n        return fallback\n\nfn positive_double(x: i32) -> i32\n  requires: x > 0\n  ensures: result == x * 2\n  body:\n    return x + x\n\nfn liar(x: i32) -> i32\n  ensures: result > x\n  body:\n    return x\n\nfn guarded(x: i32) -> i32 | err(Odd)\n  ensures: result >= 0\n  body:\n    if x < 0:\n      return err(Odd)\n    else:\n      return ok(x)\n";
+    let module = irq_parser::parse(irq).unwrap();
+    irq_check::check(&module).unwrap();
+    let generated = irq_codegen_rust::emit(&irq_hir::lower(&module).unwrap()).unwrap();
+    let harness = r#"
+#[cfg(test)]
+mod generated_tests {
+    use super::*;
+    #[test] fn ok_path() { assert_eq!(__irq_half(8), Ok(Ok(4))); }
+    #[test] fn err_path() { assert_eq!(__irq_half(3), Ok(Err(IrqError::Odd))); }
+    #[test] fn try_propagates() { assert_eq!(__irq_quarter(8), Ok(Ok(2))); assert_eq!(__irq_quarter(6), Ok(Err(IrqError::Odd))); }
+    #[test] fn match_handles() { assert_eq!(__irq_quarter_or_zero(6), Ok(0)); assert_eq!(__irq_quarter_or_zero(12), Ok(3)); }
+    #[test] fn rethrow_binding() { assert_eq!(__irq_relay(3), Ok(Err(IrqError::Odd))); assert_eq!(__irq_relay(200), Ok(Err(IrqError::Big))); }
+    #[test] fn builtin_overflow_is_recoverable() { assert_eq!(__irq_mul_checked(i64::MAX, 2), Ok(Err(IrqError::Overflow))); assert_eq!(__irq_mul_checked(3, 4), Ok(Ok(12))); }
+    #[test] fn builtin_division_by_zero_is_recoverable() { assert_eq!(__irq_div_or(7, 0, 99), Ok(99)); assert_eq!(__irq_div_or(7, 2, 99), Ok(3)); }
+    #[test] fn requires_traps() { assert_eq!(__irq_positive_double(0), Err(IrqTrap::ContractViolation)); assert_eq!(__irq_positive_double(4), Ok(8)); }
+    #[test] fn ensures_traps() { assert_eq!(__irq_liar(1), Err(IrqTrap::ContractViolation)); }
+    #[test] fn ensures_only_on_success() { assert_eq!(__irq_guarded(-1), Ok(Err(IrqError::Odd))); assert_eq!(__irq_guarded(5), Ok(Ok(5))); }
+}
+"#;
+    compile_and_run("results", &generated, harness);
+}
+
+fn compile_and_run(name: &str, generated: &str, harness: &str) {
+    let id = std::process::id();
+    let base = std::env::temp_dir().join(format!("irq_codegen_{name}_{id}"));
+    let source_path = base.with_extension("rs");
+    let binary_path = base.with_extension("bin");
+    fs::write(&source_path, format!("{generated}\n{harness}")).unwrap();
+    let compile = Command::new("rustc")
+        .arg("--test")
+        .arg("-D")
+        .arg("warnings")
+        .arg(&source_path)
+        .arg("-o")
+        .arg(&binary_path)
+        .output()
+        .expect("rustc must be available when running Rust workspace tests");
+    assert!(
+        compile.status.success(),
+        "rustc failed:\n{}\n--- generated source ---\n{}",
+        String::from_utf8_lossy(&compile.stderr),
+        generated
+    );
+    let run = Command::new(&binary_path).output().unwrap();
+    assert!(
+        run.status.success(),
+        "generated backend tests failed:\n{}",
+        String::from_utf8_lossy(&run.stdout)
+    );
+    let _ = fs::remove_file(source_path);
+    let _ = fs::remove_file(binary_path);
+}
+
+#[test]
+fn user_names_never_collide_with_compiler_temporaries() {
+    let irq = "mod hygiene\n\nfn usage(l: u32, r: u32) -> u32\n  body:\n    let v: u32 = l * 10 + r\n    return v\n\nfn pos__body(e: u32) -> u32\n  body:\n    return e\n\nfn pos(tmp_l: u32) -> u32\n  requires: tmp_l > 0\n  body:\n    let value: u32 = pos__body(tmp_l)\n    return value + usage(tmp_l, tmp_l)\n";
+    let module = irq_parser::parse(irq).unwrap();
+    irq_check::check(&module).unwrap();
+    let generated = irq_codegen_rust::emit(&irq_hir::lower(&module).unwrap()).unwrap();
+    let harness = r#"
+#[cfg(test)]
+mod generated_tests {
+    use super::*;
+    #[test] fn arithmetic_on_l_and_r() { assert_eq!(__irq_usage(4, 7), Ok(47)); }
+    #[test] fn contract_wrapper_name() { assert_eq!(__irq_pos(2), Ok(24)); }
+}
+"#;
+    compile_and_run("hygiene", &generated, harness);
+}

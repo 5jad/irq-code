@@ -1,6 +1,7 @@
-//! First scalar type checker for the executable IRQ subset.
+//! Type checker for the executable IRQ subset: scalar types, explicit results
+//! (`T | err(...)`, `ok`, `err`, `try`, exhaustive `match`), and contract typing.
 
-use irq_ast::{BinaryOp, Expression, Function, Module, Statement, UnaryOp};
+use irq_ast::{BinaryOp, Expression, Function, Module, Statement, UnaryOp, builtin_errors};
 use irq_diagnostics::codes;
 use std::collections::HashMap;
 
@@ -12,15 +13,51 @@ pub struct CheckError {
 }
 type Env = HashMap<String, (String, bool)>;
 
+/// A user function signature: parameter types, success type, declared errors.
+#[derive(Debug, Clone)]
+pub struct Signature {
+    pub params: Vec<String>,
+    pub ret: String,
+    pub errors: Vec<String>,
+}
+
+/// Checking context: all signatures plus the error set of the enclosing function.
+pub struct Ctx {
+    pub sigs: HashMap<String, Signature>,
+    pub errors: Vec<String>,
+}
+
+/// The type string used for an `err(name)` binding in a match arm.
+pub fn error_type(errors: &[String]) -> String {
+    format!("error<{}>", errors.join("|"))
+}
+
+fn error_type_members(ty: &str) -> Option<Vec<String>> {
+    ty.strip_prefix("error<")
+        .and_then(|rest| rest.strip_suffix('>'))
+        .map(|inner| inner.split('|').map(str::to_owned).collect())
+}
+
 pub fn check(module: &Module) -> Result<(), Vec<CheckError>> {
     let mut errors = Vec::new();
-    let mut signatures: HashMap<String, (Vec<String>, String)> = HashMap::new();
+    let mut sigs: HashMap<String, Signature> = HashMap::new();
     for f in &module.functions {
-        let signature = (
-            f.parameters.iter().map(|p| p.ty.clone()).collect(),
-            f.return_type.clone(),
-        );
-        if signatures.insert(f.name.clone(), signature).is_some() {
+        if builtin_errors(&f.name).is_some() {
+            errors.push(err(
+                codes::TYPE_DUPLICATE_FUNCTION,
+                f,
+                format!(
+                    "`{}` is a built-in function and cannot be redefined",
+                    f.name
+                ),
+            ));
+        }
+        let signature = Signature {
+            params: f.parameters.iter().map(|p| p.ty.clone()).collect(),
+            ret: f.return_type.clone(),
+            errors: f.errors.clone(),
+        };
+        if sigs.insert(f.name.clone(), signature).is_some() {
             errors.push(err(
                 codes::TYPE_DUPLICATE_FUNCTION,
                 f,
@@ -28,12 +65,19 @@ pub fn check(module: &Module) -> Result<(), Vec<CheckError>> {
             ));
         }
     }
+    let mut ctx = Ctx {
+        sigs,
+        errors: Vec::new(),
+    };
     for f in &module.functions {
         if !supported_type(&f.return_type) {
             errors.push(err(
                 codes::TYPE_UNSUPPORTED,
                 f,
-                format!("unsupported return type `{}`", f.return_type),
+                format!(
+                    "unsupported return type `{}`; use one of i32, i64, u32, u64, bool, str, ()",
+                    f.return_type
+                ),
             ));
             continue;
         }
@@ -46,6 +90,13 @@ pub fn check(module: &Module) -> Result<(), Vec<CheckError>> {
                     format!("unsupported parameter type `{}`", p.ty),
                 ));
             }
+            if p.name == "result" {
+                errors.push(err(
+                    codes::TYPE_DUPLICATE_BINDING,
+                    f,
+                    "parameter name `result` is reserved for the `ensures` return value".into(),
+                ));
+            }
             if env.insert(p.name.clone(), (p.ty.clone(), false)).is_some() {
                 errors.push(err(
                     codes::TYPE_DUPLICATE_BINDING,
@@ -54,150 +105,21 @@ pub fn check(module: &Module) -> Result<(), Vec<CheckError>> {
                 ));
             }
         }
-        let mut returned = false;
-        for (index, stmt) in f.body.iter().enumerate() {
-            if returned {
-                errors.push(err(
-                    codes::TYPE_UNREACHABLE,
-                    f,
-                    "unreachable statement after return".into(),
-                ));
-                break;
-            }
-            match stmt {
-                Statement::Let {
-                    name,
-                    mutable,
-                    ty,
-                    value,
-                } => {
-                    if !supported_type(ty) {
-                        errors.push(err(
-                            codes::TYPE_UNSUPPORTED,
-                            f,
-                            format!("unsupported local type `{ty}`"),
-                        ));
-                        continue;
-                    }
-                    if env.contains_key(name) {
-                        errors.push(err(
-                            codes::TYPE_DUPLICATE_BINDING,
-                            f,
-                            format!("name `{name}` is already defined in this function"),
-                        ));
-                        continue;
-                    }
-                    match infer_expected(value, ty, &env, &signatures) {
-                        Ok(actual) if actual == *ty => {}
-                        Ok(actual) => errors.push(err(
-                            codes::TYPE_MISMATCH,
-                            f,
-                            format!(
-                                "type mismatch for `{name}`: expected `{ty}`, found `{actual}`"
-                            ),
-                        )),
-                        Err(e) => errors.push(err(codes::TYPE_EXPRESSION, f, e)),
-                    }
-                    // Preserve the declared binding after a primary initializer error
-                    // to avoid cascading `unknown name` diagnostics.
-                    env.insert(name.clone(), (ty.clone(), *mutable));
-                }
-                Statement::Assign { name, value } => match env.get(name) {
-                    None => errors.push(err(
-                        codes::TYPE_UNKNOWN_NAME,
-                        f,
-                        format!("unknown variable `{name}`"),
-                    )),
-                    Some((_, false)) => errors.push(err(
-                        codes::TYPE_IMMUTABLE,
-                        f,
-                        format!("cannot assign to immutable variable `{name}`"),
-                    )),
-                    Some((expected, true)) => {
-                        match infer_expected(value, expected, &env, &signatures) {
-                            Ok(actual) if actual == *expected => {}
-                            Ok(actual) => errors.push(err(
-                                codes::TYPE_MISMATCH,
-                                f,
-                                format!(
-                                    "assignment to `{name}` expects `{expected}`, found `{actual}`"
-                                ),
-                            )),
-                            Err(e) => errors.push(err(codes::TYPE_EXPRESSION, f, e)),
-                        }
-                    }
-                },
-                Statement::If {
-                    condition,
-                    then_body,
-                    else_body,
-                } => {
-                    match infer(condition, &env, &signatures) {
-                        Ok(t) if t == "bool" => {}
-                        Ok(t) => errors.push(err(
-                            codes::TYPE_CONDITION,
-                            f,
-                            format!("if condition must be bool, found `{t}`"),
-                        )),
-                        Err(e) => errors.push(err(codes::TYPE_EXPRESSION, f, e)),
-                    }
-                    let then_returns =
-                        check_return_branch(then_body, f, &env, &signatures, &mut errors);
-                    let else_returns =
-                        check_return_branch(else_body, f, &env, &signatures, &mut errors);
-                    // If both branches return, the function is complete here. If one
-                    // or both continue, subsequent statements are checked on fallthrough.
-                    returned = then_returns && else_returns;
-                    if returned && index + 1 != f.body.len() {
-                        errors.push(err(
-                            codes::TYPE_UNREACHABLE,
-                            f,
-                            "if/else return must be the final statement".into(),
-                        ));
-                        break;
-                    }
-                }
-                Statement::While { condition, body } => {
-                    match infer(condition, &env, &signatures) {
-                        Ok(t) if t == "bool" => {}
-                        Ok(t) => errors.push(err(
-                            codes::TYPE_CONDITION,
-                            f,
-                            format!("while condition must be bool, found `{t}`"),
-                        )),
-                        Err(e) => errors.push(err(codes::TYPE_EXPRESSION, f, e)),
-                    }
-                    // A while-loop may execute zero times, so it never proves that
-                    // the enclosing function returns. Its body is still type-checked.
-                    check_return_branch(body, f, &env, &signatures, &mut errors);
-                }
-                Statement::Return(value) => {
-                    match infer_expected(value, &f.return_type, &env, &signatures) {
-                        Ok(actual) if actual == f.return_type => {}
-                        Ok(actual) => errors.push(err(
-                            codes::TYPE_MISMATCH,
-                            f,
-                            format!("return expects `{}`, found `{actual}`", f.return_type),
-                        )),
-                        Err(e) => errors.push(err(codes::TYPE_EXPRESSION, f, e)),
-                    }
-                    returned = true;
-                    if index + 1 != f.body.len() {
-                        errors.push(err(
-                            codes::TYPE_UNREACHABLE,
-                            f,
-                            "return must be the final statement in this MVP subset".into(),
-                        ));
-                        break;
-                    }
-                }
-            }
-        }
+        // Contracts are pure boolean expressions over parameters (and `result`).
+        ctx.errors.clear();
+        check_contract(&f.requires, "requires", f, &env, &ctx, &mut errors);
+        let mut ensures_env = env.clone();
+        ensures_env.insert("result".into(), (f.return_type.clone(), false));
+        check_contract(&f.ensures, "ensures", f, &ensures_env, &ctx, &mut errors);
+
+        ctx.errors = f.errors.clone();
+        let returned = check_block(&f.body, f, &env, &ctx, &mut errors);
         if !returned {
             errors.push(err(
                 codes::TYPE_RETURN_PATH,
                 f,
-                "function has no final return statement".into(),
+                "function has no final return statement on every path; add `return ...` at the end"
+                    .into(),
             ));
         }
     }
@@ -208,18 +130,62 @@ pub fn check(module: &Module) -> Result<(), Vec<CheckError>> {
     }
 }
 
+fn check_contract(
+    expr: &Expression,
+    section: &str,
+    f: &Function,
+    env: &Env,
+    ctx: &Ctx,
+    errors: &mut Vec<CheckError>,
+) {
+    match infer(expr, env, ctx) {
+        Ok(t) if t == "bool" => {}
+        Ok(t) => errors.push(err(
+            codes::TYPE_CONDITION,
+            f,
+            format!("`{section}:` must be a bool expression, found `{t}`"),
+        )),
+        Err(e) => errors.push(err(
+            codes::TYPE_EXPRESSION,
+            f,
+            format!("in `{section}:`: {e}"),
+        )),
+    }
+}
+
 fn supported_type(ty: &str) -> bool {
     matches!(ty, "i32" | "i64" | "u32" | "u64" | "bool" | "str" | "()")
 }
 
-fn check_return_branch(
-    body: &[Statement],
-    function: &Function,
+fn expect_bool(
+    condition: &Expression,
+    what: &str,
+    f: &Function,
     env: &Env,
-    signatures: &HashMap<String, (Vec<String>, String)>,
+    ctx: &Ctx,
+    errors: &mut Vec<CheckError>,
+) {
+    match infer(condition, env, ctx) {
+        Ok(t) if t == "bool" => {}
+        Ok(t) => errors.push(err(
+            codes::TYPE_CONDITION,
+            f,
+            format!("{what} condition must be bool, found `{t}`"),
+        )),
+        Err(e) => errors.push(err(codes::TYPE_EXPRESSION, f, e)),
+    }
+}
+
+/// Checks a block in its own scope. Returns `true` when every path through the
+/// block ends in `return`.
+fn check_block(
+    body: &[Statement],
+    f: &Function,
+    outer: &Env,
+    ctx: &Ctx,
     errors: &mut Vec<CheckError>,
 ) -> bool {
-    let mut branch_env = env.clone();
+    let mut env = outer.clone();
     for (index, stmt) in body.iter().enumerate() {
         let is_last = index + 1 == body.len();
         match stmt {
@@ -232,56 +198,53 @@ fn check_return_branch(
                 if !supported_type(ty) {
                     errors.push(err(
                         codes::TYPE_UNSUPPORTED,
-                        function,
-                        format!("unsupported local type `{ty}` in branch"),
+                        f,
+                        format!("unsupported local type `{ty}`"),
                     ));
                     continue;
                 }
-                if branch_env.contains_key(name) {
+                if env.contains_key(name) {
                     errors.push(err(
                         codes::TYPE_DUPLICATE_BINDING,
-                        function,
-                        format!("name `{name}` is already defined in this branch"),
+                        f,
+                        format!("name `{name}` is already defined in this function"),
                     ));
                     continue;
                 }
-                match infer_expected(value, ty, &branch_env, signatures) {
+                match infer_expected(value, ty, &env, ctx) {
                     Ok(actual) if actual == *ty => {}
                     Ok(actual) => errors.push(err(
                         codes::TYPE_MISMATCH,
-                        function,
-                        format!("branch variable `{name}` expects `{ty}`, found `{actual}`"),
+                        f,
+                        format!("type mismatch for `{name}`: expected `{ty}`, found `{actual}`"),
                     )),
-                    Err(e) => errors.push(err(codes::TYPE_EXPRESSION, function, e)),
+                    Err(e) => errors.push(err(codes::TYPE_EXPRESSION, f, e)),
                 }
-                branch_env.insert(name.clone(), (ty.clone(), *mutable));
+                // Keep the declared binding after an initializer error to avoid
+                // cascading `unknown name` diagnostics.
+                env.insert(name.clone(), (ty.clone(), *mutable));
             }
-            Statement::Assign { name, value } => match branch_env.get(name) {
+            Statement::Assign { name, value } => match env.get(name) {
                 None => errors.push(err(
                     codes::TYPE_UNKNOWN_NAME,
-                    function,
-                    format!("unknown variable `{name}` in branch"),
+                    f,
+                    format!("unknown variable `{name}`"),
                 )),
                 Some((_, false)) => errors.push(err(
                     codes::TYPE_IMMUTABLE,
-                    function,
-                    format!("cannot assign to immutable variable `{name}` in branch"),
+                    f,
+                    format!(
+                        "cannot assign to immutable variable `{name}`; declare it with `let mut`"
+                    ),
                 )),
-                Some((expected, true)) => match infer_expected(
-                    value,
-                    expected,
-                    &branch_env,
-                    signatures,
-                ) {
+                Some((expected, true)) => match infer_expected(value, expected, &env, ctx) {
                     Ok(actual) if actual == *expected => {}
                     Ok(actual) => errors.push(err(
                         codes::TYPE_MISMATCH,
-                        function,
-                        format!(
-                            "branch assignment to `{name}` expects `{expected}`, found `{actual}`"
-                        ),
+                        f,
+                        format!("assignment to `{name}` expects `{expected}`, found `{actual}`"),
                     )),
-                    Err(e) => errors.push(err(codes::TYPE_EXPRESSION, function, e)),
+                    Err(e) => errors.push(err(codes::TYPE_EXPRESSION, f, e)),
                 },
             },
             Statement::If {
@@ -289,68 +252,233 @@ fn check_return_branch(
                 then_body,
                 else_body,
             } => {
-                match infer(condition, &branch_env, signatures) {
-                    Ok(t) if t == "bool" => {}
-                    Ok(t) => errors.push(err(
-                        codes::TYPE_CONDITION,
-                        function,
-                        format!("nested if condition must be bool, found `{t}`"),
-                    )),
-                    Err(e) => errors.push(err(codes::TYPE_EXPRESSION, function, e)),
-                }
-                let then_returns =
-                    check_return_branch(then_body, function, &branch_env, signatures, errors);
-                let else_returns =
-                    check_return_branch(else_body, function, &branch_env, signatures, errors);
-                if then_returns && else_returns && !is_last {
-                    errors.push(err(
-                        codes::TYPE_UNREACHABLE,
-                        function,
-                        "unreachable statement after a returning nested if".into(),
-                    ));
-                }
+                expect_bool(condition, "if", f, &env, ctx, errors);
+                let then_returns = check_block(then_body, f, &env, ctx, errors);
+                let else_returns = check_block(else_body, f, &env, ctx, errors);
                 if then_returns && else_returns {
+                    if !is_last {
+                        errors.push(err(
+                            codes::TYPE_UNREACHABLE,
+                            f,
+                            "unreachable statement: both if/else branches return".into(),
+                        ));
+                    }
                     return true;
                 }
             }
             Statement::While { condition, body } => {
-                match infer(condition, &branch_env, signatures) {
-                    Ok(t) if t == "bool" => {}
-                    Ok(t) => errors.push(err(
-                        codes::TYPE_CONDITION,
-                        function,
-                        format!("nested while condition must be bool, found `{t}`"),
-                    )),
-                    Err(e) => errors.push(err(codes::TYPE_EXPRESSION, function, e)),
+                expect_bool(condition, "while", f, &env, ctx, errors);
+                // A loop may execute zero times, so it never proves a return.
+                check_block(body, f, &env, ctx, errors);
+            }
+            Statement::Match {
+                scrutinee,
+                ok_binding,
+                ok_body,
+                err_binding,
+                err_body,
+            } => {
+                let (ok_type, callee_errors) = match fallible_call(scrutinee, &env, ctx) {
+                    Ok(found) => found,
+                    Err(e) => {
+                        errors.push(err(codes::TYPE_EXPRESSION, f, e));
+                        (String::from("()"), Vec::new())
+                    }
+                };
+                if ok_binding == err_binding {
+                    errors.push(err(
+                        codes::TYPE_DUPLICATE_BINDING,
+                        f,
+                        "match arms must bind different names".into(),
+                    ));
                 }
-                // A loop's body may run zero times; do not propagate its return state.
-                check_return_branch(body, function, &branch_env, signatures, errors);
+                for binding in [ok_binding, err_binding] {
+                    if env.contains_key(binding) {
+                        errors.push(err(
+                            codes::TYPE_DUPLICATE_BINDING,
+                            f,
+                            format!("match binding `{binding}` is already defined"),
+                        ));
+                    }
+                }
+                let mut ok_env = env.clone();
+                ok_env.insert(ok_binding.clone(), (ok_type, false));
+                let mut err_env = env.clone();
+                err_env.insert(err_binding.clone(), (error_type(&callee_errors), false));
+                let ok_returns = check_block(ok_body, f, &ok_env, ctx, errors);
+                let err_returns = check_block(err_body, f, &err_env, ctx, errors);
+                if ok_returns && err_returns {
+                    if !is_last {
+                        errors.push(err(
+                            codes::TYPE_UNREACHABLE,
+                            f,
+                            "unreachable statement: both match arms return".into(),
+                        ));
+                    }
+                    return true;
+                }
             }
             Statement::Return(value) => {
+                check_return(value, f, &env, ctx, errors);
                 if !is_last {
                     errors.push(err(
                         codes::TYPE_UNREACHABLE,
-                        function,
-                        "return must be the final statement in a branch".into(),
+                        f,
+                        "return must be the final statement in its block".into(),
                     ));
-                }
-                match infer_expected(value, &function.return_type, &branch_env, signatures) {
-                    Ok(actual) if actual == function.return_type => {}
-                    Ok(actual) => errors.push(err(
-                        codes::TYPE_MISMATCH,
-                        function,
-                        format!(
-                            "branch return expects `{}`, found `{actual}`",
-                            function.return_type
-                        ),
-                    )),
-                    Err(e) => errors.push(err(codes::TYPE_EXPRESSION, function, e)),
                 }
                 return true;
             }
         }
     }
     false
+}
+
+fn check_return(
+    value: &Expression,
+    f: &Function,
+    env: &Env,
+    ctx: &Ctx,
+    errors: &mut Vec<CheckError>,
+) {
+    let value = if f.is_fallible() {
+        match value {
+            Expression::Ok(inner) => inner.as_ref(),
+            Expression::Err(tag) => {
+                let produced = match env.get(tag) {
+                    Some((ty, _)) => match error_type_members(ty) {
+                        Some(members) => members,
+                        None => {
+                            errors.push(err(
+                                codes::TYPE_MISMATCH,
+                                f,
+                                format!("`err({tag})` needs an error name, but `{tag}` is a `{ty}` value"),
+                            ));
+                            return;
+                        }
+                    },
+                    None => vec![tag.clone()],
+                };
+                for name in produced {
+                    if !f.errors.contains(&name) {
+                        errors.push(err(
+                            codes::TYPE_MISMATCH,
+                            f,
+                            format!(
+                                "error `{name}` is not declared; add it to `| err({})`",
+                                f.errors.join(", ")
+                            ),
+                        ));
+                    }
+                }
+                return;
+            }
+            _ => {
+                errors.push(err(
+                    codes::TYPE_MISMATCH,
+                    f,
+                    format!(
+                        "function `{}` declares errors, so it must return `ok(value)` or `err(Name)`",
+                        f.name
+                    ),
+                ));
+                return;
+            }
+        }
+    } else {
+        if matches!(value, Expression::Ok(_) | Expression::Err(_)) {
+            errors.push(err(
+                codes::TYPE_MISMATCH,
+                f,
+                format!(
+                    "`ok`/`err` require a fallible signature like `-> {} | err(Name)`",
+                    f.return_type
+                ),
+            ));
+            return;
+        }
+        value
+    };
+    match infer_expected(value, &f.return_type, env, ctx) {
+        Ok(actual) if actual == f.return_type => {}
+        Ok(actual) => errors.push(err(
+            codes::TYPE_MISMATCH,
+            f,
+            format!("return expects `{}`, found `{actual}`", f.return_type),
+        )),
+        Err(e) => errors.push(err(codes::TYPE_EXPRESSION, f, e)),
+    }
+}
+
+/// Resolves a fallible call (user function with `| err(...)` or a checked builtin)
+/// and returns its success type and error set.
+fn fallible_call(expr: &Expression, env: &Env, ctx: &Ctx) -> Result<(String, Vec<String>), String> {
+    let Expression::Call { callee, arguments } = expr else {
+        return Err("`try` and `match` apply only to a call of a fallible function".into());
+    };
+    if let Some(builtin) = builtin_errors(callee) {
+        let ty = builtin_operand_type(callee, arguments, env, ctx)?;
+        return Ok((ty, builtin.iter().map(|e| (*e).to_owned()).collect()));
+    }
+    let sig = ctx
+        .sigs
+        .get(callee)
+        .ok_or_else(|| format!("unknown function `{callee}`"))?;
+    check_arguments(callee, &sig.params, arguments, env, ctx)?;
+    if sig.errors.is_empty() {
+        return Err(format!(
+            "`{callee}` cannot fail; call it directly without `try`/`match`"
+        ));
+    }
+    Ok((sig.ret.clone(), sig.errors.clone()))
+}
+
+fn builtin_operand_type(
+    callee: &str,
+    arguments: &[Expression],
+    env: &Env,
+    ctx: &Ctx,
+) -> Result<String, String> {
+    let [left, right] = arguments else {
+        return Err(format!(
+            "built-in `{callee}` expects 2 arguments, found {}",
+            arguments.len()
+        ));
+    };
+    let (l, r) = infer_numeric_pair(left, right, env, ctx)?;
+    if l == r && integer_type(&l) {
+        Ok(l)
+    } else {
+        Err(format!(
+            "built-in `{callee}` needs two operands of the same integer type, found `{l}` and `{r}`"
+        ))
+    }
+}
+
+fn check_arguments(
+    callee: &str,
+    params: &[String],
+    arguments: &[Expression],
+    env: &Env,
+    ctx: &Ctx,
+) -> Result<(), String> {
+    if params.len() != arguments.len() {
+        return Err(format!(
+            "function `{callee}` expects {} arguments, found {}",
+            params.len(),
+            arguments.len()
+        ));
+    }
+    for (index, (argument, expected)) in arguments.iter().zip(params).enumerate() {
+        let actual = infer_expected(argument, expected, env, ctx)?;
+        if actual != *expected {
+            return Err(format!(
+                "argument {} of `{callee}` expects `{expected}`, found `{actual}`",
+                index + 1
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn integer_type(ty: &str) -> bool {
@@ -364,11 +492,8 @@ fn err(code: &'static str, f: &Function, message: String) -> CheckError {
     }
 }
 
-fn infer(
-    expr: &Expression,
-    env: &Env,
-    signatures: &HashMap<String, (Vec<String>, String)>,
-) -> Result<String, String> {
+fn infer(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, String> {
+    let ctx = signatures;
     match expr {
         Expression::Unit => Ok("()".into()),
         Expression::Integer(n) => {
@@ -386,27 +511,50 @@ fn infer(
             .get(n)
             .map(|(t, _)| t.clone())
             .ok_or_else(|| format!("unknown name `{n}`")),
-        Expression::Call { callee, arguments } => {
-            let (params, result) = signatures
-                .get(callee)
-                .ok_or_else(|| format!("unknown function `{callee}`"))?;
-            if params.len() != arguments.len() {
+        Expression::Ok(_) | Expression::Err(_) => Err(
+            "`ok(...)`/`err(...)` may only appear directly after `return` in a fallible function"
+                .into(),
+        ),
+        Expression::Try(inner) => {
+            if ctx.errors.is_empty() {
+                return Err(
+                    "`try` requires the enclosing function to declare errors with `| err(...)`; use `match` to handle the error locally"
+                        .into(),
+                );
+            }
+            let (ok_type, callee_errors) = fallible_call(inner, env, ctx)?;
+            let missing: Vec<_> = callee_errors
+                .iter()
+                .filter(|e| !ctx.errors.contains(e))
+                .cloned()
+                .collect();
+            if !missing.is_empty() {
                 return Err(format!(
-                    "function `{callee}` expects {} arguments, found {}",
-                    params.len(),
-                    arguments.len()
+                    "`try` would propagate {}; add {} to this function's `| err(...)` or use `match`",
+                    missing.join(", "),
+                    if missing.len() == 1 { "it" } else { "them" }
                 ));
             }
-            for (index, (argument, expected)) in arguments.iter().zip(params).enumerate() {
-                let actual = infer_expected(argument, expected, env, signatures)?;
-                if actual != *expected {
-                    return Err(format!(
-                        "argument {} of `{callee}` expects `{expected}`, found `{actual}`",
-                        index + 1
-                    ));
-                }
+            Ok(ok_type)
+        }
+        Expression::Call { callee, arguments } => {
+            if builtin_errors(callee).is_some() {
+                return Err(format!(
+                    "built-in `{callee}` can fail; handle it with `try {callee}(...)` or `match`"
+                ));
             }
-            Ok(result.clone())
+            let sig = ctx
+                .sigs
+                .get(callee)
+                .ok_or_else(|| format!("unknown function `{callee}`"))?;
+            check_arguments(callee, &sig.params, arguments, env, ctx)?;
+            if !sig.errors.is_empty() {
+                return Err(format!(
+                    "`{callee}` can fail with {}; handle it with `try {callee}(...)` or `match`",
+                    sig.errors.join(", ")
+                ));
+            }
+            Ok(sig.ret.clone())
         }
         Expression::Unary {
             op: UnaryOp::Negate,
@@ -510,7 +658,7 @@ fn infer_numeric_pair(
     left: &Expression,
     right: &Expression,
     env: &Env,
-    signatures: &HashMap<String, (Vec<String>, String)>,
+    signatures: &Ctx,
 ) -> Result<(String, String), String> {
     let left_result = infer(left, env, signatures);
     let right_result = infer(right, env, signatures);
@@ -565,7 +713,7 @@ fn infer_expected(
     expr: &Expression,
     expected: &str,
     env: &Env,
-    signatures: &HashMap<String, (Vec<String>, String)>,
+    signatures: &Ctx,
 ) -> Result<String, String> {
     if integer_type(expected) && is_const_integer(expr) {
         if has_const_zero_divisor(expr) {

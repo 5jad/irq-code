@@ -250,3 +250,50 @@ fn check_project_parse_diagnostic_uses_the_failing_module_file_and_span() {
     assert!(label["file"].as_str().unwrap().ends_with("src/math.irq"));
     assert_eq!(label["start"], bad.find('+').unwrap() + 1);
 }
+
+fn run_example(args: &[&str]) -> (i32, Value) {
+    let example = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/results.irq");
+    let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .arg("run")
+        .arg(example)
+        .args(args)
+        .output()
+        .expect("CLI executable should run");
+    let value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|_| panic!("not JSON: {}", String::from_utf8_lossy(&output.stdout)));
+    (output.status.code().unwrap(), value)
+}
+
+#[test]
+fn run_reports_ok_err_trap_and_usage_as_json() {
+    let (code, value) = run_example(&["two_digits", "52", "55"]);
+    assert_eq!(
+        (code, value["status"].as_str(), value["value"].as_u64()),
+        (0, Some("ok"), Some(47))
+    );
+
+    let (code, value) = run_example(&["two_digits", "52", "65"]);
+    assert_eq!((code, value["error"].as_str()), (1, Some("NotADigit")));
+
+    let (code, value) = run_example(&["safe_mul", "18446744073709551615", "2"]);
+    assert_eq!((code, value["error"].as_str()), (1, Some("Overflow")));
+
+    let (code, value) = run_example(&["clamp", "5", "9", "1"]);
+    assert_eq!(
+        (code, value["trap"].as_str()),
+        (3, Some("ContractViolation"))
+    );
+
+    let (code, value) = run_example(&["clamp", "abc", "1", "9"]);
+    assert_eq!((code, value["status"].as_str()), (2, Some("usage_error")));
+}
+
+#[test]
+fn prompt_prints_the_llm_guide() {
+    let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .arg("prompt")
+        .output()
+        .expect("CLI executable should run");
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("IRQ language guide"));
+}

@@ -10,9 +10,14 @@ use irq_diagnostics::{ByteSpan, Diagnostic, Label, SourceMap, codes, render_json
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
     let command = args.get(1).map(String::as_str).unwrap_or("");
+    if command == "prompt" && args.len() == 2 {
+        print!("{LLM_GUIDE}");
+        return ExitCode::SUCCESS;
+    }
     let valid_args = match command {
         "check" | "check-project" | "emit-rust" | "fmt" => args.len() == 3,
         "build" => args.len() == 4,
+        "run" => args.len() >= 4,
         _ => false,
     };
     if !valid_args {
@@ -20,7 +25,7 @@ fn main() -> ExitCode {
             &[Diagnostic::error(
                 codes::INVALID_USAGE,
                 "usage_error",
-                "usage: irq <check|check-project|emit-rust|fmt> <file.irq|project-dir> | irq build <file.irq> <output.rlib>",
+                "usage: irq <check|check-project|emit-rust|fmt> <file.irq|project-dir> | irq build <file.irq> <output.rlib> | irq run <file.irq> <function> [args...] | irq prompt",
             )],
             &SourceMap::default(),
         );
@@ -111,20 +116,23 @@ fn main() -> ExitCode {
         emit_error(&diagnostics, &sources);
         return ExitCode::FAILURE;
     }
-    if let Err(error) = irq_hir::lower(&module) {
-        emit_error(
-            &[Diagnostic::error(
-                codes::TYPE_EXPRESSION,
-                "hir_lowering_error",
-                error.to_string(),
-            )],
-            &sources,
-        );
-        return ExitCode::FAILURE;
-    }
+    let hir = match irq_hir::lower(&module) {
+        Ok(hir) => hir,
+        Err(error) => {
+            emit_error(
+                &[Diagnostic::error(
+                    codes::TYPE_EXPRESSION,
+                    "hir_lowering_error",
+                    error.to_string(),
+                )],
+                &sources,
+            );
+            return ExitCode::FAILURE;
+        }
+    };
 
     match command {
-        "emit-rust" => match irq_codegen_rust::emit(&module) {
+        "emit-rust" => match irq_codegen_rust::emit(&hir) {
             Ok(code) => {
                 print!("{code}");
                 ExitCode::SUCCESS
@@ -141,10 +149,11 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        "build" => build_rust(&module, &args[3], &sources),
+        "build" => build_rust(&hir, &args[3], &sources),
+        "run" => run_function(&hir, &args[3], &args[4..], &sources),
         _ => {
             println!(
-                "{{\"status\":\"ok\",\"phase\":\"mvp_subset\",\"checks\":[\"syntax_subset\",\"scalar_types\",\"immutability\",\"return_types\",\"if_else_flow\",\"while_subset\",\"constant_zero_division\",\"constant_integer_range\",\"typed_hir_lowering\"],\"not_checked\":[\"contracts\",\"effects\",\"for_loops\",\"break\",\"loop_invariants\",\"general_dataflow\",\"ownership_and_borrowing\",\"multi_module_resolution\"],\"backend\":\"rust_subset_available_via_emit-rust_and_build\",\"generated_runtime_guards\":[\"integer_overflow\",\"division_by_zero\"],\"module\":{:?},\"functions\":{}}}",
+                "{{\"status\":\"ok\",\"phase\":\"mvp_subset\",\"checks\":[\"syntax_subset\",\"scalar_types\",\"immutability\",\"return_types\",\"if_else_flow\",\"while_subset\",\"constant_zero_division\",\"constant_integer_range\",\"explicit_results\",\"exhaustive_match\",\"error_propagation\",\"contract_typing\",\"typed_hir_lowering\"],\"not_checked\":[\"contract_proofs\",\"effects\",\"for_loops\",\"break\",\"loop_invariants\",\"general_dataflow\",\"ownership_and_borrowing\",\"multi_module_resolution\"],\"backend\":\"rust_subset_available_via_emit-rust_and_build\",\"generated_runtime_guards\":[\"integer_overflow\",\"division_by_zero\",\"requires\",\"ensures\"],\"module\":{:?},\"functions\":{}}}",
                 module.name,
                 module.functions.len()
             );
@@ -346,7 +355,84 @@ fn emit_error(diagnostics: &[Diagnostic], sources: &SourceMap) {
     println!("{}", render_json(diagnostics, sources));
 }
 
-fn build_rust(module: &irq_ast::Module, output: &str, sources: &SourceMap) -> ExitCode {
+const LLM_GUIDE: &str = include_str!("../../../docs/llm/irq-llm-guide.md");
+
+/// Compiles the module with a generated `main` and runs `function` with `args`.
+/// The program prints one JSON line; its exit code is 0 (ok), 1 (declared error),
+/// 2 (bad arguments) or 3 (runtime trap).
+fn run_function(
+    module: &irq_hir::Module,
+    function: &str,
+    args: &[String],
+    sources: &SourceMap,
+) -> ExitCode {
+    let generated = match irq_codegen_rust::emit_runner(module, function) {
+        Ok(code) => code,
+        Err(error) => {
+            emit_error(
+                &[Diagnostic::error(
+                    codes::CODEGEN_ERROR,
+                    "codegen_error",
+                    error.to_string(),
+                )],
+                sources,
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+    let work = env::temp_dir().join(format!("irq_run_{}", std::process::id()));
+    if let Err(error) = fs::create_dir_all(&work) {
+        emit_error(
+            &[Diagnostic::error(
+                codes::IO_ERROR,
+                "io_error",
+                format!("cannot create work dir: {error}"),
+            )],
+            sources,
+        );
+        return ExitCode::FAILURE;
+    }
+    let source_path = work.join("main.rs");
+    let binary_path = work.join("program");
+    let result = (|| {
+        fs::write(&source_path, generated)
+            .map_err(|e| (codes::IO_ERROR, "io_error", e.to_string()))?;
+        let compile = Command::new("rustc")
+            .arg("--edition")
+            .arg("2021")
+            .arg("-C")
+            .arg("opt-level=1")
+            .arg(&source_path)
+            .arg("-o")
+            .arg(&binary_path)
+            .output()
+            .map_err(|e| (codes::RUSTC_UNAVAILABLE, "rustc_unavailable", e.to_string()))?;
+        if !compile.status.success() {
+            return Err((
+                codes::RUSTC_ERROR,
+                "rustc_error",
+                String::from_utf8_lossy(&compile.stderr).into_owned(),
+            ));
+        }
+        Command::new(&binary_path)
+            .args(args)
+            .output()
+            .map_err(|e| (codes::IO_ERROR, "io_error", e.to_string()))
+    })();
+    let _ = fs::remove_dir_all(&work);
+    match result {
+        Ok(output) => {
+            print!("{}", String::from_utf8_lossy(&output.stdout));
+            ExitCode::from(output.status.code().unwrap_or(3).clamp(0, 255) as u8)
+        }
+        Err((code, kind, message)) => {
+            emit_error(&[Diagnostic::error(code, kind, message)], sources);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn build_rust(module: &irq_hir::Module, output: &str, sources: &SourceMap) -> ExitCode {
     let generated = match irq_codegen_rust::emit(module) {
         Ok(code) => code,
         Err(error) => {

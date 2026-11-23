@@ -92,6 +92,28 @@ impl ExprParser {
                 op: UnaryOp::Not,
                 value: Box::new(self.expression(11)?),
             },
+            TokenKind::Ident(ref n) if n == "try" => {
+                Expression::Try(Box::new(self.expression(11)?))
+            }
+            TokenKind::Ident(ref n) if n == "ok" && matches!(self.peek(), TokenKind::LParen) => {
+                self.take();
+                let value = self.expression(0)?;
+                if !matches!(self.take(), TokenKind::RParen) {
+                    return Err(self.err("expected `)` after `ok(value`"));
+                }
+                Expression::Ok(Box::new(value))
+            }
+            TokenKind::Ident(ref n) if n == "err" && matches!(self.peek(), TokenKind::LParen) => {
+                self.take();
+                let tag = match self.take() {
+                    TokenKind::Ident(tag) if valid_ident(&tag) => tag,
+                    _ => return Err(self.err("expected an error name inside `err(...)`")),
+                };
+                if !matches!(self.take(), TokenKind::RParen) {
+                    return Err(self.err("expected `)` after `err(Name`"));
+                }
+                Expression::Err(tag)
+            }
             TokenKind::Ident(ref n) if is_reserved(n) => {
                 return Err(self.err(&format!("reserved word `{n}` cannot be used as a name")));
             }
@@ -344,17 +366,12 @@ fn parse_inner(source: &str) -> Result<Module, ParseError> {
             }
         }
         let return_tail = return_tail[2..].trim();
-        let return_type = return_tail
-            .split("| err(")
-            .next()
-            .unwrap_or(return_tail)
-            .trim();
-        if return_type.is_empty() {
-            return Err(error(line, "return type is missing"));
-        }
+        let (return_type, errors) = parse_return_type(return_tail, line)?;
 
         let mut sections = Vec::new();
         let mut body_index = None;
+        let mut requires = Expression::Boolean(true);
+        let mut ensures = Expression::Boolean(true);
         i += 1;
         while i < rows.len() {
             let section = rows[i].1.trim();
@@ -392,8 +409,13 @@ fn parse_inner(source: &str) -> Result<Module, ParseError> {
                     }
                     "requires" | "ensures" => {
                         let expression = section_value;
-                        parse_expression(expression)
+                        let parsed = parse_expression(expression)
                             .map_err(|e| map_expression_error(e, expression, source, rows[i].0))?;
+                        if section_name == "requires" {
+                            requires = parsed;
+                        } else {
+                            ensures = parsed;
+                        }
                     }
                     "body" if !section_value.is_empty() => {
                         return Err(error(rows[i].0, "`body:` section header must be empty"));
@@ -405,10 +427,17 @@ fn parse_inner(source: &str) -> Result<Module, ParseError> {
                 if key == "body" {
                     body_index = Some(i);
                 }
+            } else if body_index.is_none() {
+                return Err(error(
+                    rows[i].0,
+                    "expected a signature section (`reads:`, `writes:`, `requires:`, `ensures:`) or `body:`",
+                ));
             }
             i += 1;
         }
-        for required in ["reads", "writes", "requires", "ensures", "body"] {
+        // `reads`, `writes`, `requires`, and `ensures` are optional and default to
+        // `none`, `none`, `true`, and `true`. When present they must stay in order.
+        for required in ["body"] {
             if !sections.iter().any(|(key, _)| *key == required) {
                 return Err(error(
                     line,
@@ -454,10 +483,14 @@ fn parse_inner(source: &str) -> Result<Module, ParseError> {
         }
         functions.push(Function {
             name: fn_name.to_owned(),
+            public: trimmed.starts_with("pub fn "),
             signature: trimmed.to_owned(),
             line,
             parameters,
-            return_type: return_type.to_owned(),
+            return_type,
+            errors,
+            requires,
+            ensures,
             body,
         });
     }
@@ -468,6 +501,63 @@ fn parse_inner(source: &str) -> Result<Module, ParseError> {
         name: name.to_owned(),
         functions,
     })
+}
+
+/// Parses `T` or `T | err(A, B)` after `->`.
+fn parse_return_type(tail: &str, line: usize) -> Result<(String, Vec<String>), ParseError> {
+    let (value_type, error_part) = match tail.split_once('|') {
+        Some((value_type, rest)) => {
+            if !value_type.ends_with(' ') || !rest.starts_with(' ') {
+                return Err(error(
+                    line,
+                    "fallible return type must be written `T | err(ErrorA, ErrorB)`",
+                ));
+            }
+            (value_type.trim(), Some(rest.trim()))
+        }
+        None => (tail, None),
+    };
+    if value_type.is_empty() {
+        return Err(error(line, "return type is missing"));
+    }
+    if value_type.contains(' ') {
+        return Err(error(
+            line,
+            "unexpected text after return type; fallible returns use `T | err(ErrorA)`",
+        ));
+    }
+    let mut errors = Vec::new();
+    if let Some(error_part) = error_part {
+        let inner = error_part
+            .strip_prefix("err(")
+            .and_then(|rest| rest.strip_suffix(')'))
+            .ok_or_else(|| {
+                error(
+                    line,
+                    "fallible return type must be written `T | err(ErrorA, ErrorB)`",
+                )
+            })?;
+        for (index, raw) in inner.split(',').enumerate() {
+            if index > 0 && !raw.starts_with(' ') {
+                return Err(error(line, "error names after `,` require a space"));
+            }
+            let name = raw.trim();
+            if !valid_ident(name) {
+                return Err(error(line, &format!("invalid error name `{name}`")));
+            }
+            if irq_ast::TRAPS.contains(&name) {
+                return Err(error(
+                    line,
+                    &format!("`{name}` is a runtime trap and cannot be declared as an error"),
+                ));
+            }
+            if errors.iter().any(|existing| existing == name) {
+                return Err(error(line, &format!("duplicate error name `{name}`")));
+            }
+            errors.push(name.to_owned());
+        }
+    }
+    Ok((value_type.to_owned(), errors))
 }
 
 fn line_span(source: &str, target_line: usize) -> irq_lexer::Span {
@@ -667,12 +757,74 @@ fn parse_block(
                 return Err(error(line, "while body must not be empty"));
             }
             statements.push(Statement::While { condition, body });
+        } else if let Some(scrutinee) = trimmed
+            .strip_prefix("match ")
+            .and_then(|s| s.strip_suffix(':'))
+        {
+            let scrutinee = scrutinee.trim();
+            let scrutinee = parse_expression(scrutinee)
+                .map_err(|e| map_expression_error(e, scrutinee, full_source, line))?;
+            *cursor += 1;
+            let ok_binding =
+                parse_match_arm_header(rows, *cursor, expected_indent + 2, "ok", line)?;
+            *cursor += 1;
+            let ok_body = parse_block(rows, cursor, expected_indent + 4, full_source)?;
+            if ok_body.is_empty() {
+                return Err(error(line, "`ok(...)` arm must not be empty"));
+            }
+            let err_binding =
+                parse_match_arm_header(rows, *cursor, expected_indent + 2, "err", line)?;
+            let err_line = rows[*cursor].0;
+            *cursor += 1;
+            let err_body = parse_block(rows, cursor, expected_indent + 4, full_source)?;
+            if err_body.is_empty() {
+                return Err(error(err_line, "`err(...)` arm must not be empty"));
+            }
+            statements.push(Statement::Match {
+                scrutinee,
+                ok_binding,
+                ok_body,
+                err_binding,
+                err_body,
+            });
         } else {
             statements.push(parse_statement(trimmed, line, full_source)?);
             *cursor += 1;
         }
     }
     Ok(statements)
+}
+
+fn parse_match_arm_header(
+    rows: &[(usize, &str)],
+    cursor: usize,
+    indent: usize,
+    arm: &str,
+    match_line: usize,
+) -> Result<String, ParseError> {
+    let Some((line, text)) = rows.get(cursor).copied() else {
+        return Err(error(
+            match_line,
+            &format!("match requires an `{arm}(name):` arm"),
+        ));
+    };
+    let actual_indent = text.chars().take_while(|c| *c == ' ').count();
+    let binding = text
+        .trim()
+        .strip_prefix(arm)
+        .and_then(|rest| rest.strip_prefix('('))
+        .and_then(|rest| rest.strip_suffix("):"));
+    match binding {
+        Some(name) if actual_indent == indent && valid_ident(name) => Ok(name.to_owned()),
+        Some(_) if actual_indent != indent => Err(error(
+            line,
+            &format!("`{arm}(name):` arm must be indented {indent} spaces"),
+        )),
+        _ => Err(error(
+            line,
+            &format!("match requires an `{arm}(name):` arm here (ok first, then err)"),
+        )),
+    }
 }
 
 fn parse_statement(source: &str, line: usize, full_source: &str) -> Result<Statement, ParseError> {
@@ -776,9 +928,47 @@ mod tests {
         ));
     }
     #[test]
-    fn rejects_missing_contract_section() {
+    fn omitted_contract_and_effect_sections_default_to_true_and_none() {
         let source = VALID.replace("  ensures: result == 0\n", "");
-        assert!(parse(&source).unwrap_err().message.contains("ensures"));
+        let module = parse(&source).unwrap();
+        assert_eq!(module.functions[0].ensures, Expression::Boolean(true));
+        let minimal = "mod demo\nfn f() -> i32\n  body:\n    return 1\n";
+        let module = parse(minimal).unwrap();
+        assert_eq!(module.functions[0].requires, Expression::Boolean(true));
+    }
+
+    #[test]
+    fn rejects_missing_body_and_out_of_order_sections() {
+        let no_body = "mod demo\nfn f() -> i32\n  requires: true\n";
+        assert!(parse(no_body).unwrap_err().message.contains("body"));
+        let swapped =
+            "mod demo\nfn f() -> i32\n  ensures: true\n  requires: true\n  body:\n    return 1\n";
+        assert!(parse(swapped).unwrap_err().message.contains("order"));
+        let junk = "mod demo\nfn f() -> i32\n  bogus\n  body:\n    return 1\n";
+        assert!(parse(junk).unwrap_err().message.contains("section"));
+    }
+
+    #[test]
+    fn parses_fallible_signatures_results_try_and_match() {
+        let source = "mod r\nfn half(x: i32) -> i32 | err(Odd, Negative)\n  body:\n    if x % 2 == 0:\n      return ok(x / 2)\n    else:\n      return err(Odd)\nfn quarter(x: i32) -> i32 | err(Odd, Negative)\n  body:\n    let h: i32 = try half(x)\n    return ok(try half(h))\nfn safe(x: i32) -> i32\n  body:\n    match half(x):\n      ok(v):\n        return v\n      err(e):\n        return 0\n";
+        let module = parse(source).unwrap();
+        assert_eq!(module.functions[0].errors, vec!["Odd", "Negative"]);
+        assert!(matches!(
+            module.functions[2].body.as_slice(),
+            [Statement::Match { ok_binding, err_binding, .. }] if ok_binding == "v" && err_binding == "e"
+        ));
+        for bad in [
+            "mod r\nfn f() -> i32 |err(A)\n  body:\n    return ok(1)\n",
+            "mod r\nfn f() -> i32 | err(A,B)\n  body:\n    return ok(1)\n",
+            "mod r\nfn f() -> i32 | err(A, A)\n  body:\n    return ok(1)\n",
+            "mod r\nfn f() -> i32 | err(ContractViolation)\n  body:\n    return ok(1)\n",
+            "mod r\nfn f() -> i32 | oops\n  body:\n    return ok(1)\n",
+            "mod r\nfn f() -> i32\n  body:\n    match g():\n      err(e):\n        return 0\n      ok(v):\n        return v\n",
+            "mod r\nfn f() -> i32\n  body:\n    match g():\n      ok(v):\n        return v\n",
+            "mod r\nfn f() -> i32\n  body:\n    return err(1)\n",
+        ] {
+            assert!(parse(bad).is_err(), "should reject: {bad}");
+        }
     }
 
     #[test]

@@ -1,7 +1,22 @@
-//! Rust emitter for the checked IRQ subset. This is a temporary execution backend.
+//! Rust emitter for checked IRQ programs. It consumes typed HIR, never the AST.
+//! Rust is a temporary execution backend: successful `rustc` output does not prove
+//! anything about the IRQ program beyond what the IRQ checker already established.
+//!
+//! Runtime model:
+//! * Plain arithmetic is checked; overflow and division by zero *trap* (`IrqTrap`).
+//! * Failed `requires`/`ensures` contracts trap with `IrqTrap::ContractViolation`.
+//! * Declared errors (`T | err(A, B)`) are ordinary values of `IrqError`.
+//!
+//! An infallible IRQ function `fn f() -> T` becomes `fn __irq_f() -> Result<T, IrqTrap>`;
+//! a fallible one becomes `fn __irq_f() -> Result<Result<T, IrqError>, IrqTrap>`.
+//!
+//! Hygiene: every user name is emitted as `__irq_<name>`. Compiler temporaries use
+//! `__tmp_*`, contract bodies `__body_*`, and runner helpers `__rt_*`/`__Rt*`, so no
+//! IRQ identifier can collide with generated code.
 
-use irq_ast::{BinaryOp, Expression, Function, Module, Statement, UnaryOp};
-use std::collections::HashMap;
+use irq_ast::{BinaryOp, UnaryOp};
+use irq_hir::{ErrorValue, Expression, ExpressionKind, Function, Module, Statement, Type};
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,71 +29,209 @@ impl std::fmt::Display for CodegenError {
 }
 impl std::error::Error for CodegenError {}
 
-type Signatures = HashMap<String, (Vec<String>, String)>;
-type Types = HashMap<String, String>;
-
-/// Emits standalone Rust source for an already parsed and type-checked IRQ module.
+/// Emits standalone Rust library source for a checked module.
 pub fn emit(module: &Module) -> Result<String, CodegenError> {
-    let signatures: Signatures = module
-        .functions
-        .iter()
-        .map(|f| {
-            (
-                f.name.clone(),
-                (
-                    f.parameters.iter().map(|p| p.ty.clone()).collect(),
-                    f.return_type.clone(),
-                ),
-            )
-        })
+    let mut tags: BTreeSet<String> = ["Overflow", "DivisionByZero"]
+        .into_iter()
+        .map(str::to_owned)
         .collect();
-    let mut out = String::from(
-        "#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub enum IrqRuntimeError { Overflow, DivisionByZero }\n\n",
-    );
+    for f in &module.functions {
+        tags.extend(f.errors.iter().cloned());
+    }
+    let mut out = String::new();
+    out.push_str("#[derive(Debug, Clone, Copy, PartialEq, Eq)]\n");
+    out.push_str("pub enum IrqTrap { Overflow, DivisionByZero, ContractViolation }\n\n");
+    out.push_str("#[derive(Debug, Clone, Copy, PartialEq, Eq)]\n");
+    writeln!(
+        out,
+        "pub enum IrqError {{ {} }}\n",
+        tags.into_iter().collect::<Vec<_>>().join(", ")
+    )
+    .unwrap();
     for function in &module.functions {
-        emit_function(function, &signatures, &mut out)?;
+        emit_function(function, &mut out)?;
         out.push('\n');
     }
     Ok(out)
 }
 
-fn emit_function(
-    f: &Function,
-    signatures: &Signatures,
-    out: &mut String,
-) -> Result<(), CodegenError> {
-    writeln!(out, "#[allow(dead_code, non_snake_case)]").unwrap();
-    if f.signature.starts_with("pub fn ") {
-        out.push_str("pub ");
-    }
-    write!(out, "fn __irq_{}(", f.name).unwrap();
-    let mut env = Types::new();
-    for (i, p) in f.parameters.iter().enumerate() {
-        if i > 0 {
-            out.push_str(", ");
-        }
-        write!(out, "__irq_{}: {}", p.name, rust_type(&p.ty)?).unwrap();
-        env.insert(p.name.clone(), p.ty.clone());
+/// Emits the library plus a `main` that calls `entry` with command-line arguments
+/// and prints one JSON line: `{"status":"ok","value":...}`, `{"status":"err","error":"Tag"}`
+/// or `{"status":"trap","trap":"Overflow"}`.
+pub fn emit_runner(module: &Module, entry: &str) -> Result<String, CodegenError> {
+    let function = module
+        .functions
+        .iter()
+        .find(|f| f.name == entry)
+        .ok_or_else(|| CodegenError(format!("unknown entry function `{entry}`")))?;
+    let mut out = emit(module)?;
+    out.push_str(RUNNER_PRELUDE);
+    out.push_str("fn main() {\n    let args: Vec<String> = std::env::args().skip(1).collect();\n");
+    writeln!(
+        out,
+        "    if args.len() != {} {{ __rt_usage(\"expected {} argument(s)\"); }}",
+        function.parameters.len(),
+        function.parameters.len()
+    )
+    .unwrap();
+    let mut call_args = Vec::new();
+    for (index, (name, ty)) in function.parameters.iter().enumerate() {
+        let parse = match ty {
+            Type::I32 | Type::I64 | Type::U32 | Type::U64 => format!(
+                "args[{index}].parse::<{}>().unwrap_or_else(|_| __rt_usage(\"argument `{name}` must be {}\"))",
+                rust_type(ty),
+                rust_type(ty)
+            ),
+            Type::Bool => format!(
+                "match args[{index}].as_str() {{ \"true\" => true, \"false\" => false, _ => __rt_usage(\"argument `{name}` must be true or false\") }}"
+            ),
+            Type::Str => format!("args[{index}].clone()"),
+            Type::Unit => format!(
+                "if args[{index}] == \"()\" {{ () }} else {{ __rt_usage(\"argument `{name}` must be ()\") }}"
+            ),
+            Type::Error => return Err(CodegenError("error values cannot be arguments".into())),
+        };
+        writeln!(out, "    let __arg{index}: {} = {parse};", rust_type(ty)).unwrap();
+        call_args.push(format!("__arg{index}"));
     }
     writeln!(
         out,
-        ") -> Result<{}, IrqRuntimeError> {{",
-        rust_type(&f.return_type)?
+        "    let outcome = __irq_{entry}({});",
+        call_args.join(", ")
     )
     .unwrap();
-    emit_block(&f.body, 1, &mut env, &f.return_type, signatures, out)?;
+    if function.is_fallible() {
+        out.push_str(
+            "    match outcome {\n        Ok(Ok(value)) => { println!(\"{{\\\"status\\\":\\\"ok\\\",\\\"value\\\":{}}}\", __RtJson::json(&value)); }\n        Ok(Err(error)) => { println!(\"{{\\\"status\\\":\\\"err\\\",\\\"error\\\":\\\"{:?}\\\"}}\", error); std::process::exit(1); }\n        Err(trap) => { println!(\"{{\\\"status\\\":\\\"trap\\\",\\\"trap\\\":\\\"{:?}\\\"}}\", trap); std::process::exit(3); }\n    }\n",
+        );
+    } else {
+        out.push_str(
+            "    match outcome {\n        Ok(value) => { println!(\"{{\\\"status\\\":\\\"ok\\\",\\\"value\\\":{}}}\", __RtJson::json(&value)); }\n        Err(trap) => { println!(\"{{\\\"status\\\":\\\"trap\\\",\\\"trap\\\":\\\"{:?}\\\"}}\", trap); std::process::exit(3); }\n    }\n",
+        );
+    }
+    out.push_str("}\n");
+    Ok(out)
+}
+
+const RUNNER_PRELUDE: &str = r#"
+fn __rt_usage(message: &str) -> ! {
+    println!("{{\"status\":\"usage_error\",\"message\":\"{}\"}}", message);
+    std::process::exit(2);
+}
+
+trait __RtJson { fn json(&self) -> String; }
+impl __RtJson for i32 { fn json(&self) -> String { self.to_string() } }
+impl __RtJson for i64 { fn json(&self) -> String { self.to_string() } }
+impl __RtJson for u32 { fn json(&self) -> String { self.to_string() } }
+impl __RtJson for u64 { fn json(&self) -> String { self.to_string() } }
+impl __RtJson for bool { fn json(&self) -> String { self.to_string() } }
+impl __RtJson for () { fn json(&self) -> String { "null".to_string() } }
+impl __RtJson for String {
+    fn json(&self) -> String {
+        let mut out = String::from("\"");
+        for ch in self.chars() {
+            match ch {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+        out
+    }
+}
+
+"#;
+
+const FN_ALLOWS: &str = "#[allow(dead_code, non_snake_case, unused_variables, unused_mut, unreachable_code, unused_parens, clippy::all)]";
+
+fn result_type(f: &Function) -> String {
+    if f.is_fallible() {
+        format!(
+            "Result<Result<{}, IrqError>, IrqTrap>",
+            rust_type(&f.return_type)
+        )
+    } else {
+        format!("Result<{}, IrqTrap>", rust_type(&f.return_type))
+    }
+}
+
+fn emit_function(f: &Function, out: &mut String) -> Result<(), CodegenError> {
+    let params = f
+        .parameters
+        .iter()
+        .map(|(name, ty)| format!("__irq_{name}: {}", rust_type(ty)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let visibility = if f.public { "pub " } else { "" };
+    let has_contracts = f.requires.is_some() || f.ensures.is_some();
+    let body_name = if has_contracts {
+        format!("__body_{}", f.name)
+    } else {
+        format!("__irq_{}", f.name)
+    };
+
+    writeln!(out, "{FN_ALLOWS}").unwrap();
+    if !has_contracts {
+        out.push_str(visibility);
+    }
+    writeln!(out, "fn {body_name}({params}) -> {} {{", result_type(f)).unwrap();
+    emit_block(&f.body, 1, out)?;
     writeln!(out, "}}").unwrap();
+
+    if has_contracts {
+        writeln!(out, "{FN_ALLOWS}").unwrap();
+        writeln!(
+            out,
+            "{visibility}fn __irq_{}({params}) -> {} {{",
+            f.name,
+            result_type(f)
+        )
+        .unwrap();
+        if let Some(requires) = &f.requires {
+            writeln!(
+                out,
+                "    if !({}) {{ return Err(IrqTrap::ContractViolation); }}",
+                emit_expr(requires)?
+            )
+            .unwrap();
+        }
+        let args = f
+            .parameters
+            .iter()
+            .map(|(name, _)| format!("__irq_{name}.clone()"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        writeln!(out, "    let __tmp_outcome = {body_name}({args})?;").unwrap();
+        if let Some(ensures) = &f.ensures {
+            let check = format!(
+                "if !({}) {{ return Err(IrqTrap::ContractViolation); }}",
+                emit_expr(ensures)?
+            );
+            if f.is_fallible() {
+                writeln!(
+                    out,
+                    "    if let Ok(__tmp_value) = &__tmp_outcome {{ let __irq_result = __tmp_value.clone(); {check} }}"
+                )
+                .unwrap();
+            } else {
+                writeln!(
+                    out,
+                    "    {{ let __irq_result = __tmp_outcome.clone(); {check} }}"
+                )
+                .unwrap();
+            }
+        }
+        writeln!(out, "    Ok(__tmp_outcome)\n}}").unwrap();
+    }
     Ok(())
 }
 
-fn emit_block(
-    body: &[Statement],
-    depth: usize,
-    env: &mut Types,
-    return_type: &str,
-    signatures: &Signatures,
-    out: &mut String,
-) -> Result<(), CodegenError> {
+fn emit_block(body: &[Statement], depth: usize, out: &mut String) -> Result<(), CodegenError> {
     let pad = "    ".repeat(depth);
     for stmt in body {
         match stmt {
@@ -88,62 +241,60 @@ fn emit_block(
                 ty,
                 value,
             } => {
-                let value = emit_expr(value, Some(ty), env, signatures)?;
                 writeln!(
                     out,
-                    "{pad}let {}__irq_{}: {} = {};",
+                    "{pad}let {}__irq_{name}: {} = {};",
                     if *mutable { "mut " } else { "" },
-                    name,
-                    rust_type(ty)?,
-                    value
+                    rust_type(ty),
+                    emit_expr(value)?
                 )
                 .unwrap();
-                env.insert(name.clone(), ty.clone());
             }
             Statement::Assign { name, value } => {
-                let ty = env
-                    .get(name)
-                    .ok_or_else(|| CodegenError(format!("missing type for `{name}`")))?;
-                let value = emit_expr(value, Some(ty), env, signatures)?;
-                writeln!(out, "{pad}__irq_{name} = {value};").unwrap();
+                writeln!(out, "{pad}__irq_{name} = {};", emit_expr(value)?).unwrap();
             }
             Statement::Return(value) => {
-                let value = emit_expr(value, Some(return_type), env, signatures)?;
-                writeln!(out, "{pad}return Ok({value});").unwrap();
+                writeln!(out, "{pad}return Ok({});", emit_expr(value)?).unwrap();
+            }
+            Statement::ReturnOk(value) => {
+                writeln!(out, "{pad}return Ok(Ok({}));", emit_expr(value)?).unwrap();
+            }
+            Statement::ReturnErr(ErrorValue::Tag(tag)) => {
+                writeln!(out, "{pad}return Ok(Err(IrqError::{tag}));").unwrap();
+            }
+            Statement::ReturnErr(ErrorValue::Binding(name)) => {
+                writeln!(out, "{pad}return Ok(Err(__irq_{name}));").unwrap();
             }
             Statement::If {
                 condition,
                 then_body,
                 else_body,
             } => {
-                let condition = emit_expr(condition, Some("bool"), env, signatures)?;
-                writeln!(out, "{pad}if {condition} {{").unwrap();
-                let mut then_env = env.clone();
-                emit_block(
-                    then_body,
-                    depth + 1,
-                    &mut then_env,
-                    return_type,
-                    signatures,
-                    out,
-                )?;
+                writeln!(out, "{pad}if {} {{", emit_expr(condition)?).unwrap();
+                emit_block(then_body, depth + 1, out)?;
                 writeln!(out, "{pad}}} else {{").unwrap();
-                let mut else_env = env.clone();
-                emit_block(
-                    else_body,
-                    depth + 1,
-                    &mut else_env,
-                    return_type,
-                    signatures,
-                    out,
-                )?;
+                emit_block(else_body, depth + 1, out)?;
                 writeln!(out, "{pad}}}").unwrap();
             }
             Statement::While { condition, body } => {
-                let condition = emit_expr(condition, Some("bool"), env, signatures)?;
-                writeln!(out, "{pad}while {condition} {{").unwrap();
-                let mut loop_env = env.clone();
-                emit_block(body, depth + 1, &mut loop_env, return_type, signatures, out)?;
+                writeln!(out, "{pad}while {} {{", emit_expr(condition)?).unwrap();
+                emit_block(body, depth + 1, out)?;
+                writeln!(out, "{pad}}}").unwrap();
+            }
+            Statement::Match {
+                scrutinee,
+                ok_binding,
+                ok_body,
+                err_binding,
+                err_body,
+            } => {
+                writeln!(out, "{pad}match {} {{", emit_fallible(scrutinee)?).unwrap();
+                writeln!(out, "{pad}    Ok(__irq_{ok_binding}) => {{").unwrap();
+                emit_block(ok_body, depth + 2, out)?;
+                writeln!(out, "{pad}    }}").unwrap();
+                writeln!(out, "{pad}    Err(__irq_{err_binding}) => {{").unwrap();
+                emit_block(err_body, depth + 2, out)?;
+                writeln!(out, "{pad}    }}").unwrap();
                 writeln!(out, "{pad}}}").unwrap();
             }
         }
@@ -151,67 +302,96 @@ fn emit_block(
     Ok(())
 }
 
-fn emit_expr(
-    expr: &Expression,
-    hint: Option<&str>,
-    env: &Types,
-    signatures: &Signatures,
-) -> Result<String, CodegenError> {
-    match expr {
-        Expression::Unit => Ok("()".into()),
-        Expression::Integer(n) => {
-            let ty = hint.unwrap_or("i32");
-            Ok(format!("{n}{ty}"))
+/// Emits a fallible call as a Rust expression of type `Result<T, IrqError>`;
+/// traps from the callee are propagated with `?`.
+fn emit_fallible(expr: &Expression) -> Result<String, CodegenError> {
+    match &expr.kind {
+        ExpressionKind::Call {
+            callee,
+            arguments,
+            fallible: true,
+        } => Ok(format!("__irq_{callee}({})?", emit_args(arguments)?)),
+        ExpressionKind::Builtin { name, left, right } => {
+            let ty = rust_type(&left.ty);
+            let l = emit_expr(left)?;
+            let r = emit_expr(right)?;
+            let (method, zero_check) = match name.as_str() {
+                "checked_add" => ("checked_add", false),
+                "checked_sub" => ("checked_sub", false),
+                "checked_mul" => ("checked_mul", false),
+                "checked_div" => ("checked_div", true),
+                "checked_rem" => ("checked_rem", true),
+                other => return Err(CodegenError(format!("unknown builtin `{other}`"))),
+            };
+            let checked = format!("__tmp_l.{method}(__tmp_r).ok_or(IrqError::Overflow)");
+            Ok(if zero_check {
+                format!(
+                    "{{ let __tmp_l: {ty} = {l}; let __tmp_r: {ty} = {r}; if __tmp_r == 0 {{ Err(IrqError::DivisionByZero) }} else {{ {checked} }} }}"
+                )
+            } else {
+                format!("{{ let __tmp_l: {ty} = {l}; let __tmp_r: {ty} = {r}; {checked} }}")
+            })
         }
-        Expression::Boolean(v) => Ok(v.to_string()),
-        Expression::String(v) => Ok(format!("String::from({v:?})")),
-        Expression::Name(name) => {
-            if env.get(name).is_some_and(|ty| ty == "str") {
+        _ => Err(CodegenError("`try`/`match` require a fallible call".into())),
+    }
+}
+
+fn emit_args(arguments: &[Expression]) -> Result<String, CodegenError> {
+    Ok(arguments
+        .iter()
+        .map(emit_expr)
+        .collect::<Result<Vec<_>, _>>()?
+        .join(", "))
+}
+
+fn emit_expr(expr: &Expression) -> Result<String, CodegenError> {
+    match &expr.kind {
+        ExpressionKind::Unit => Ok("()".into()),
+        ExpressionKind::Integer(n) => Ok(format!("{n}{}", rust_type(&expr.ty))),
+        ExpressionKind::Boolean(v) => Ok(v.to_string()),
+        ExpressionKind::String(v) => Ok(format!("String::from({v:?})")),
+        ExpressionKind::Local(name) => {
+            if expr.ty == Type::Str {
                 Ok(format!("__irq_{name}.clone()"))
             } else {
                 Ok(format!("__irq_{name}"))
             }
         }
-        Expression::Call { callee, arguments } => {
-            let (params, _) = signatures
-                .get(callee)
-                .ok_or_else(|| CodegenError(format!("unknown function `{callee}`")))?;
-            let args = arguments
-                .iter()
-                .zip(params)
-                .map(|(arg, ty)| emit_expr(arg, Some(ty), env, signatures))
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(format!("__irq_{callee}({})?", args.join(", ")))
-        }
-        Expression::Unary {
+        ExpressionKind::Call {
+            callee,
+            arguments,
+            fallible: false,
+        } => Ok(format!("__irq_{callee}({})?", emit_args(arguments)?)),
+        ExpressionKind::Call { .. } | ExpressionKind::Builtin { .. } => Err(CodegenError(
+            "fallible call used without `try`/`match`".into(),
+        )),
+        ExpressionKind::Try(inner) => Ok(format!(
+            "match {} {{ Ok(__tmp_v) => __tmp_v, Err(__tmp_e) => return Ok(Err(__tmp_e)) }}",
+            emit_fallible(inner)?
+        )),
+        ExpressionKind::Unary {
             op: UnaryOp::Not,
             value,
-        } => Ok(format!(
-            "!({})",
-            emit_expr(value, Some("bool"), env, signatures)?
-        )),
-        Expression::Unary {
+        } => Ok(format!("!({})", emit_expr(value)?)),
+        ExpressionKind::Unary {
             op: UnaryOp::Negate,
             value,
         } => {
-            let ty = hint.unwrap_or("i32");
-            if let Expression::Integer(magnitude) = value.as_ref() {
-                if ty == "i32" && *magnitude == 2_147_483_648 {
+            if let ExpressionKind::Integer(magnitude) = value.kind {
+                if expr.ty == Type::I32 && magnitude == 2_147_483_648 {
                     return Ok("i32::MIN".into());
                 }
-                if ty == "i64" && *magnitude == 9_223_372_036_854_775_808 {
+                if expr.ty == Type::I64 && magnitude == 9_223_372_036_854_775_808 {
                     return Ok("i64::MIN".into());
                 }
             }
-            let inner = emit_expr(value, Some(ty), env, signatures)?;
             Ok(format!(
-                "{{ let __irq_value: {} = {inner}; __irq_value.checked_neg().ok_or(IrqRuntimeError::Overflow)? }}",
-                rust_type(ty)?
+                "{{ let __tmp_value: {} = {}; __tmp_value.checked_neg().ok_or(IrqTrap::Overflow)? }}",
+                rust_type(&expr.ty),
+                emit_expr(value)?
             ))
         }
-        Expression::Binary { left, op, right } => {
-            emit_binary(left, *op, right, hint, env, signatures)
-        }
+        ExpressionKind::Binary { left, op, right } => emit_binary(left, *op, right),
     }
 }
 
@@ -219,52 +399,31 @@ fn emit_binary(
     left: &Expression,
     op: BinaryOp,
     right: &Expression,
-    hint: Option<&str>,
-    env: &Types,
-    signatures: &Signatures,
 ) -> Result<String, CodegenError> {
-    if matches!(
-        op,
-        BinaryOp::Add
-            | BinaryOp::Subtract
-            | BinaryOp::Multiply
-            | BinaryOp::Divide
-            | BinaryOp::Remainder
-    ) {
-        let ty = numeric_operand_type(left, right, hint, env, signatures)?;
-        let l = emit_expr(left, Some(&ty), env, signatures)?;
-        let r = emit_expr(right, Some(&ty), env, signatures)?;
-        let method = match op {
-            BinaryOp::Add => "checked_add",
-            BinaryOp::Subtract => "checked_sub",
-            BinaryOp::Multiply => "checked_mul",
-            BinaryOp::Divide => "checked_div",
-            BinaryOp::Remainder => "checked_rem",
-            _ => unreachable!(),
-        };
+    let l = emit_expr(left)?;
+    let r = emit_expr(right)?;
+    let method = match op {
+        BinaryOp::Add => Some("checked_add"),
+        BinaryOp::Subtract => Some("checked_sub"),
+        BinaryOp::Multiply => Some("checked_mul"),
+        BinaryOp::Divide => Some("checked_div"),
+        BinaryOp::Remainder => Some("checked_rem"),
+        _ => None,
+    };
+    if let Some(method) = method {
+        let ty = rust_type(&left.ty);
         let zero_check = if matches!(op, BinaryOp::Divide | BinaryOp::Remainder) {
-            "if __irq_r == 0 { return Err(IrqRuntimeError::DivisionByZero); } "
+            "if __tmp_r == 0 { return Err(IrqTrap::DivisionByZero); } "
         } else {
             ""
         };
         return Ok(format!(
-            "{{ let __irq_l: {} = {l}; let __irq_r: {} = {r}; {zero_check}__irq_l.{method}(__irq_r).ok_or(IrqRuntimeError::Overflow)? }}",
-            rust_type(&ty)?,
-            rust_type(&ty)?
+            "{{ let __tmp_l: {ty} = {l}; let __tmp_r: {ty} = {r}; {zero_check}__tmp_l.{method}(__tmp_r).ok_or(IrqTrap::Overflow)? }}"
         ));
     }
-    let common_hint = if matches!(op, BinaryOp::And | BinaryOp::Or) {
-        "bool".to_owned()
-    } else if is_constant_integer(left) {
-        expression_type(right, env, signatures)?
-    } else {
-        expression_type(left, env, signatures)?
-    };
-    let l = emit_expr(left, Some(&common_hint), env, signatures)?;
-    let r = emit_expr(right, Some(&common_hint), env, signatures)?;
-    if common_hint == "str" && matches!(op, BinaryOp::Equal | BinaryOp::NotEqual) {
+    if left.ty == Type::Str && matches!(op, BinaryOp::Equal | BinaryOp::NotEqual) {
         let symbol = if op == BinaryOp::Equal { "==" } else { "!=" };
-        return Ok(format!("&({l}) {symbol} &({r})"));
+        return Ok(format!("(&({l}) {symbol} &({r}))"));
     }
     let symbol = match op {
         BinaryOp::Equal => "==",
@@ -275,180 +434,58 @@ fn emit_binary(
         BinaryOp::GreaterEqual => ">=",
         BinaryOp::And => "&&",
         BinaryOp::Or => "||",
-        _ => return Err(CodegenError("invalid non-arithmetic operator".into())),
+        _ => unreachable!("arithmetic handled above"),
     };
-    Ok(format!("({l}) {symbol} ({r})"))
+    Ok(format!("(({l}) {symbol} ({r}))"))
 }
 
-fn numeric_operand_type(
-    left: &Expression,
-    right: &Expression,
-    hint: Option<&str>,
-    env: &Types,
-    signatures: &Signatures,
-) -> Result<String, CodegenError> {
-    if let Some(hint) = hint {
-        return Ok(hint.to_owned());
-    }
-    if !is_constant_integer(left) {
-        return expression_type(left, env, signatures);
-    }
-    if !is_constant_integer(right) {
-        return expression_type(right, env, signatures);
-    }
-    Ok("i32".into())
-}
-
-fn expression_type(
-    expr: &Expression,
-    env: &Types,
-    signatures: &Signatures,
-) -> Result<String, CodegenError> {
-    match expr {
-        Expression::Unit => Ok("()".into()),
-        Expression::Integer(_) => Ok("i32".into()),
-        Expression::Boolean(_) => Ok("bool".into()),
-        Expression::String(_) => Ok("str".into()),
-        Expression::Name(n) => env
-            .get(n)
-            .cloned()
-            .ok_or_else(|| CodegenError(format!("unknown name `{n}`"))),
-        Expression::Call { callee, .. } => signatures
-            .get(callee)
-            .map(|(_, ret)| ret.clone())
-            .ok_or_else(|| CodegenError(format!("unknown function `{callee}`"))),
-        Expression::Unary {
-            op: UnaryOp::Not, ..
-        } => Ok("bool".into()),
-        Expression::Unary {
-            op: UnaryOp::Negate,
-            value,
-        } => expression_type(value, env, signatures),
-        Expression::Binary {
-            op:
-                BinaryOp::Add
-                | BinaryOp::Subtract
-                | BinaryOp::Multiply
-                | BinaryOp::Divide
-                | BinaryOp::Remainder,
-            left,
-            right,
-        } => numeric_operand_type(left, right, None, env, signatures),
-        Expression::Binary { .. } => Ok("bool".into()),
-    }
-}
-
-fn is_constant_integer(expr: &Expression) -> bool {
-    match expr {
-        Expression::Integer(_) => true,
-        Expression::Unary {
-            op: UnaryOp::Negate,
-            value,
-        } => is_constant_integer(value),
-        Expression::Binary { left, op, right } => {
-            matches!(
-                op,
-                BinaryOp::Add
-                    | BinaryOp::Subtract
-                    | BinaryOp::Multiply
-                    | BinaryOp::Divide
-                    | BinaryOp::Remainder
-            ) && is_constant_integer(left)
-                && is_constant_integer(right)
-        }
-        _ => false,
-    }
-}
-
-fn rust_type(ty: &str) -> Result<&'static str, CodegenError> {
+fn rust_type(ty: &Type) -> &'static str {
     match ty {
-        "()" => Ok("()"),
-        "i32" => Ok("i32"),
-        "i64" => Ok("i64"),
-        "u32" => Ok("u32"),
-        "u64" => Ok("u64"),
-        "bool" => Ok("bool"),
-        "str" => Ok("String"),
-        _ => Err(CodegenError(format!(
-            "unsupported Rust backend type `{ty}`"
-        ))),
+        Type::Unit => "()",
+        Type::I32 => "i32",
+        Type::I64 => "i64",
+        Type::U32 => "u32",
+        Type::U64 => "u64",
+        Type::Bool => "bool",
+        Type::Str => "String",
+        Type::Error => "IrqError",
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
-    use std::process::Command;
+
+    fn emit_source(source: &str) -> String {
+        let ast = irq_parser::parse(source).unwrap();
+        irq_check::check(&ast).unwrap();
+        emit(&irq_hir::lower(&ast).unwrap()).unwrap()
+    }
 
     #[test]
-    fn generated_rust_compiles_and_enforces_checked_arithmetic() {
-        let irq = "mod backend\nfn add(a: i32, b: i32) -> i32\n  reads: none\n  writes: none\n  requires: true\n  ensures: true\n  body:\n    return a + b\nfn subtract(a: i32, b: i32) -> i32\n  reads: none\n  writes: none\n  requires: true\n  ensures: true\n  body:\n    return a - b\nfn multiply(a: i32, b: i32) -> i32\n  reads: none\n  writes: none\n  requires: true\n  ensures: true\n  body:\n    return a * b\nfn negate(a: i32) -> i32\n  reads: none\n  writes: none\n  requires: true\n  ensures: true\n  body:\n    return -a\nfn add_u64(a: u64, b: u64) -> u64\n  reads: none\n  writes: none\n  requires: true\n  ensures: true\n  body:\n    return a + b\nfn divide(a: i32, b: i32) -> i32\n  reads: none\n  writes: none\n  requires: true\n  ensures: true\n  body:\n    return a / b\nfn min_i64() -> i64\n  reads: none\n  writes: none\n  requires: true\n  ensures: true\n  body:\n    return -9223372036854775808\nfn echo(value: str) -> str\n  reads: none\n  writes: none\n  requires: true\n  ensures: true\n  body:\n    return value\nfn greeting() -> str\n  reads: none\n  writes: none\n  requires: true\n  ensures: true\n  body:\n    return echo(\"مرحبا\")\nfn compare_return(value: str) -> str\n  reads: none\n  writes: none\n  requires: true\n  ensures: true\n  body:\n    if value == \"مرحبا\":\n      return value\n    else:\n      return value\n";
-        let irq = format!(
-            "{irq}fn bool_expr(a: bool, b: bool, c: bool) -> bool\n  reads: none\n  writes: none\n  requires: true\n  ensures: true\n  body:\n    return (a or b) and c\n"
+    fn emits_checked_arithmetic_and_trap_type() {
+        let code = emit_source("mod m\nfn add(a: i32, b: i32) -> i32\n  body:\n    return a + b\n");
+        assert!(code.contains("checked_add"));
+        assert!(code.contains("fn __irq_add(__irq_a: i32, __irq_b: i32) -> Result<i32, IrqTrap>"));
+    }
+
+    #[test]
+    fn emits_contract_wrapper_only_for_non_trivial_contracts() {
+        let code = emit_source(
+            "mod m\nfn pos(a: i32) -> i32\n  requires: a > 0\n  ensures: result > a\n  body:\n    return a + 1\nfn plain() -> i32\n  body:\n    return 1\n",
         );
-        let irq = format!(
-            "{irq}fn count_to_three() -> i32\n  reads: none\n  writes: none\n  requires: true\n  ensures: true\n  body:\n    let mut n: i32 = 0\n    while n < 3:\n      n = n + 1\n    return n\n"
+        assert!(code.contains("fn __body_pos"));
+        assert!(code.contains("ContractViolation"));
+        assert!(!code.contains("__body_plain"));
+    }
+
+    #[test]
+    fn emits_nested_results_for_fallible_functions() {
+        let code = emit_source(
+            "mod m\nfn half(x: i32) -> i32 | err(Odd)\n  body:\n    if x % 2 == 0:\n      return ok(x / 2)\n    else:\n      return err(Odd)\nfn q(x: i32) -> i32 | err(Odd)\n  body:\n    return ok(try half(x))\n",
         );
-        let irq = format!(
-            "{irq}fn remainder(a: i32, b: i32) -> i32\n  reads: none\n  writes: none\n  requires: true\n  ensures: true\n  body:\n    return a % b\n"
-        );
-        let irq = format!(
-            "{irq}fn echo_unit(value: ()) -> ()\n  reads: none\n  writes: none\n  requires: true\n  ensures: true\n  body:\n    return value\nfn make_unit() -> ()\n  reads: none\n  writes: none\n  requires: true\n  ensures: true\n  body:\n    return ()\n"
-        );
-        let module = irq_parser::parse(&irq).unwrap();
-        irq_check::check(&module).unwrap();
-        let generated = emit(&module).unwrap();
-        let test_harness = r#"
-#[cfg(test)]
-mod generated_tests {
-    use super::*;
-    #[test] fn ordinary_addition() { assert_eq!(__irq_add(2, 3), Ok(5)); }
-    #[test] fn addition_overflow_is_returned() { assert_eq!(__irq_add(i32::MAX, 1), Err(IrqRuntimeError::Overflow)); }
-    #[test] fn subtraction_overflow_is_returned() { assert_eq!(__irq_subtract(i32::MIN, 1), Err(IrqRuntimeError::Overflow)); }
-    #[test] fn multiplication_overflow_is_returned() { assert_eq!(__irq_multiply(i32::MAX, 2), Err(IrqRuntimeError::Overflow)); }
-    #[test] fn negation_overflow_is_returned() { assert_eq!(__irq_negate(i32::MIN), Err(IrqRuntimeError::Overflow)); }
-    #[test] fn unsigned_overflow_is_returned() { assert_eq!(__irq_add_u64(u64::MAX, 1), Err(IrqRuntimeError::Overflow)); }
-    #[test] fn division_by_zero_is_returned() { assert_eq!(__irq_divide(8, 0), Err(IrqRuntimeError::DivisionByZero)); }
-    #[test] fn signed_division_overflow_is_returned() { assert_eq!(__irq_divide(i32::MIN, -1), Err(IrqRuntimeError::Overflow)); }
-    #[test] fn ordinary_remainder() { assert_eq!(__irq_remainder(17, 5), Ok(2)); }
-    #[test] fn remainder_by_zero_is_returned() { assert_eq!(__irq_remainder(8, 0), Err(IrqRuntimeError::DivisionByZero)); }
-    #[test] fn signed_remainder_overflow_is_returned() { assert_eq!(__irq_remainder(i32::MIN, -1), Err(IrqRuntimeError::Overflow)); }
-    #[test] fn signed_minimum_literal_is_preserved() { assert_eq!(__irq_min_i64(), Ok(i64::MIN)); }
-    #[test] fn unicode_string_round_trips() { assert_eq!(__irq_greeting(), Ok(String::from("مرحبا"))); }
-    #[test] fn string_comparison_does_not_consume_value() { assert_eq!(__irq_compare_return(String::from("مرحبا")), Ok(String::from("مرحبا"))); }
-    #[test] fn boolean_precedence_matches_irq_ast() { assert_eq!(__irq_bool_expr(true, false, false), Ok(false)); }
-    #[test] fn while_rechecks_condition_and_mutates_outer_local() { assert_eq!(__irq_count_to_three(), Ok(3)); }
-    #[test] fn unit_value_is_preserved() { assert_eq!(__irq_echo_unit(()), Ok(())); assert_eq!(__irq_make_unit(), Ok(())); }
-}
-"#;
-        let id = std::process::id();
-        let base = std::env::temp_dir().join(format!("irq_codegen_{id}"));
-        let source_path = base.with_extension("rs");
-        let binary_path = base.with_extension("bin");
-        fs::write(&source_path, format!("{generated}\n{test_harness}")).unwrap();
-        let compile = Command::new("rustc")
-            .arg("--test")
-            .arg("-D")
-            .arg("warnings")
-            .arg(&source_path)
-            .arg("-o")
-            .arg(&binary_path)
-            .output()
-            .expect("rustc must be available when running Rust workspace tests");
-        assert!(
-            compile.status.success(),
-            "rustc failed:\n{}\n--- generated source ---\n{}",
-            String::from_utf8_lossy(&compile.stderr),
-            generated
-        );
-        let run = Command::new(&binary_path).output().unwrap();
-        assert!(
-            run.status.success(),
-            "generated backend tests failed:\n{}",
-            String::from_utf8_lossy(&run.stdout)
-        );
-        let _ = fs::remove_file(source_path);
-        let _ = fs::remove_file(binary_path);
+        assert!(code.contains("Result<Result<i32, IrqError>, IrqTrap>"));
+        assert!(code.contains("return Ok(Err(IrqError::Odd));"));
+        assert!(code.contains("Err(__tmp_e) => return Ok(Err(__tmp_e))"));
     }
 }

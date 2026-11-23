@@ -15,6 +15,8 @@ pub enum Type {
     U64,
     Bool,
     Str,
+    /// The value bound by an `err(name)` match arm.
+    Error,
 }
 
 impl Type {
@@ -41,9 +43,31 @@ pub struct Module {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Function {
     pub name: String,
+    pub public: bool,
     pub parameters: Vec<(String, Type)>,
     pub return_type: Type,
+    /// Declared error tags; empty for an infallible function.
+    pub errors: Vec<String>,
+    /// Runtime-checked precondition. `None` when it is the literal `true`.
+    pub requires: Option<Expression>,
+    /// Runtime-checked postcondition over the local `result`. `None` when literally `true`.
+    pub ensures: Option<Expression>,
     pub body: Vec<Statement>,
+}
+
+impl Function {
+    pub fn is_fallible(&self) -> bool {
+        !self.errors.is_empty()
+    }
+}
+
+/// The value carried by `return err(...)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ErrorValue {
+    /// A declared tag such as `NotFound`.
+    Tag(String),
+    /// A local bound by an `err(name)` match arm, re-raised as-is.
+    Binding(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,7 +82,20 @@ pub enum Statement {
         name: String,
         value: Expression,
     },
+    /// `return value` in an infallible function.
     Return(Expression),
+    /// `return ok(value)` in a fallible function.
+    ReturnOk(Expression),
+    /// `return err(...)` in a fallible function.
+    ReturnErr(ErrorValue),
+    Match {
+        /// A fallible call (`Call` or `Builtin`) whose type is the success type.
+        scrutinee: Expression,
+        ok_binding: String,
+        ok_body: Vec<Statement>,
+        err_binding: String,
+        err_body: Vec<Statement>,
+    },
     If {
         condition: Expression,
         then_body: Vec<Statement>,
@@ -83,10 +120,20 @@ pub enum ExpressionKind {
     Boolean(bool),
     String(String),
     Local(String),
+    /// Call of a user function. `fallible` calls appear only under `Try`/`Match`.
     Call {
         callee: String,
         arguments: Vec<Expression>,
+        fallible: bool,
     },
+    /// Built-in checked arithmetic (`checked_add`, ...); always fallible.
+    Builtin {
+        name: String,
+        left: Box<Expression>,
+        right: Box<Expression>,
+    },
+    /// Unwrap a fallible call or propagate its error to the caller.
+    Try(Box<Expression>),
     Unary {
         op: UnaryOp,
         value: Box<Expression>,
@@ -109,7 +156,7 @@ impl std::fmt::Display for LowerError {
 impl std::error::Error for LowerError {}
 
 type Locals = HashMap<String, (Type, bool)>;
-type Signatures = HashMap<String, (Vec<Type>, Type)>;
+type Signatures = HashMap<String, (Vec<Type>, Type, bool)>;
 
 /// Lowers a successfully type-checked AST module into normalized typed HIR.
 pub fn lower(module: &ast::Module) -> Result<Module, LowerError> {
@@ -125,6 +172,7 @@ pub fn lower(module: &ast::Module) -> Result<Module, LowerError> {
                         .map(|p| Type::parse(&p.ty))
                         .collect::<Result<_, _>>()?,
                     Type::parse(&f.return_type)?,
+                    f.is_fallible(),
                 ),
             ))
         })
@@ -143,11 +191,19 @@ pub fn lower(module: &ast::Module) -> Result<Module, LowerError> {
                 .map(|(name, ty)| (name.clone(), (ty.clone(), false)))
                 .collect();
             let return_type = Type::parse(&f.return_type)?;
+            let requires = lower_contract(&f.requires, &locals, &signatures)?;
+            let mut ensures_locals = locals.clone();
+            ensures_locals.insert("result".into(), (return_type.clone(), false));
+            let ensures = lower_contract(&f.ensures, &ensures_locals, &signatures)?;
             let body = lower_block(&f.body, &mut locals, &signatures, &return_type)?;
             Ok(Function {
                 name: f.name.clone(),
+                public: f.public,
                 parameters,
                 return_type,
+                errors: f.errors.clone(),
+                requires,
+                ensures,
                 body,
             })
         })
@@ -156,6 +212,17 @@ pub fn lower(module: &ast::Module) -> Result<Module, LowerError> {
         name: module.name.clone(),
         functions,
     })
+}
+
+fn lower_contract(
+    expr: &ast::Expression,
+    locals: &Locals,
+    signatures: &Signatures,
+) -> Result<Option<Expression>, LowerError> {
+    if *expr == ast::Expression::Boolean(true) {
+        return Ok(None);
+    }
+    lower_expr(expr, Some(&Type::Bool), locals, signatures).map(Some)
 }
 
 fn lower_block(
@@ -193,12 +260,41 @@ fn lower_block(
                     value: lower_expr(value, Some(&ty), locals, signatures)?,
                 })
             }
+            ast::Statement::Return(ast::Expression::Ok(value)) => Ok(Statement::ReturnOk(
+                lower_expr(value, Some(return_type), locals, signatures)?,
+            )),
+            ast::Statement::Return(ast::Expression::Err(name)) => {
+                Ok(Statement::ReturnErr(match locals.get(name) {
+                    Some((Type::Error, _)) => ErrorValue::Binding(name.clone()),
+                    _ => ErrorValue::Tag(name.clone()),
+                }))
+            }
             ast::Statement::Return(value) => Ok(Statement::Return(lower_expr(
                 value,
                 Some(return_type),
                 locals,
                 signatures,
             )?)),
+            ast::Statement::Match {
+                scrutinee,
+                ok_binding,
+                ok_body,
+                err_binding,
+                err_body,
+            } => {
+                let scrutinee = lower_expr(scrutinee, None, locals, signatures)?;
+                let mut ok_locals = locals.clone();
+                ok_locals.insert(ok_binding.clone(), (scrutinee.ty.clone(), false));
+                let mut err_locals = locals.clone();
+                err_locals.insert(err_binding.clone(), (Type::Error, false));
+                Ok(Statement::Match {
+                    ok_body: lower_block(ok_body, &mut ok_locals, signatures, return_type)?,
+                    err_body: lower_block(err_body, &mut err_locals, signatures, return_type)?,
+                    scrutinee,
+                    ok_binding: ok_binding.clone(),
+                    err_binding: err_binding.clone(),
+                })
+            }
             ast::Statement::If {
                 condition,
                 then_body,
@@ -248,8 +344,39 @@ fn lower_expr(
                 .clone(),
             ExpressionKind::Local(name.clone()),
         ),
+        E::Ok(_) | E::Err(_) => {
+            return Err(LowerError(
+                "`ok`/`err` are only valid directly after `return`".into(),
+            ));
+        }
+        E::Try(inner) => {
+            let inner = lower_expr(inner, hint, locals, signatures)?;
+            (inner.ty.clone(), ExpressionKind::Try(Box::new(inner)))
+        }
+        E::Call { callee, arguments } if irq_ast::builtin_errors(callee).is_some() => {
+            let [left, right] = arguments.as_slice() else {
+                return Err(LowerError(format!("wrong argument count for `{callee}`")));
+            };
+            let operand_hint = if is_const_expr(left) && is_const_expr(right) {
+                hint.cloned()
+            } else if is_const_expr(left) {
+                Some(expression_type(right, locals, signatures)?)
+            } else {
+                Some(expression_type(left, locals, signatures)?)
+            };
+            let left = Box::new(lower_expr(left, operand_hint.as_ref(), locals, signatures)?);
+            let right = Box::new(lower_expr(right, Some(&left.ty), locals, signatures)?);
+            (
+                left.ty.clone(),
+                ExpressionKind::Builtin {
+                    name: callee.clone(),
+                    left,
+                    right,
+                },
+            )
+        }
         E::Call { callee, arguments } => {
-            let (params, result) = signatures
+            let (params, result, fallible) = signatures
                 .get(callee)
                 .ok_or_else(|| LowerError(format!("unknown function `{callee}`")))?;
             if params.len() != arguments.len() {
@@ -265,6 +392,7 @@ fn lower_expr(
                 ExpressionKind::Call {
                     callee: callee.clone(),
                     arguments: args,
+                    fallible: *fallible,
                 },
             )
         }
@@ -356,10 +484,22 @@ fn expression_type(
             .get(name)
             .map(|(ty, _)| ty.clone())
             .ok_or_else(|| LowerError(format!("unknown local `{name}`"))),
+        ast::Expression::Call { callee, arguments }
+            if irq_ast::builtin_errors(callee).is_some() =>
+        {
+            match arguments.as_slice() {
+                [left, right] if is_const_expr(left) => expression_type(right, locals, signatures),
+                [left, _] => expression_type(left, locals, signatures),
+                _ => Err(LowerError(format!("wrong argument count for `{callee}`"))),
+            }
+        }
         ast::Expression::Call { callee, .. } => signatures
             .get(callee)
-            .map(|(_, result)| result.clone())
+            .map(|(_, result, _)| result.clone())
             .ok_or_else(|| LowerError(format!("unknown function `{callee}`"))),
+        ast::Expression::Try(inner) => expression_type(inner, locals, signatures),
+        ast::Expression::Ok(inner) => expression_type(inner, locals, signatures),
+        ast::Expression::Err(_) => Ok(Type::Error),
         ast::Expression::Unary { op, value } => {
             if *op == UnaryOp::Not {
                 Ok(Type::Bool)

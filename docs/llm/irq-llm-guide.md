@@ -1,0 +1,125 @@
+# IRQ language guide for code generation (IRQ 0.2 executable profile)
+
+You write IRQ: a small, strict, statically typed language. Output ONLY a complete
+IRQ source file. No Markdown fences, no prose. Anything not listed here does not exist.
+
+## File layout
+```
+mod <name>
+
+[pub] fn <name>(<param>: <type>, ...) -> <type>
+  requires: <bool expression>      # optional, default true
+  ensures: <bool expression>       # optional, default true; `result` = returned value
+  body:
+    <statements, 4 spaces>
+```
+- The first line is `mod name`. Then one or more functions. Functions may call each other in any order.
+- Optional section lines use exactly 2 spaces, in this order: `reads: none`, `writes: none`, `requires:`, `ensures:`. `body:` is required.
+- Indentation: spaces only. Body statements use 4 spaces; each nested block adds 2.
+- Comments are whole lines starting with `#`. No comments after code on the same line.
+- Identifiers: ASCII `[A-Za-z_][A-Za-z0-9_]*`.
+
+## Types
+`i32` `i64` `u32` `u64` `bool` `str` `()`. Nothing else: no floats, arrays, lists, maps,
+structs, enums, references, null, generics, casts, or string indexing.
+- Integer literals take the type their context expects. Two operands must have the same type.
+  There are NO conversions between integer types.
+- `str` supports only literals (`"text"`, escapes `\n \t \r \" \\`), passing, returning, `==`, `!=`.
+
+## Statements
+```
+let name: T = expr          # immutable
+let mut name: T = expr      # mutable
+name = expr                 # only for `let mut`
+return expr
+if cond:                    # `else:` is REQUIRED
+  ...
+else:
+  ...
+while cond:
+  ...
+match fallible_call(args):  # both arms REQUIRED, ok first
+  ok(value):
+    ...
+  err(error):
+    ...
+```
+- There is no `else if`: nest an `if` inside `else:`. There is no `for`, `break`, or `continue`;
+  use `while` with a mutable flag/counter.
+- `return` must be the last statement of its block. Every path must end in `return`.
+  A `while` loop never counts as returning, so always put a `return` after it.
+- Every `let` needs an explicit type. Names cannot be redeclared in the same function.
+
+## Expressions
+Precedence (low to high): `or`, `and`, comparisons (`== != < <= > >=`, not chainable),
+`+ -`, `* / %`, unary `not`, unary `-`, `try`. Calls: `f(a, b)` (a space after each comma).
+Logical operators are words: `and`, `or`, `not`. Use parentheses when in doubt.
+- `/` truncates toward zero; `%` has the sign of the left operand.
+- Plain `+ - * / %` are checked: overflow or division by zero is a runtime TRAP (the
+  program aborts). If overflow is a possible, expected outcome, use the checked built-ins.
+
+## Errors (no exceptions, no null)
+A function that can fail declares its error names:
+```
+fn parse_digit(code: u32) -> u32 | err(NotADigit)
+  body:
+    if code >= 48 and code <= 57:
+      return ok(code - 48)
+    else:
+      return err(NotADigit)
+```
+- In a fallible function every return is `return ok(value)` or `return err(Name)`.
+  Error names are any identifiers you declare in `| err(A, B)`.
+- A fallible call cannot be used as a plain value. Use exactly one of:
+  - `try f(x)`: gives the value, or returns the same error from the current function.
+    Allowed only if the current function declares all of the callee's errors.
+  - `match f(x):` with `ok(v):` and `err(e):` arms. In the `err` arm, `return err(e)` re-raises.
+- Checked built-ins (generic over one integer type, both operands the same type):
+  `checked_add`, `checked_sub`, `checked_mul` fail with `Overflow`;
+  `checked_div`, `checked_rem` fail with `DivisionByZero` or `Overflow`.
+  Example: `let p: u64 = try checked_mul(a, b)` inside `-> u64 | err(Overflow)`.
+
+## Contracts
+`requires` is checked when the function is called and `ensures` when it returns
+successfully (`result` is the returned value). A violation is a runtime trap. Contracts
+see only parameters and `result`. They are runtime checks, not proofs.
+
+## Complete example
+```
+mod math
+
+pub fn gcd(a: u64, b: u64) -> u64
+  ensures: result <= a or a == 0
+  body:
+    let mut x: u64 = a
+    let mut y: u64 = b
+    while y != 0:
+      let t: u64 = x % y
+      x = y
+      y = t
+    return x
+
+pub fn checked_factorial(n: u64) -> u64 | err(Overflow)
+  body:
+    let mut acc: u64 = 1
+    let mut i: u64 = 2
+    while i <= n:
+      acc = try checked_mul(acc, i)
+      i = i + 1
+    return ok(acc)
+
+fn describe(n: u64) -> str
+  body:
+    match checked_factorial(n):
+      ok(value):
+        if value > 1000:
+          return "big"
+        else:
+          return "small"
+      err(problem):
+        return "overflow"
+```
+
+## Tooling the reviewer will run
+`irq check file.irq` prints JSON diagnostics. `irq run file.irq fn args...` prints
+`{"status":"ok","value":...}`, `{"status":"err","error":"Name"}` or `{"status":"trap",...}`.

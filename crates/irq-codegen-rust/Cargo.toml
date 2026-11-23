@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 irq-ast = { path = "../irq-ast" }
+irq-hir = { path = "../irq-hir" }
 
 [dev-dependencies]
 irq-parser = { path = "../irq-parser" }
