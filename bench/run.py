@@ -33,7 +33,16 @@ LIMITS = {
     "i32": (-(2**31), 2**31 - 1),
     "i64": (-(2**63), 2**63 - 1),
 }
-RUST_TYPES = {"u32": "u32", "u64": "u64", "i32": "i32", "i64": "i64", "bool": "bool", "str": "String"}
+RUST_SCALARS = {"u32": "u32", "u64": "u64", "i32": "i32", "i64": "i64", "bool": "bool", "str": "String"}
+
+
+def rust_type(ty: str, param: bool = False) -> str:
+    """Rust type for an IRQ type. Candidate Rust *parameters* of type str are `&str`."""
+    if ty.startswith("list<"):
+        return f"Vec<{rust_type(ty[5:-1])}>"
+    if ty == "str" and param:
+        return "&str"
+    return RUST_SCALARS[ty]
 TEST_TIMEOUT = float(os.environ.get("IRQ_BENCH_TIMEOUT", "3"))
 COMPILE_TIMEOUT = 120
 
@@ -52,11 +61,16 @@ def irq_binary() -> Path:
 
 
 # ---------------------------------------------------------------- Rust harness
-def rust_literal(value, ty: str) -> str:
+def rust_literal(value, ty: str, str_as_ref: bool = False) -> str:
+    if ty.startswith("list<"):
+        elem = ty[5:-1]
+        if not value:
+            return f"Vec::<{rust_type(elem)}>::new()"
+        return "vec![" + ", ".join(rust_literal(v, elem) for v in value) + "]"
     if ty == "bool":
         return "true" if value else "false"
     if ty == "str":
-        return f"String::from({json.dumps(value)})"
+        return json.dumps(value, ensure_ascii=False) if str_as_ref else f"String::from({json.dumps(value, ensure_ascii=False)})"
     return f"({value}{ty})"
 
 
@@ -77,17 +91,20 @@ impl BenchOut for String {
         s
     }
 }
+impl<T: BenchOut> BenchOut for Vec<T> {
+    fn out(&self) -> String { format!("[{}]", self.iter().map(|v| v.out()).collect::<Vec<_>>().join(",")) }
+}
 fn bench_ok<T: BenchOut>(v: T) { println!("{{\"ok\":{}}}", v.out()); }
 fn bench_err(e: &str) { println!("{{\"err\":\"{}\"}}", e.replace('"', "")); }
 fn bench_crash(m: &str) { println!("{{\"crash\":\"{}\"}}", m.replace('"', "")); }
 """
 
 
-def rust_main(task: dict, call_for, outcome_for) -> str:
+def rust_main(task: dict, call_for, outcome_for, str_as_ref: bool = False) -> str:
     arms = []
     for index, test in enumerate(task["tests"]):
         args = ", ".join(
-            rust_literal(v, ty) for v, (_, ty) in zip(test["args"], task["params"])
+            rust_literal(v, ty, str_as_ref) for v, (_, ty) in zip(test["args"], task["params"])
         )
         arms.append(
             f"        {index} => {{ let r = std::panic::catch_unwind(|| {call_for(args)}); "
@@ -171,7 +188,7 @@ def prepare_rust(task: dict, path: Path, work: Path):
         outcome = lambda v: f"match {v} {{ Ok(x) => bench_ok(x), Err(e) => bench_err(e) }}"  # noqa: E731
     else:
         outcome = lambda v: f"bench_ok({v})"  # noqa: E731
-    source = path.read_text() + "\n" + rust_main(task, lambda a: f"{name}({a})", outcome)
+    source = path.read_text() + "\n" + rust_main(task, lambda a: f"{name}({a})", outcome, str_as_ref=True)
     exe, diagnostics = compile_rust(source, work)
     if exe is None:
         return None, diagnostics
@@ -225,6 +242,8 @@ LANGS = {
 
 # ---------------------------------------------------------------- judging
 def type_ok(value, ty: str) -> bool:
+    if ty.startswith("list<"):
+        return isinstance(value, list) and all(type_ok(v, ty[5:-1]) for v in value)
     if ty == "bool":
         return isinstance(value, bool)
     if ty == "str":

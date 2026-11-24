@@ -17,6 +17,8 @@ pub enum Type {
     Str,
     /// The value bound by an `err(name)` match arm.
     Error,
+    /// `list<T>`: an immutable-by-value sequence of scalars.
+    List(Box<Type>),
 }
 
 impl Type {
@@ -29,7 +31,10 @@ impl Type {
             "u64" => Ok(Self::U64),
             "bool" => Ok(Self::Bool),
             "str" => Ok(Self::Str),
-            other => Err(LowerError(format!("unsupported HIR type `{other}`"))),
+            other => match irq_ast::list_element(other) {
+                Some(elem) => Ok(Self::List(Box::new(Self::parse(elem)?))),
+                None => Err(LowerError(format!("unsupported HIR type `{other}`"))),
+            },
         }
     }
 }
@@ -105,6 +110,11 @@ pub enum Statement {
         condition: Expression,
         body: Vec<Statement>,
     },
+    For {
+        binding: String,
+        iterable: Expression,
+        body: Vec<Statement>,
+    },
     Break,
 }
 
@@ -135,6 +145,15 @@ pub enum ExpressionKind {
     },
     /// Unwrap a fallible call or propagate its error to the caller.
     Try(Box<Expression>),
+    /// `[a, b]`; the element type is in `Expression::ty`.
+    List(Vec<Expression>),
+    /// List/string built-in (`len`, `get`, `push`, ...). A fallible one appears only
+    /// under `Try`/`Match`.
+    Intrinsic {
+        name: String,
+        args: Vec<Expression>,
+        fallible: bool,
+    },
     /// Integer conversion to `Expression::ty`. A fallible one appears only under `Try`/`Match`.
     Convert {
         value: Box<Expression>,
@@ -240,6 +259,23 @@ fn lower_block(
     body.iter()
         .map(|statement| match &statement.kind {
             ast::Statement::Break => Ok(Statement::Break),
+            ast::Statement::For {
+                binding,
+                iterable,
+                body,
+            } => {
+                let iterable = lower_expr(iterable, None, locals, signatures)?;
+                let Type::List(elem) = &iterable.ty else {
+                    return Err(LowerError("`for` needs a list".into()));
+                };
+                let mut loop_locals = locals.clone();
+                loop_locals.insert(binding.clone(), ((**elem).clone(), false));
+                Ok(Statement::For {
+                    binding: binding.clone(),
+                    body: lower_block(body, &mut loop_locals, signatures, return_type)?,
+                    iterable,
+                })
+            }
             ast::Statement::Let {
                 name,
                 mutable,
@@ -360,6 +396,63 @@ fn lower_expr(
             let inner = lower_expr(inner, hint, locals, signatures)?;
             (inner.ty.clone(), ExpressionKind::Try(Box::new(inner)))
         }
+        E::List(elements) => {
+            let elem = match hint {
+                Some(Type::List(elem)) => (**elem).clone(),
+                _ => match elements.first() {
+                    Some(first) => expression_type(first, locals, signatures)?,
+                    None => return Err(LowerError("untyped empty list".into())),
+                },
+            };
+            let elements = elements
+                .iter()
+                .map(|e| lower_expr(e, Some(&elem), locals, signatures))
+                .collect::<Result<Vec<_>, _>>()?;
+            (Type::List(Box::new(elem)), ExpressionKind::List(elements))
+        }
+        E::Call { callee, arguments } if irq_ast::intrinsic_errors(callee).is_some() => {
+            let fallible = !irq_ast::intrinsic_errors(callee)
+                .unwrap_or_default()
+                .is_empty();
+            let lower =
+                |e: &ast::Expression, h: Option<&Type>| lower_expr(e, h, locals, signatures);
+            let first = match callee.as_str() {
+                "char_at" | "code_at" | "slice" | "parse_i64" | "split" => {
+                    lower(&arguments[0], Some(&Type::Str))?
+                }
+                _ => lower(&arguments[0], None)?,
+            };
+            let elem = match &first.ty {
+                Type::List(elem) => Some((**elem).clone()),
+                _ => None,
+            };
+            let mut args = vec![first.clone()];
+            for (index, argument) in arguments.iter().enumerate().skip(1) {
+                let arg_hint = match (callee.as_str(), index) {
+                    ("push", 1) | ("set", 2) => elem.clone(),
+                    ("split", _) => Some(Type::Str),
+                    _ => Some(Type::U64),
+                };
+                args.push(lower(argument, arg_hint.as_ref())?);
+            }
+            let ty = match callee.as_str() {
+                "len" => Type::U64,
+                "get" => elem.ok_or_else(|| LowerError("`get` needs a list".into()))?,
+                "push" | "set" => first.ty.clone(),
+                "code_at" => Type::U32,
+                "parse_i64" => Type::I64,
+                "split" => Type::List(Box::new(Type::Str)),
+                _ => Type::Str,
+            };
+            (
+                ty,
+                ExpressionKind::Intrinsic {
+                    name: callee.clone(),
+                    args,
+                    fallible,
+                },
+            )
+        }
         E::Call { callee, arguments } if irq_ast::conversion_target(callee).is_some() => {
             let target = Type::parse(irq_ast::conversion_target(callee).unwrap_or_default())?;
             let [argument] = arguments.as_slice() else {
@@ -448,9 +541,18 @@ fn lower_expr(
                     | BinaryOp::GreaterEqual
             );
             let logical = matches!(op, BinaryOp::And | BinaryOp::Or);
+            let left_is_literal = is_const_expr(left) || matches!(**left, E::List(_));
             let inferred_hint = if logical {
                 Some(Type::Bool)
-            } else if hint.is_none() && is_const_expr(left) {
+            } else if comparison {
+                // Operands of a comparison take their type from the non-literal side,
+                // never from the boolean result type.
+                if left_is_literal {
+                    Some(expression_type(right, locals, signatures)?)
+                } else {
+                    None
+                }
+            } else if hint.is_none() && left_is_literal {
                 Some(expression_type(right, locals, signatures)?)
             } else {
                 hint.cloned()
@@ -485,6 +587,7 @@ fn type_name(ty: &Type) -> &'static str {
         Type::Bool => "bool",
         Type::Str => "str",
         Type::Error => "error",
+        Type::List(_) => "list",
     }
 }
 
@@ -524,6 +627,28 @@ fn expression_type(
             .get(name)
             .map(|(ty, _)| ty.clone())
             .ok_or_else(|| LowerError(format!("unknown local `{name}`"))),
+        ast::Expression::List(elements) => match elements.first() {
+            Some(first) => Ok(Type::List(Box::new(expression_type(
+                first, locals, signatures,
+            )?))),
+            None => Err(LowerError("untyped empty list".into())),
+        },
+        ast::Expression::Call { callee, arguments }
+            if irq_ast::intrinsic_errors(callee).is_some() =>
+        {
+            Ok(match callee.as_str() {
+                "len" => Type::U64,
+                "code_at" => Type::U32,
+                "parse_i64" => Type::I64,
+                "split" => Type::List(Box::new(Type::Str)),
+                "get" => match expression_type(&arguments[0], locals, signatures)? {
+                    Type::List(elem) => *elem,
+                    _ => return Err(LowerError("`get` needs a list".into())),
+                },
+                "push" | "set" => expression_type(&arguments[0], locals, signatures)?,
+                _ => Type::Str,
+            })
+        }
         ast::Expression::Call { callee, .. } if irq_ast::conversion_target(callee).is_some() => {
             Type::parse(irq_ast::conversion_target(callee).unwrap_or_default())
         }

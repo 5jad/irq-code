@@ -1,4 +1,4 @@
-# IRQ language guide for code generation (IRQ 0.3 executable profile)
+# IRQ language guide for code generation (IRQ 0.4 executable profile)
 
 You write IRQ: a small, strict, statically typed language. Output ONLY a complete
 IRQ source file. No Markdown fences, no prose. Anything not listed here does not exist.
@@ -20,13 +20,35 @@ mod <name>
 - Identifiers: ASCII `[A-Za-z_][A-Za-z0-9_]*`.
 
 ## Types
-`i32` `i64` `u32` `u64` `bool` `str` `()`. Nothing else: no floats, arrays, lists, maps,
-structs, enums, references, null, generics, casts, or string indexing.
+`i32` `i64` `u32` `u64` `bool` `str` `()` and `list<T>` where T is one of
+`i32 i64 u32 u64 bool str`. Nothing else: no floats, nested lists, maps, structs, enums,
+references, null, or generics.
 - Integer literals take the type their context expects. Two operands must have the same type.
 - Convert integers explicitly with `to_i32(x)`, `to_i64(x)`, `to_u32(x)`, `to_u64(x)`.
   Lossless conversions (`u32`->`u64`, `i32`->`i64`, `u32`->`i64`) are plain calls. Every other
   conversion can fail with `Overflow`, so it needs `try to_u32(x)` or `match`.
-- `str` supports only literals (`"text"`, escapes `\n \t \r \" \\`), passing, returning, `==`, `!=`.
+- `str` literals use escapes `\n \t \r \" \\`. `a + b` joins strings. `==`/`!=` compare strings and lists.
+- Lists and strings are values: assigning or passing one never aliases it.
+
+## Lists and strings (built-in functions)
+Positions are `u64` and start at 0. Strings are indexed by Unicode character.
+| call | result | can fail with |
+| --- | --- | --- |
+| `len(x)` (list or str) | `u64` | |
+| `push(xs, v)` | new list with `v` appended | |
+| `to_str(x)` (integer, bool, str) | `str` | |
+| `split(s, sep)` | `list<str>`; `split(s, "")` gives the characters | |
+| `get(xs, i)` | element | `OutOfBounds` |
+| `set(xs, i, v)` | new list with position i replaced | `OutOfBounds` |
+| `char_at(s, i)` | one-character `str` | `OutOfBounds` |
+| `code_at(s, i)` | character code `u32` | `OutOfBounds` |
+| `slice(s, start, end)` | characters `start..end` (end excluded) | `OutOfBounds` |
+| `parse_i64(s)` | `i64` | `InvalidNumber` |
+
+Write `xs = push(xs, v)` and `xs = try set(xs, i, v)`: the compiler turns these into
+in-place updates. A list literal is `[1, 2, 3]`; an empty one needs a declared type:
+`let mut xs: list<i64> = []`. Prefer `for x in xs:` over indexing with `get`, which
+forces you to handle `OutOfBounds`.
 
 ## Statements
 ```
@@ -43,13 +65,15 @@ else:
 while cond:
   ...
   break                     # leaves the innermost loop; last statement of its block
+for x in xs:                # xs is a list; iterates over a snapshot
+  ...
 match fallible_call(args):  # both arms REQUIRED, ok first
   ok(value):
     ...
   err(error):
     ...
 ```
-- There is no `for` or `continue`; use `while` with a counter and `break`.
+- There is no `continue`. Use `for x in xs:` for lists and `while` for counters.
 - `return` must be the last statement of its block. Every path must end in `return`.
   A `while` loop never counts as returning, so always put a `return` after it.
 - Every `let` needs an explicit type. Names cannot be redeclared in the same function.

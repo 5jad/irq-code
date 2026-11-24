@@ -1,6 +1,6 @@
-# IRQ implemented subset — EBNF (IRQ 0.3)
+# IRQ implemented subset — EBNF (IRQ 0.4)
 
-هذه القواعد تصف **ما يقبله المترجم الحالي فعلياً**. المرجع المعياري هو [`irq-0.1-language-spec.md`](irq-0.1-language-spec.md) مع تعديلات [`irq-0.2-changes.md`](irq-0.2-changes.md) (تشمل §8 الخاص بـ0.3).
+هذه القواعد تصف **ما يقبله المترجم الحالي فعلياً**. المرجع المعياري هو [`irq-0.1-language-spec.md`](irq-0.1-language-spec.md) مع تعديلات [`irq-0.2-changes.md`](irq-0.2-changes.md) (تشمل §8 و§9 الخاصين بـ0.3 و0.4).
 
 ```ebnf
 module        = "mod", SP, identifier, NL, function, { NL, function } ;
@@ -11,11 +11,14 @@ function      = [ "pub", SP ], "fn", SP, identifier, "(", [ parameters ], ")", S
                 [ indent(2), "ensures:", SP, expression, NL ],
                 indent(2), "body:", NL, block(4) ;
 return_type   = value_type, [ SP, "|", SP, "err(", error_name, { ",", SP, error_name }, ")" ] ;
-value_type    = "i32" | "i64" | "u32" | "u64" | "bool" | "str" | "()" ;
+value_type    = scalar_type | "list<", element_type, ">" ;
+scalar_type   = "i32" | "i64" | "u32" | "u64" | "bool" | "str" | "()" ;
+element_type  = "i32" | "i64" | "u32" | "u64" | "bool" | "str" ;
 parameters    = parameter, { ",", SP, parameter } ;
 parameter     = identifier, ":", SP, value_type ;
 block(n)      = indent(n), statement(n), { NL, indent(n), statement(n) } ;
-statement(n)  = let_stmt | assignment | return_stmt | "break" | if_stmt(n) | while_stmt(n) | match_stmt(n) ;
+statement(n)  = let_stmt | assignment | return_stmt | "break" | if_stmt(n) | while_stmt(n) | for_stmt(n)
+              | match_stmt(n) ;
 let_stmt      = "let", [ SP, "mut" ], SP, identifier, ":", SP, value_type, SP, "=", SP, expression ;
 assignment    = identifier, SP, "=", SP, expression ;
 return_stmt   = "return", SP, ( expression | "ok(", expression, ")" | "err(", identifier, ")" ) ;
@@ -23,6 +26,7 @@ if_stmt(n)    = "if", SP, expression, ":", NL, block(n + 2),
                 { NL, indent(n), "else if", SP, expression, ":", NL, block(n + 2) },
                 [ NL, indent(n), "else:", NL, block(n + 2) ] ;
 while_stmt(n) = "while", SP, expression, ":", NL, block(n + 2) ;
+for_stmt(n)   = "for", SP, identifier, SP, "in", SP, expression, ":", NL, block(n + 2) ;
 match_stmt(n) = "match", SP, call, ":", NL,
                 indent(n + 2), "ok(", identifier, "):", NL, block(n + 4), NL,
                 indent(n + 2), "err(", identifier, "):", NL, block(n + 4) ;
@@ -34,7 +38,8 @@ sum           = product, { ( "+" | "-" ), product } ;
 product       = unary, { ( "*" | "/" | "%" ), unary } ;
 unary         = ( "not" | "-" | "try" ), unary | call | primary ;
 call          = identifier, "(", [ expression, { ",", SP, expression } ], ")" ;
-primary       = integer | string | "true" | "false" | identifier | "()" | "(", expression, ")" ;
+primary       = integer | string | "true" | "false" | identifier | "()" | "(", expression, ")"
+              | "[", [ expression, { ",", SP, expression } ], "]" ;
 string        = '"', { character | escape }, '"' ;
 escape        = "\\n" | "\\t" | "\\r" | "\\\"" | "\\\\" ;
 error_name    = identifier ;   (* any non-reserved identifier except ContractViolation *)
@@ -46,11 +51,11 @@ identifier    = ( ASCII_ALPHA | "_" ), { ASCII_ALNUM | "_" } ;   (* excluding re
 ## قيود دلالية يفرضها الفاحص
 
 - الأنواع لا تُخلط في العمليات. التحويل صريح عبر `to_i32/to_i64/to_u32/to_u64`: بدون خسارة يكون استدعاءً عادياً، وغير ذلك يفشل بـ`Overflow` ويحتاج `try`/`match`. literal الصحيح يأخذ النوع المتوقع من سياقه، وافتراضياً `i32`.
-- `let mut` شرط للإسناد. لا إعادة تعريف لاسم داخل الدالة. `return` آخر جملة في كتلته، وكل مسار ينتهي بـ`return`. `while` و`if` بلا `else` لا يثبتان الرجوع. `break` داخل `while` فقط وآخر جملة في كتلته.
+- `let mut` شرط للإسناد. لا إعادة تعريف لاسم داخل الدالة. `return` آخر جملة في كتلته، وكل مسار ينتهي بـ`return`. `while` و`for` و`if` بلا `else` لا تثبت الرجوع. `break` داخل `while`/`for` فقط وآخر جملة في كتلته. `for` يمر على نسخة من القائمة.
 - `ok`/`err` فقط بعد `return` في دالة تعلن أخطاء، وكل `return` فيها يستخدم أحدهما. `try`/`match` تطبق على استدعاء دالة قابلة للفشل أو دالة مدمجة `checked_*`. `try` يتطلب أن تشمل أخطاء الدالة الحالية أخطاء المستدعى.
 - `requires`/`ensures` من نوع `bool` ويريان المعاملات و`result` فقط. يُفرضان وقت التشغيل.
 - العمليات الحسابية العادية trap عند الفيضان أو القسمة على صفر وقت التشغيل. الثوابت التي يثبت فشلها تُرفض ساكناً.
 
 ## غير مدعوم
 
-`Result<T,E>` كنوع محلي، `for`، `continue`، collections، structs/enums، `use` والوحدات المتعددة، IO والقدرات، الإثبات الساكن للعقود.
+`Result<T,E>` كنوع محلي، `continue`، القوائم المتداخلة، maps، structs/enums، `use` والوحدات المتعددة، IO والقدرات، الإثبات الساكن للعقود.

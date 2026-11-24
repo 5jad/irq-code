@@ -25,6 +25,9 @@ def task(name, params, ret, errors, description, cases):
             if kind == "ok" and ret in LIMITS:
                 lo, hi = LIMITS[ret]
                 assert lo <= value <= hi, (name, args, value)
+            if kind == "ok" and ret.startswith("list<") and ret[5:-1] in LIMITS:
+                lo, hi = LIMITS[ret[5:-1]]
+                assert all(lo <= v <= hi for v in value), (name, args, value)
             tests.append({"args": list(args), kind: value})
         TASKS.append(
             {
@@ -324,6 +327,95 @@ def _droot(n):
     while n >= 10:
         n = sum(int(c) for c in str(n))
     return ok(n)
+
+
+# ---------------------------------------------------------------- lists and strings (IRQ 0.4)
+@task("sum_list", [("xs", "list<i64>")], "i64", ["Overflow"],
+      "Return the sum of the numbers in xs (0 for an empty list). If the sum, or any partial sum taken "
+      "left to right, does not fit in i64, fail with Overflow.",
+      [([],), ([5],), ([1, -2, 40],), ([I64_MAX, 1],), ([I64_MAX, 1, -5],), ([I64_MIN, -1],), ([I64_MAX, I64_MIN],)])
+def _sum_list(xs):
+    total = 0
+    for x in xs:
+        total += x
+        if not fits(total, "i64"):
+            return err("Overflow")
+    return ok(total)
+
+
+@task("max_list", [("xs", "list<i32>")], "i32", ["EmptyList"],
+      "Return the largest number in xs. An empty list fails with EmptyList.",
+      [([3, 9, 2],), ([],), ([-5],), ([-5, -9, -1],), ([I32_MIN, I32_MAX],), ([7, 7, 7],)])
+def _max_list(xs):
+    return ok(max(xs)) if xs else err("EmptyList")
+
+
+@task("sort_list", [("xs", "list<i32>")], "list<i32>", [],
+      "Return the numbers of xs sorted in ascending order (duplicates kept). Must handle up to 2000 numbers quickly.",
+      [([],), ([1],), ([3, 1, 2],), ([5, -1, 3, 3, 0],), ([I32_MAX, I32_MIN, 0],),
+       ([(i * 7919) % 2003 - 1000 for i in range(2000)],)])
+def _sort_list(xs):
+    return ok(sorted(xs))
+
+
+@task("running_sum", [("xs", "list<i64>")], "list<i64>", ["Overflow"],
+      "Return a list where element i is the sum of xs[0] through xs[i]. If any of these sums does not fit in i64, "
+      "fail with Overflow.",
+      [([],), ([1, 2, 3],), ([5, -5, 5],), ([I64_MAX, 0],), ([I64_MAX, 1],), ([I64_MIN, 0, -1],)])
+def _running_sum(xs):
+    out, total = [], 0
+    for x in xs:
+        total += x
+        if not fits(total, "i64"):
+            return err("Overflow")
+        out.append(total)
+    return ok(out)
+
+
+@task("reverse_words", [("s", "str")], "str", [],
+      'Words in s are separated by single spaces. Return the words in reverse order, separated by single spaces '
+      '("a bb ccc" becomes "ccc bb a"). The empty string stays empty. Words may contain any Unicode characters.',
+      [("",), ("one",), ("a bb ccc",), ("hello world",), ("مرحبا بالعالم",), ("x y x",)])
+def _reverse_words(s):
+    return ok(" ".join(reversed(s.split(" "))) if s else "")
+
+
+@task("count_char", [("s", "str"), ("c", "str")], "u64", ["InvalidChar"],
+      "Return how many times the single character c occurs in s (characters are Unicode code points). "
+      "If c is not exactly one character long, fail with InvalidChar.",
+      [("banana", "a"), ("banana", "z"), ("", "a"), ("banana", ""), ("banana", "an"), ("ééé", "é"), ("aaaa", "a")])
+def _count_char(s, c):
+    if len(c) != 1:
+        return err("InvalidChar")
+    return ok(s.count(c))
+
+
+@task("parse_csv_sum", [("s", "str")], "i64", ["InvalidNumber", "Overflow"],
+      'Parse s as numbers separated by commas and return their sum, e.g. "1,2,-3" gives 0. Each field must be an '
+      'optional "-" followed by one or more decimal digits; anything else (empty field, spaces, "+", letters) fails '
+      "with InvalidNumber. A field or a partial sum (left to right) outside i64 fails with Overflow.",
+      [("1,2,-3",), ("42",), ("",), ("1,,2",), (" 1",), ("+1",), ("1a",), ("-",), ("-9223372036854775808",),
+       ("9223372036854775807,1",), ("99999999999999999999",), ("007,-0",)])
+def _parse_csv_sum(s):
+    total = 0
+    for field in s.split(","):
+        digits = field[1:] if field.startswith("-") else field
+        if not digits or not all("0" <= ch <= "9" for ch in digits):
+            return err("InvalidNumber")
+        value = int(field)
+        if not fits(value, "i64"):
+            return err("Overflow")
+        total += value
+        if not fits(total, "i64"):
+            return err("Overflow")
+    return ok(total)
+
+
+@task("is_anagram", [("a", "str"), ("b", "str")], "bool", [],
+      "Return true if b is a rearrangement of exactly the same characters (Unicode code points, case-sensitive) as a.",
+      [("listen", "silent"), ("a", "a"), ("", ""), ("ab", "a"), ("Abc", "abc"), ("aab", "abb"), ("ممر", "رمم")])
+def _is_anagram(a, b):
+    return ok(sorted(a) == sorted(b))
 
 
 if __name__ == "__main__":

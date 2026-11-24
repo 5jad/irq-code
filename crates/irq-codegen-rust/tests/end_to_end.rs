@@ -139,3 +139,127 @@ mod generated_tests {
 "#;
     compile_and_run("control", &generated, harness);
 }
+
+#[test]
+fn lists_and_strings_run_end_to_end() {
+    let irq = r#"mod collections
+
+fn sum(xs: list<i64>) -> i64 | err(OutOfBounds)
+  body:
+    let mut total: i64 = 0
+    let mut i: u64 = 0
+    while i < len(xs):
+      total = total + try get(xs, i)
+      i = i + 1
+    return ok(total)
+
+fn squares(n: u64) -> list<u64>
+  body:
+    let mut out: list<u64> = []
+    let mut i: u64 = 0
+    while i < n:
+      out = push(out, i * i)
+      i = i + 1
+    return out
+
+fn sort(xs: list<i32>) -> list<i32> | err(OutOfBounds)
+  body:
+    let mut a: list<i32> = xs
+    let mut i: u64 = 1
+    while i < len(a):
+      let mut j: u64 = i
+      while j > 0:
+        let left: i32 = try get(a, j - 1)
+        let right: i32 = try get(a, j)
+        if left <= right:
+          break
+        a = try set(a, j - 1, right)
+        a = try set(a, j, left)
+        j = j - 1
+      i = i + 1
+    return ok(a)
+
+fn reverse_words(s: str) -> str | err(OutOfBounds)
+  body:
+    let words: list<str> = split(s, " ")
+    let mut out: str = ""
+    let mut i: u64 = len(words)
+    while i > 0:
+      i = i - 1
+      out = out + try get(words, i)
+      if i > 0:
+        out = out + " "
+    return ok(out)
+
+fn digit_value(s: str, i: u64) -> u32 | err(OutOfBounds)
+  body:
+    return ok(try code_at(s, i) - 48)
+
+fn parse_or_zero(s: str) -> i64
+  body:
+    match parse_i64(s):
+      ok(v):
+        return v
+      err(e):
+        return 0
+
+fn middle(s: str) -> str | err(OutOfBounds)
+  body:
+    return ok(try slice(s, 1, len(s) - 1))
+
+fn describe(n: i32, flag: bool) -> str
+  body:
+    return "n=" + to_str(n) + " flag=" + to_str(flag) + " " + try_char()
+
+fn try_char() -> str
+  body:
+    match char_at("héllo", 1):
+      ok(c):
+        return c
+      err(e):
+        return "?"
+
+fn literal_lists() -> bool
+  body:
+    let a: list<u32> = [1, 2, 3]
+    return a == [1, 2, 3] and len([true, false]) == 2
+"#;
+    let module = irq_parser::parse(irq).unwrap();
+    irq_check::check(&module).unwrap();
+    let generated = irq_codegen_rust::emit(&irq_hir::lower(&module).unwrap()).unwrap();
+    let harness = r#"
+#[cfg(test)]
+mod generated_tests {
+    use super::*;
+    #[test] fn sums() { assert_eq!(__irq_sum(vec![1, -2, 40]), Ok(Ok(39))); assert_eq!(__irq_sum(vec![]), Ok(Ok(0))); }
+    #[test] fn push_builds() { assert_eq!(__irq_squares(4), Ok(vec![0, 1, 4, 9])); }
+    #[test] fn sorts_in_place() { assert_eq!(__irq_sort(vec![5, -1, 3, 3, 0]), Ok(Ok(vec![-1, 0, 3, 3, 5]))); }
+    #[test] fn splits_and_joins() { assert_eq!(__irq_reverse_words("a bb ccc".into()), Ok(Ok("ccc bb a".into()))); }
+    #[test] fn code_points() { assert_eq!(__irq_digit_value("x7".into(), 1), Ok(Ok(7))); assert_eq!(__irq_digit_value("x".into(), 5), Ok(Err(IrqError::OutOfBounds))); }
+    #[test] fn parses() { assert_eq!(__irq_parse_or_zero("-42".into()), Ok(-42)); assert_eq!(__irq_parse_or_zero("4x".into()), Ok(0)); }
+    #[test] fn slices_by_char() { assert_eq!(__irq_middle("héllo".into()), Ok(Ok("éll".into()))); assert_eq!(__irq_middle("".into()), Err(IrqTrap::Overflow)); }
+    #[test] fn to_str_and_concat() { assert_eq!(__irq_describe(-3, true), Ok("n=-3 flag=true é".into())); }
+    #[test] fn list_literals_and_equality() { assert_eq!(__irq_literal_lists(), Ok(true)); }
+}
+"#;
+    compile_and_run("collections", &generated, harness);
+}
+
+#[test]
+fn for_loops_iterate_a_snapshot_and_support_break() {
+    let irq = "mod loops\n\nfn total(xs: list<i64>) -> i64\n  body:\n    let mut sum: i64 = 0\n    for x in xs:\n      sum = sum + x\n    return sum\n\nfn grow(xs: list<u32>) -> list<u32>\n  body:\n    let mut out: list<u32> = xs\n    for x in out:\n      out = push(out, x * 10)\n    return out\n\nfn first_negative(xs: list<i32>) -> i32\n  body:\n    let mut found: i32 = 0\n    for x in xs:\n      if x < 0:\n        found = x\n        break\n    return found\n\nfn count_vowels(s: str) -> u64\n  body:\n    let mut n: u64 = 0\n    for c in split(s, \"\"):\n      if c == \"a\" or c == \"e\" or c == \"i\" or c == \"o\" or c == \"u\":\n        n = n + 1\n    return n\n";
+    let module = irq_parser::parse(irq).unwrap();
+    irq_check::check(&module).unwrap();
+    let generated = irq_codegen_rust::emit(&irq_hir::lower(&module).unwrap()).unwrap();
+    let harness = r#"
+#[cfg(test)]
+mod generated_tests {
+    use super::*;
+    #[test] fn sums() { assert_eq!(__irq_total(vec![1, 2, 3]), Ok(6)); assert_eq!(__irq_total(vec![]), Ok(0)); }
+    #[test] fn snapshot() { assert_eq!(__irq_grow(vec![1, 2]), Ok(vec![1, 2, 10, 20])); }
+    #[test] fn breaks() { assert_eq!(__irq_first_negative(vec![3, -4, -5]), Ok(-4)); }
+    #[test] fn chars() { assert_eq!(__irq_count_vowels("education".into()), Ok(5)); }
+}
+"#;
+    compile_and_run("loops", &generated, harness);
+}

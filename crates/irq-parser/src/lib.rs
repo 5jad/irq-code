@@ -122,6 +122,30 @@ impl ExprParser {
                 op: UnaryOp::Negate,
                 value: Box::new(self.expression(11)?),
             },
+            TokenKind::LBracket => {
+                let mut elements = Vec::new();
+                if !matches!(self.peek(), TokenKind::RBracket) {
+                    loop {
+                        elements.push(self.expression(0)?);
+                        if matches!(self.peek(), TokenKind::Comma) {
+                            let comma = self.tokens[self.pos].span;
+                            self.take();
+                            let next = self.tokens[self.pos].span;
+                            self.require_spaces(
+                                comma.end,
+                                next.start,
+                                "expected a space after `,`",
+                            )?;
+                            continue;
+                        }
+                        break;
+                    }
+                }
+                if !matches!(self.take(), TokenKind::RBracket) {
+                    return Err(self.err("expected `]` to close the list"));
+                }
+                Expression::List(elements)
+            }
             TokenKind::LParen => {
                 if matches!(self.peek(), TokenKind::RParen) {
                     self.take();
@@ -737,6 +761,30 @@ fn parse_block(
                 return Err(error(line, "while body must not be empty"));
             }
             Statement::While { condition, body }
+        } else if let Some(header) = trimmed
+            .strip_prefix("for ")
+            .and_then(|s| s.strip_suffix(':'))
+        {
+            let Some((binding, iterable)) = header.split_once(" in ") else {
+                return Err(error(line, "a for loop is written `for name in list:`"));
+            };
+            let binding = binding.trim();
+            if !valid_ident(binding) {
+                return Err(error(line, "invalid loop variable name"));
+            }
+            let iterable = iterable.trim();
+            let iterable = parse_expression(iterable)
+                .map_err(|e| map_expression_error(e, iterable, full_source, line))?;
+            *cursor += 1;
+            let body = parse_block(rows, cursor, expected_indent + 2, full_source)?;
+            if body.is_empty() {
+                return Err(error(line, "for body must not be empty"));
+            }
+            Statement::For {
+                binding: binding.to_owned(),
+                iterable,
+                body,
+            }
         } else if let Some(scrutinee) = trimmed
             .strip_prefix("match ")
             .and_then(|s| s.strip_suffix(':'))

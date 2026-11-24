@@ -32,7 +32,8 @@ BENCH = Path(__file__).resolve().parent
 EXT = {"irq": ".irq", "python": ".py", "rust": ".rs"}
 TYPE_NOTE = (
     "Integer types: i32/i64 are signed 32/64-bit, u32/u64 are unsigned 32/64-bit; "
-    "every input and result must stay within its type's range."
+    "every input and result must stay within its type's range. list<T> is a list of T; "
+    "str is a Unicode string."
 )
 
 SYSTEM = {
@@ -60,11 +61,14 @@ def signature(task: dict, lang: str) -> str:
         tail = f" | err({', '.join(errors)})" if errors else ""
         return f"pub fn {name}({p}) -> {ret}{tail}"
     if lang == "python":
-        py = {"str": "str", "bool": "bool"}
-        p = ", ".join(f"{n}: {py.get(t, 'int')}" for n, t in params)
-        return f"def {name}({p}) -> {py.get(ret, 'int')}"
-    rust_ret = bench.RUST_TYPES[ret]
-    p = ", ".join(f"{n}: {bench.RUST_TYPES[t]}" for n, t in params)
+        def py(t):
+            if t.startswith("list<"):
+                return f"list[{py(t[5:-1])}]"
+            return {"str": "str", "bool": "bool"}.get(t, "int")
+        p = ", ".join(f"{n}: {py(t)}" for n, t in params)
+        return f"def {name}({p}) -> {py(ret)}"
+    rust_ret = bench.rust_type(ret)
+    p = ", ".join(f"{n}: {bench.rust_type(t, param=True)}" for n, t in params)
     rt = f"Result<{rust_ret}, &'static str>" if errors else rust_ret
     return f"pub fn {name}({p}) -> {rt}"
 

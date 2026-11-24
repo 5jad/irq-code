@@ -32,7 +32,7 @@ fn if_without_else_does_not_prove_a_return() {
 fn break_rules() {
     assert_rejects(
         "mod c\nfn f() -> i32\n  body:\n    break\n    return 1\n",
-        "only allowed inside a `while` loop",
+        "only allowed inside a `while` or `for` loop",
     );
     assert_rejects(
         "mod c\nfn f() -> i32\n  body:\n    while true:\n      break\n      let x: i32 = 1\n    return 1\n",
@@ -70,4 +70,62 @@ fn errors_carry_the_line_of_the_offending_statement() {
     let found = errors(source);
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].line, Some(6));
+}
+
+#[test]
+fn list_and_string_rules() {
+    assert_rejects(
+        "mod c\nfn f() -> i32\n  body:\n    let xs: list<i32> = [1, 2]\n    return get(xs, 0)\n",
+        "`get` can fail with OutOfBounds",
+    );
+    assert_rejects(
+        "mod c\nfn f() -> u64\n  body:\n    let xs: list<i32> = []\n    return len(xs) + len(5)\n",
+        "`len` needs a list or str",
+    );
+    assert_rejects(
+        "mod c\nfn f() -> u64\n  body:\n    let xs: list<u64> = [1, true]\n    return len(xs)\n",
+        "list element 2 has type `bool`",
+    );
+    assert_rejects(
+        "mod c\nfn f() -> u64\n  body:\n    return len([])\n",
+        "empty list `[]` needs a declared type",
+    );
+    assert_rejects(
+        "mod c\nfn f() -> list<str>\n  body:\n    let xs: list<str> = []\n    return push(xs, 3)\n",
+        "argument 2 of `push` expects `str`",
+    );
+    assert_rejects(
+        "mod c\nfn f(s: str) -> str\n  body:\n    return s + 1\n",
+        "same integer type",
+    );
+    assert_rejects(
+        "mod c\nfn len(s: str) -> u64\n  body:\n    return 0\n",
+        "built-in function and cannot be redefined",
+    );
+    assert_rejects(
+        "mod c\nfn f(xs: list<list<i32>>) -> u64\n  body:\n    return 0\n",
+        "unsupported parameter type",
+    );
+}
+
+#[test]
+fn list_literals_take_their_type_from_context() {
+    let ok = "mod c\nfn f(a: list<u64>) -> bool\n  body:\n    let b: list<u64> = [1, 2]\n    return a == [3, 4] and [5] != b\n";
+    assert!(errors(ok).is_empty(), "{:?}", errors(ok));
+}
+
+#[test]
+fn for_loop_rules() {
+    assert_rejects(
+        "mod c\nfn f(s: str) -> u64\n  body:\n    for c in s:\n      break\n    return 0\n",
+        "`for` needs a list",
+    );
+    assert_rejects(
+        "mod c\nfn f(xs: list<i32>) -> i32\n  body:\n    for x in xs:\n      x = 1\n    return 0\n",
+        "cannot assign to immutable variable `x`",
+    );
+    assert_rejects(
+        "mod c\nfn f(xs: list<i32>) -> i32\n  body:\n    for x in xs:\n      return x\n",
+        "no final return",
+    );
 }

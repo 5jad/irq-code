@@ -65,7 +65,13 @@ pub enum Statement {
         condition: Expression,
         body: Vec<Stmt>,
     },
-    /// Leaves the innermost enclosing `while` loop.
+    /// `for name in list:` visits each element of a list value (a snapshot).
+    For {
+        binding: String,
+        iterable: Expression,
+        body: Vec<Stmt>,
+    },
+    /// Leaves the innermost enclosing `while` or `for` loop.
     Break,
     /// Exhaustive handling of a fallible call: both `ok(..)` and `err(..)` arms are required.
     Match {
@@ -103,6 +109,8 @@ pub enum Expression {
     Err(String),
     /// `try call(...)`: unwraps a fallible call or propagates its error.
     Try(Box<Expression>),
+    /// `[a, b, c]`: a list literal. `[]` needs its type from context.
+    List(Vec<Expression>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,9 +163,42 @@ pub fn conversion_is_lossless(from: &str, to: &str) -> bool {
     from == to || matches!((from, to), ("i32", "i64") | ("u32", "u64") | ("u32", "i64"))
 }
 
+/// List and string intrinsics and the errors each can fail with (empty = cannot fail).
+pub const INTRINSICS: &[(&str, &[&str])] = &[
+    ("len", &[]),
+    ("push", &[]),
+    ("to_str", &[]),
+    ("split", &[]),
+    ("get", &["OutOfBounds"]),
+    ("set", &["OutOfBounds"]),
+    ("char_at", &["OutOfBounds"]),
+    ("code_at", &["OutOfBounds"]),
+    ("slice", &["OutOfBounds"]),
+    ("parse_i64", &["InvalidNumber"]),
+];
+
+pub fn intrinsic_errors(name: &str) -> Option<&'static [&'static str]> {
+    INTRINSICS
+        .iter()
+        .find(|(intrinsic, _)| *intrinsic == name)
+        .map(|(_, errors)| *errors)
+}
+
+/// Error tags that built-ins can produce; always present in generated code.
+pub const BUILTIN_ERROR_TAGS: &[&str] =
+    &["Overflow", "DivisionByZero", "OutOfBounds", "InvalidNumber"];
+
+/// The element type of `list<T>`, if `ty` is a list type.
+pub fn list_element(ty: &str) -> Option<&str> {
+    ty.strip_prefix("list<")
+        .and_then(|rest| rest.strip_suffix('>'))
+}
+
 /// Every built-in function name (cannot be redefined).
 pub fn is_builtin(name: &str) -> bool {
-    builtin_errors(name).is_some() || conversion_target(name).is_some()
+    builtin_errors(name).is_some()
+        || conversion_target(name).is_some()
+        || intrinsic_errors(name).is_some()
 }
 
 pub fn builtin_errors(name: &str) -> Option<&'static [&'static str]> {

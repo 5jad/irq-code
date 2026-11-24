@@ -39,13 +39,14 @@
 
 ## المرحلة C — إثبات الفرضية (benchmark) ⏳ **الأولوية الحالية**
 
-- [x] `bench/tasks.json`: 27 مهمة و203 اختبارات تركز على الحالات الحدّية. القيم المتوقعة تحسبها oracles في `bench/build_tasks.py`.
-- [x] حلول مرجعية مستقلة بـIRQ وPython وRust، وكلها تنجح 203/203. هذا يثبت صحة المهام والـharness في اللغات الثلاث.
+- [x] `bench/tasks.json`: 35 مهمة و260 اختباراً تركز على الحالات الحدّية. القيم المتوقعة تحسبها oracles في `bench/build_tasks.py`.
+- [x] حلول مرجعية مستقلة بـIRQ وPython وRust، وكلها تنجح 260/260. هذا يثبت صحة المهام والـharness في اللغات الثلاث.
 - [x] `bench/run.py`: مقيِّم بلا تبعيات، يشغّل كل اختبار في عملية مستقلة مع timeout.
 - [x] `bench/generate.py`: توليد بـClaude مع حلقة إصلاح تعتمد على **المترجم فقط** (لا تكشف الاختبارات)، وتسجيل tokens والمحاولات والـfallback. يحتوي وضع `--mock` للتحقق دون API.
 - [ ] **تشغيل فعلي** على نموذجين على الأقل (مثل Claude Opus 5.5 وHaiku 5.5)، وعلى مستويين من effort. يحتاج `ANTHROPIC_API_KEY`. **مؤجل بقرار صاحب المشروع (2026-11-24)، والعمل مستمر على D وF دون انتظار البوابة.**
 - [ ] تقرير baseline منشور في `bench/results/`: compile rate، نسبة الحلول الصحيحة بالكامل، الصحة من أول محاولة، عدد دورات الإصلاح، tokens، وتحليل يدوي لعينة من الأخطاء.
-- [ ] توسيع المهام إلى ~100 بعد إضافة collections (المرحلة F)، لأن المهام العددية وحدها لا تمثل البرامج الحقيقية.
+- [x] إضافة 8 مهام قوائم ونصوص (المجموع 35 مهمة و260 اختباراً)، وحلول مرجعية بثلاث لغات كلها 260/260.
+- [ ] توسيع المهام إلى ~100.
 
 **بوابة القرار (تُكتب نتيجتها هنا):**
 - **نكمل اللغة** إذا كانت IRQ بعد حلقة الإصلاح ≥ Python وRust في «صحيح بالكامل»، وأفضل بوضوح في فئة الحالات الحدّية (overflow، أخطاء معلنة)، بكلفة tokens مقبولة.
@@ -75,8 +76,10 @@
 - [x] `if` بلا `else`، و`else if` (IRQ 0.3).
 - [x] تحويلات صريحة `to_i32/to_i64/to_u32/to_u64`: بدون خسارة استدعاء عادي، وغيره يفشل بـ`Overflow` (IRQ 0.3).
 - [x] `break` داخل `while` فقط، وآخر جملة في كتلته (IRQ 0.3).
-- [ ] `list<T>` غير قابلة للتعديل بالقيمة، مع `len` و`get` قابلة للفشل.
-- [ ] عمليات نصوص أساسية (`len`، تقسيم، تحويل رقم↔نص) بأخطاء صريحة.
+- [x] `list<T>` بدلالة القيمة، و`for x in xs:`، و`len/push/get/set` مع تعديل في المكان للأنماط الذاتية (IRQ 0.4).
+- [x] نصوص: `len`, `split`, `char_at`, `code_at`, `slice`, `to_str`, `parse_i64`، و`+` للدمج (IRQ 0.4).
+- [ ] إثبات الحدود ساكناً لـ`get`/`set` داخل `while i < len(xs)`، لإزالة `match` غير الضروري (ظهر في `sort_list`).
+- [ ] `continue`، وقوائم متداخلة، وmaps، بعد قياس الحاجة.
 - [ ] `Result<T,E>` كنوع محلي، إذا أثبت الـbenchmark الحاجة إليه.
 - [ ] `struct`/`enum` بسيطة مع `match` شامل.
 
@@ -124,6 +127,7 @@
 | 2026-11-21 | دعم unit `()` | workspace test/clippy/fmt | parameter/local/return end-to-end |
 | 2026-11-21 | lexer/parser conformance وCRLF وspans وfuzz-smoke | `ebnf_conformance`، اختبارات lexer/parser | لا يغلق parser المعياري |
 | 2026-11-23 | **IRQ 0.2:** نتائج صريحة، عقود وقت تشغيل، backend من HIR، `run`/`prompt` | `cargo test --workspace` (كل الاختبارات)، clippy `-D warnings`، `tests/end_to_end.rs`، `tests/results_and_contracts.rs` | إصلاح خطأ تصادم أسماء في backend |
+| 2026-11-24 | **IRQ 0.4:** `list<T>`، `for`، دوال القوائم والنصوص، `+` للنصوص، تعديل في المكان | end-to-end `lists_and_strings_run_end_to_end` و`for_loops_iterate_a_snapshot_and_support_break`، اختبارات الفاحص، benchmark 35 مهمة 260/260 بثلاث لغات | إصلاح: استنتاج نوع literal القائمة في المقارنات، وهروب Unicode في الـharness |
 | 2026-11-24 | **IRQ 0.3:** `else if`، `else` اختياري، `break`، تحويلات صريحة، سطر الخطأ الدقيق | `tests/control_and_conversions.rs`، end-to-end `else_if_optional_else_break_and_conversions_run_end_to_end`، الحلول المرجعية 203/203 بلا جمل حشو | الـbenchmark الحقيقي ما زال مؤجلاً |
 | 2026-11-23 | **benchmark:** 27 مهمة، 203 اختبار، حلول مرجعية بثلاث لغات، مولّد ومقيّم | `bench/run.py` 203/203 لكل لغة؛ `bench/generate.py --mock` | التشغيل على نموذج حقيقي معلّق لغياب API key |
 

@@ -1,0 +1,11 @@
+mod running_sum
+
+pub fn running_sum(xs: list<i64>) -> list<i64> | err(Overflow)
+  ensures: len(result) == len(xs)
+  body:
+    let mut out: list<i64> = []
+    let mut total: i64 = 0
+    for x in xs:
+      total = try checked_add(total, x)
+      out = push(out, total)
+    return ok(out)

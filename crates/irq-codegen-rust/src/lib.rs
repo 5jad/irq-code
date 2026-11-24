@@ -31,8 +31,9 @@ impl std::error::Error for CodegenError {}
 
 /// Emits standalone Rust library source for a checked module.
 pub fn emit(module: &Module) -> Result<String, CodegenError> {
-    let mut tags: BTreeSet<String> = ["Overflow", "DivisionByZero"]
-        .into_iter()
+    let mut tags: BTreeSet<String> = irq_ast::BUILTIN_ERROR_TAGS
+        .iter()
+        .copied()
         .map(str::to_owned)
         .collect();
     for f in &module.functions {
@@ -89,7 +90,12 @@ pub fn emit_runner(module: &Module, entry: &str) -> Result<String, CodegenError>
             Type::Unit => format!(
                 "if args[{index}] == \"()\" {{ () }} else {{ __rt_usage(\"argument `{name}` must be ()\") }}"
             ),
-            Type::Error => return Err(CodegenError("error values cannot be arguments".into())),
+            Type::Error | Type::List(_) => {
+                return Err(CodegenError(format!(
+                    "`irq run` cannot pass a `{}` argument; call this function from another IRQ function",
+                    irq_type(ty)
+                )));
+            }
         };
         writeln!(out, "    let __arg{index}: {} = {parse};", rust_type(ty)).unwrap();
         call_args.push(format!("__arg{index}"));
@@ -126,6 +132,9 @@ impl __RtJson for u32 { fn json(&self) -> String { self.to_string() } }
 impl __RtJson for u64 { fn json(&self) -> String { self.to_string() } }
 impl __RtJson for bool { fn json(&self) -> String { self.to_string() } }
 impl __RtJson for () { fn json(&self) -> String { "null".to_string() } }
+impl<T: __RtJson> __RtJson for Vec<T> {
+    fn json(&self) -> String { format!("[{}]", self.iter().map(|v| v.json()).collect::<Vec<_>>().join(",")) }
+}
 impl __RtJson for String {
     fn json(&self) -> String {
         let mut out = String::from("\"");
@@ -250,9 +259,10 @@ fn emit_block(body: &[Statement], depth: usize, out: &mut String) -> Result<(), 
                 )
                 .unwrap();
             }
-            Statement::Assign { name, value } => {
-                writeln!(out, "{pad}__irq_{name} = {};", emit_expr(value)?).unwrap();
-            }
+            Statement::Assign { name, value } => match emit_in_place_update(name, value)? {
+                Some(update) => writeln!(out, "{pad}{update}").unwrap(),
+                None => writeln!(out, "{pad}__irq_{name} = {};", emit_expr(value)?).unwrap(),
+            },
             Statement::Return(value) => {
                 writeln!(out, "{pad}return Ok({});", emit_expr(value)?).unwrap();
             }
@@ -278,6 +288,21 @@ fn emit_block(body: &[Statement], depth: usize, out: &mut String) -> Result<(), 
             }
             Statement::Break => {
                 writeln!(out, "{pad}break;").unwrap();
+            }
+            Statement::For {
+                binding,
+                iterable,
+                body,
+            } => {
+                // Iterate over a snapshot so the body may reassign the original list.
+                writeln!(
+                    out,
+                    "{pad}for __irq_{binding} in {} {{",
+                    emit_expr(iterable)?
+                )
+                .unwrap();
+                emit_block(body, depth + 1, out)?;
+                writeln!(out, "{pad}}}").unwrap();
             }
             Statement::While { condition, body } => {
                 writeln!(out, "{pad}while {} {{", emit_expr(condition)?).unwrap();
@@ -335,6 +360,11 @@ fn emit_fallible(expr: &Expression) -> Result<String, CodegenError> {
                 format!("{{ let __tmp_l: {ty} = {l}; let __tmp_r: {ty} = {r}; {checked} }}")
             })
         }
+        ExpressionKind::Intrinsic {
+            name,
+            args,
+            fallible: true,
+        } => emit_intrinsic(name, args, &expr.ty),
         ExpressionKind::Convert {
             value,
             fallible: true,
@@ -362,8 +392,18 @@ fn emit_expr(expr: &Expression) -> Result<String, CodegenError> {
         ExpressionKind::Integer(n) => Ok(format!("{n}{}", rust_type(&expr.ty))),
         ExpressionKind::Boolean(v) => Ok(v.to_string()),
         ExpressionKind::String(v) => Ok(format!("String::from({v:?})")),
+        ExpressionKind::List(elements) => Ok(format!(
+            "{{ let __tmp_list: {} = vec![{}]; __tmp_list }}",
+            rust_type(&expr.ty),
+            emit_args(elements)?
+        )),
+        ExpressionKind::Intrinsic {
+            name,
+            args,
+            fallible: false,
+        } => emit_intrinsic(name, args, &expr.ty),
         ExpressionKind::Local(name) => {
-            if expr.ty == Type::Str {
+            if matches!(expr.ty, Type::Str | Type::List(_)) {
                 Ok(format!("__irq_{name}.clone()"))
             } else {
                 Ok(format!("__irq_{name}"))
@@ -384,6 +424,7 @@ fn emit_expr(expr: &Expression) -> Result<String, CodegenError> {
         )),
         ExpressionKind::Call { .. }
         | ExpressionKind::Builtin { .. }
+        | ExpressionKind::Intrinsic { .. }
         | ExpressionKind::Convert { .. } => Err(CodegenError(
             "fallible call used without `try`/`match`".into(),
         )),
@@ -424,6 +465,9 @@ fn emit_binary(
 ) -> Result<String, CodegenError> {
     let l = emit_expr(left)?;
     let r = emit_expr(right)?;
+    if left.ty == Type::Str && op == BinaryOp::Add {
+        return Ok(format!("format!(\"{{}}{{}}\", {l}, {r})"));
+    }
     let method = match op {
         BinaryOp::Add => Some("checked_add"),
         BinaryOp::Subtract => Some("checked_sub"),
@@ -461,16 +505,121 @@ fn emit_binary(
     Ok(format!("(({l}) {symbol} ({r}))"))
 }
 
-fn rust_type(ty: &Type) -> &'static str {
+/// The IRQ spelling of a type, for messages shown to IRQ authors.
+fn irq_type(ty: &Type) -> String {
     match ty {
-        Type::Unit => "()",
-        Type::I32 => "i32",
-        Type::I64 => "i64",
-        Type::U32 => "u32",
-        Type::U64 => "u64",
-        Type::Bool => "bool",
-        Type::Str => "String",
-        Type::Error => "IrqError",
+        Type::List(elem) => format!("list<{}>", irq_type(elem)),
+        Type::Str => "str".into(),
+        Type::Error => "error".into(),
+        other => rust_type(other),
+    }
+}
+
+fn rust_type(ty: &Type) -> String {
+    match ty {
+        Type::Unit => "()".into(),
+        Type::I32 => "i32".into(),
+        Type::I64 => "i64".into(),
+        Type::U32 => "u32".into(),
+        Type::U64 => "u64".into(),
+        Type::Bool => "bool".into(),
+        Type::Str => "String".into(),
+        Type::Error => "IrqError".into(),
+        Type::List(elem) => format!("Vec<{}>", rust_type(elem)),
+    }
+}
+
+/// A shared borrow of a list/str operand without cloning a local.
+fn emit_borrow(expr: &Expression) -> Result<String, CodegenError> {
+    match &expr.kind {
+        ExpressionKind::Local(name) => Ok(format!("&__irq_{name}")),
+        _ => Ok(format!("&({})", emit_expr(expr)?)),
+    }
+}
+
+/// Emits a list/string intrinsic. Fallible ones produce `Result<T, IrqError>`.
+fn emit_intrinsic(name: &str, args: &[Expression], ty: &Type) -> Result<String, CodegenError> {
+    let index = |i: usize| -> Result<String, CodegenError> { emit_expr(&args[i]) };
+    Ok(match name {
+        "len" => {
+            if args[0].ty == Type::Str {
+                format!("(({}).chars().count() as u64)", emit_borrow(&args[0])?)
+            } else {
+                format!("(({}).len() as u64)", emit_borrow(&args[0])?)
+            }
+        }
+        "push" => format!(
+            "{{ let mut __tmp_list: {} = {}; __tmp_list.push({}); __tmp_list }}",
+            rust_type(ty),
+            emit_expr(&args[0])?,
+            index(1)?
+        ),
+        "to_str" => format!("({}).to_string()", emit_expr(&args[0])?),
+        "split" => format!(
+            "{{ let __tmp_s: &String = {}; let __tmp_sep: String = {}; if __tmp_sep.is_empty() {{ __tmp_s.chars().map(|c| c.to_string()).collect::<Vec<String>>() }} else {{ __tmp_s.split(__tmp_sep.as_str()).map(String::from).collect::<Vec<String>>() }} }}",
+            emit_borrow(&args[0])?,
+            index(1)?
+        ),
+        "get" => format!(
+            "{{ let __tmp_list = {}; let __tmp_i: u64 = {}; match <usize as ::std::convert::TryFrom<u64>>::try_from(__tmp_i).ok().and_then(|i| __tmp_list.get(i)) {{ Some(v) => Ok(v.clone()), None => Err(IrqError::OutOfBounds) }} }}",
+            emit_borrow(&args[0])?,
+            index(1)?
+        ),
+        "set" => format!(
+            "{{ let mut __tmp_list: {} = {}; let __tmp_i: u64 = {}; let __tmp_v = {}; match <usize as ::std::convert::TryFrom<u64>>::try_from(__tmp_i).ok().filter(|i| *i < __tmp_list.len()) {{ Some(i) => {{ __tmp_list[i] = __tmp_v; Ok(__tmp_list) }} None => Err(IrqError::OutOfBounds) }} }}",
+            rust_type(ty),
+            emit_expr(&args[0])?,
+            index(1)?,
+            index(2)?
+        ),
+        "char_at" | "code_at" => format!(
+            "{{ let __tmp_s: &String = {}; let __tmp_i: u64 = {}; match <usize as ::std::convert::TryFrom<u64>>::try_from(__tmp_i).ok().and_then(|i| __tmp_s.chars().nth(i)) {{ Some(c) => Ok({}), None => Err(IrqError::OutOfBounds) }} }}",
+            emit_borrow(&args[0])?,
+            index(1)?,
+            if name == "char_at" {
+                "c.to_string()"
+            } else {
+                "c as u32"
+            }
+        ),
+        "slice" => format!(
+            "{{ let __tmp_s: &String = {}; let __tmp_a: u64 = {}; let __tmp_b: u64 = {}; let __tmp_n = __tmp_s.chars().count() as u64; if __tmp_a <= __tmp_b && __tmp_b <= __tmp_n {{ Ok(__tmp_s.chars().skip(__tmp_a as usize).take((__tmp_b - __tmp_a) as usize).collect::<String>()) }} else {{ Err(IrqError::OutOfBounds) }} }}",
+            emit_borrow(&args[0])?,
+            index(1)?,
+            index(2)?
+        ),
+        "parse_i64" => format!(
+            "({}).parse::<i64>().map_err(|_| IrqError::InvalidNumber)",
+            emit_borrow(&args[0])?
+        ),
+        other => return Err(CodegenError(format!("unknown intrinsic `{other}`"))),
+    })
+}
+
+/// `xs = push(xs, v)` and `xs = try set(xs, i, v)` update the local in place
+/// instead of copying the list.
+fn emit_in_place_update(name: &str, value: &Expression) -> Result<Option<String>, CodegenError> {
+    let is_self = |e: &Expression| matches!(&e.kind, ExpressionKind::Local(n) if n == name);
+    match &value.kind {
+        ExpressionKind::Intrinsic { name: op, args, .. } if op == "push" && is_self(&args[0]) => {
+            Ok(Some(format!(
+                "{{ let __tmp_v = {}; __irq_{name}.push(__tmp_v); }}",
+                emit_expr(&args[1])?
+            )))
+        }
+        ExpressionKind::Try(inner) => match &inner.kind {
+            ExpressionKind::Intrinsic { name: op, args, .. }
+                if op == "set" && is_self(&args[0]) =>
+            {
+                Ok(Some(format!(
+                    "{{ let __tmp_i: u64 = {}; let __tmp_v = {}; match <usize as ::std::convert::TryFrom<u64>>::try_from(__tmp_i).ok().filter(|i| *i < __irq_{name}.len()) {{ Some(i) => __irq_{name}[i] = __tmp_v, None => return Ok(Err(IrqError::OutOfBounds)) }} }}",
+                    emit_expr(&args[1])?,
+                    emit_expr(&args[2])?
+                )))
+            }
+            _ => Ok(None),
+        },
+        _ => Ok(None),
     }
 }
 
@@ -499,6 +648,17 @@ mod tests {
         assert!(code.contains("fn __body_pos"));
         assert!(code.contains("ContractViolation"));
         assert!(!code.contains("__body_plain"));
+    }
+
+    #[test]
+    fn self_push_and_self_set_update_lists_in_place() {
+        let code = emit_source(
+            "mod m\nfn f(xs: list<i32>) -> list<i32> | err(OutOfBounds)\n  body:\n    let mut a: list<i32> = xs\n    a = push(a, 1)\n    a = try set(a, 0, 2)\n    let b: list<i32> = push(a, 3)\n    return ok(b)\n",
+        );
+        assert!(code.contains("__irq_a.push(__tmp_v);"));
+        assert!(code.contains("Some(i) => __irq_a[i] = __tmp_v"));
+        // A push into a different binding still copies, preserving value semantics.
+        assert!(code.contains("let mut __tmp_list: Vec<i32> = __irq_a.clone(); __tmp_list.push"));
     }
 
     #[test]

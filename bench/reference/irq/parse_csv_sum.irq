@@ -1,0 +1,40 @@
+mod parse_csv_sum
+
+fn is_digit(ch: str) -> bool
+  body:
+    match parse_i64(ch):
+      ok(value):
+        return true
+      err(problem):
+        return false
+
+# A field is an optional "-" followed by one or more ASCII digits.
+fn well_formed(field: str) -> bool
+  body:
+    let mut digits: u64 = 0
+    let mut index: u64 = 0
+    let mut valid: bool = true
+    for ch in split(field, ""):
+      if index == 0 and ch == "-":
+        index = index + 1
+      else if is_digit(ch):
+        digits = digits + 1
+        index = index + 1
+      else:
+        valid = false
+        break
+    return valid and digits > 0
+
+pub fn parse_csv_sum(s: str) -> i64 | err(InvalidNumber, Overflow)
+  body:
+    let mut total: i64 = 0
+    for field in split(s, ","):
+      if not well_formed(field):
+        return err(InvalidNumber)
+      # A well-formed field that does not parse is out of the i64 range.
+      match parse_i64(field):
+        ok(value):
+          total = try checked_add(total, value)
+        err(problem):
+          return err(Overflow)
+    return ok(total)

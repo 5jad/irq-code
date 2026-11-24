@@ -3,7 +3,7 @@
 
 use irq_ast::{
     BinaryOp, Expression, Function, Module, Statement, Stmt, UnaryOp, builtin_errors,
-    conversion_is_lossless, conversion_target, is_builtin,
+    conversion_is_lossless, conversion_target, intrinsic_errors, is_builtin, list_element,
 };
 use irq_diagnostics::codes;
 use std::collections::HashMap;
@@ -159,6 +159,10 @@ fn check_contract(
 }
 
 fn supported_type(ty: &str) -> bool {
+    scalar_type(ty) || list_element(ty).is_some_and(|elem| scalar_type(elem) && elem != "()")
+}
+
+fn scalar_type(ty: &str) -> bool {
     matches!(ty, "i32" | "i64" | "u32" | "u64" | "bool" | "str" | "()")
 }
 
@@ -301,12 +305,46 @@ fn check_statement(
                 // A loop may execute zero times, so it never proves a return.
                 check_block(body, f, env, ctx, true, errors);
             }
+            Statement::For {
+                binding,
+                iterable,
+                body,
+            } => {
+                let elem = match infer(iterable, env, ctx) {
+                    Ok(ty) => match list_element(&ty) {
+                        Some(elem) => elem.to_owned(),
+                        None => {
+                            errors.push(err(
+                                codes::TYPE_MISMATCH,
+                                f,
+                                format!("`for` needs a list, found `{ty}`; for text use `split(s, \"\")`"),
+                            ));
+                            "()".to_owned()
+                        }
+                    },
+                    Err(e) => {
+                        errors.push(err(codes::TYPE_EXPRESSION, f, e));
+                        "()".to_owned()
+                    }
+                };
+                if env.contains_key(binding) {
+                    errors.push(err(
+                        codes::TYPE_DUPLICATE_BINDING,
+                        f,
+                        format!("loop variable `{binding}` is already defined"),
+                    ));
+                }
+                let mut loop_env = env.clone();
+                loop_env.insert(binding.clone(), (elem, false));
+                // Like `while`, a `for` loop may run zero times and never proves a return.
+                check_block(body, f, &loop_env, ctx, true, errors);
+            }
             Statement::Break => {
                 if !in_loop {
                     errors.push(err(
                         codes::TYPE_UNREACHABLE,
                         f,
-                        "`break` is only allowed inside a `while` loop".into(),
+                        "`break` is only allowed inside a `while` or `for` loop".into(),
                     ));
                 } else if !is_last {
                     errors.push(err(
@@ -461,6 +499,15 @@ fn fallible_call(expr: &Expression, env: &Env, ctx: &Ctx) -> Result<(String, Vec
     let Expression::Call { callee, arguments } = expr else {
         return Err("`try` and `match` apply only to a call of a fallible function".into());
     };
+    if intrinsic_errors(callee).is_some() {
+        let (ty, errors) = intrinsic(callee, arguments, env, ctx)?;
+        if errors.is_empty() {
+            return Err(format!(
+                "`{callee}` cannot fail; call it directly without `try`/`match`"
+            ));
+        }
+        return Ok((ty, errors));
+    }
     if let Some(target) = conversion_target(callee) {
         let (ty, fallible) = conversion(callee, target, arguments, env, ctx)?;
         if !fallible {
@@ -485,6 +532,107 @@ fn fallible_call(expr: &Expression, env: &Env, ctx: &Ctx) -> Result<(String, Vec
         ));
     }
     Ok((sig.ret.clone(), sig.errors.clone()))
+}
+
+/// Checks a list/string intrinsic call; returns its result type and error set.
+fn intrinsic(
+    name: &str,
+    arguments: &[Expression],
+    env: &Env,
+    ctx: &Ctx,
+) -> Result<(String, Vec<String>), String> {
+    let errors: Vec<String> = intrinsic_errors(name)
+        .unwrap_or_default()
+        .iter()
+        .map(|e| (*e).to_owned())
+        .collect();
+    let arity = match name {
+        "len" | "to_str" | "parse_i64" => 1,
+        "get" | "push" | "char_at" | "code_at" | "split" => 2,
+        _ => 3,
+    };
+    if arguments.len() != arity {
+        return Err(format!(
+            "built-in `{name}` expects {arity} argument(s), found {}",
+            arguments.len()
+        ));
+    }
+    let expect = |index: usize, ty: &str| -> Result<(), String> {
+        let found = infer_expected(&arguments[index], ty, env, ctx)?;
+        if found == ty {
+            Ok(())
+        } else {
+            Err(format!(
+                "argument {} of `{name}` expects `{ty}`, found `{found}`",
+                index + 1
+            ))
+        }
+    };
+    let list_arg = || -> Result<(String, String), String> {
+        let ty = infer(&arguments[0], env, ctx)?;
+        match list_element(&ty) {
+            Some(elem) => Ok((ty.clone(), elem.to_owned())),
+            None => Err(format!(
+                "argument 1 of `{name}` must be a list, found `{ty}`"
+            )),
+        }
+    };
+    let result = match name {
+        "len" => {
+            let ty = infer(&arguments[0], env, ctx)?;
+            if ty != "str" && list_element(&ty).is_none() {
+                return Err(format!("`len` needs a list or str, found `{ty}`"));
+            }
+            "u64".to_owned()
+        }
+        "get" => {
+            let (_, elem) = list_arg()?;
+            expect(1, "u64")?;
+            elem
+        }
+        "push" => {
+            let (ty, elem) = list_arg()?;
+            expect(1, &elem)?;
+            ty
+        }
+        "set" => {
+            let (ty, elem) = list_arg()?;
+            expect(1, "u64")?;
+            expect(2, &elem)?;
+            ty
+        }
+        "char_at" | "code_at" => {
+            expect(0, "str")?;
+            expect(1, "u64")?;
+            if name == "char_at" { "str" } else { "u32" }.to_owned()
+        }
+        "slice" => {
+            expect(0, "str")?;
+            expect(1, "u64")?;
+            expect(2, "u64")?;
+            "str".to_owned()
+        }
+        "to_str" => {
+            let ty = infer(&arguments[0], env, ctx)?;
+            if !integer_type(&ty) && ty != "bool" && ty != "str" {
+                return Err(format!(
+                    "`to_str` needs an integer, bool or str, found `{ty}`"
+                ));
+            }
+            "str".to_owned()
+        }
+        "parse_i64" => {
+            expect(0, "str")?;
+            "i64".to_owned()
+        }
+        "split" => {
+            expect(0, "str")?;
+            expect(1, "str")?;
+            "list<str>".to_owned()
+        }
+        other => return Err(format!("unknown built-in `{other}`")),
+    };
+    Ok((result, errors))
 }
 
 /// Checks `to_T(x)` and returns the target type and whether it can fail.
@@ -598,6 +746,30 @@ fn infer(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, Strin
             .get(n)
             .map(|(t, _)| t.clone())
             .ok_or_else(|| format!("unknown name `{n}`")),
+        Expression::List(elements) => {
+            let Some((first, rest)) = elements.split_first() else {
+                return Err(
+                    "an empty list `[]` needs a declared type, e.g. `let xs: list<i32> = []`"
+                        .into(),
+                );
+            };
+            let elem = infer(first, env, ctx)?;
+            if !scalar_type(&elem) || elem == "()" {
+                return Err(format!(
+                    "lists can hold integers, bool or str, found `{elem}`"
+                ));
+            }
+            for (index, element) in rest.iter().enumerate() {
+                let found = infer_expected(element, &elem, env, ctx)?;
+                if found != elem {
+                    return Err(format!(
+                        "list element {} has type `{found}`, but the list holds `{elem}`",
+                        index + 2
+                    ));
+                }
+            }
+            Ok(format!("list<{elem}>"))
+        }
         Expression::Ok(_) | Expression::Err(_) => Err(
             "`ok(...)`/`err(...)` may only appear directly after `return` in a fallible function"
                 .into(),
@@ -625,6 +797,16 @@ fn infer(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, Strin
             Ok(ok_type)
         }
         Expression::Call { callee, arguments } => {
+            if intrinsic_errors(callee).is_some() {
+                let (ty, errors) = intrinsic(callee, arguments, env, ctx)?;
+                if !errors.is_empty() {
+                    return Err(format!(
+                        "`{callee}` can fail with {}; handle it with `try {callee}(...)` or `match`",
+                        errors.join(", ")
+                    ));
+                }
+                return Ok(ty);
+            }
             if let Some(target) = conversion_target(callee) {
                 let (ty, fallible) = conversion(callee, target, arguments, env, ctx)?;
                 if fallible {
@@ -693,6 +875,9 @@ fn infer(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, Strin
                 | BinaryOp::Multiply
                 | BinaryOp::Divide
                 | BinaryOp::Remainder => {
+                    if *op == BinaryOp::Add && l == "str" && r == "str" {
+                        return Ok("str".into());
+                    }
                     if l == r && integer_type(&l) {
                         if is_const_integer(expr) {
                             if has_const_signed_division_overflow(expr, &l) {
@@ -756,6 +941,21 @@ fn infer_numeric_pair(
     env: &Env,
     signatures: &Ctx,
 ) -> Result<(String, String), String> {
+    // A list literal takes its element type from the other operand.
+    if matches!(right, Expression::List(_)) {
+        let l = infer(left, env, signatures)?;
+        if list_element(&l).is_some() {
+            let r = infer_expected(right, &l, env, signatures)?;
+            return Ok((l, r));
+        }
+    }
+    if matches!(left, Expression::List(_)) {
+        let r = infer(right, env, signatures)?;
+        if list_element(&r).is_some() {
+            let l = infer_expected(left, &r, env, signatures)?;
+            return Ok((l, r));
+        }
+    }
     let left_result = infer(left, env, signatures);
     let right_result = infer(right, env, signatures);
     match (left_result, right_result) {
@@ -811,6 +1011,18 @@ fn infer_expected(
     env: &Env,
     signatures: &Ctx,
 ) -> Result<String, String> {
+    if let (Some(elem), Expression::List(elements)) = (list_element(expected), expr) {
+        for (index, element) in elements.iter().enumerate() {
+            let found = infer_expected(element, elem, env, signatures)?;
+            if found != elem {
+                return Err(format!(
+                    "list element {} has type `{found}`, expected `{elem}`",
+                    index + 1
+                ));
+            }
+        }
+        return Ok(expected.to_owned());
+    }
     if integer_type(expected) && is_const_integer(expr) {
         if has_const_zero_divisor(expr) {
             return Err("division or remainder by a compile-time zero divisor".into());
