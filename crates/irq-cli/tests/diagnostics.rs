@@ -135,7 +135,10 @@ fn fmt_is_idempotent_normalizes_crlf_and_preserves_string_contents() {
     for (original, formatted) in original_ast.functions.iter().zip(&formatted_ast.functions) {
         assert_eq!(original.name, formatted.name);
         assert_eq!(original.signature, formatted.signature);
-        assert_eq!(original.body, formatted.body);
+        // Formatting may move lines (blank lines are normalized); meaning must not change.
+        let kinds =
+            |body: &[irq_ast::Stmt]| body.iter().map(|s| s.kind.clone()).collect::<Vec<_>>();
+        assert_eq!(kinds(&original.body), kinds(&formatted.body));
     }
 
     std::fs::write(&path, &formatted).unwrap();
@@ -296,4 +299,25 @@ fn prompt_prints_the_llm_guide() {
         .expect("CLI executable should run");
     assert!(output.status.success());
     assert!(String::from_utf8_lossy(&output.stdout).contains("IRQ language guide"));
+}
+
+#[test]
+fn type_error_label_points_at_the_offending_statement_line() {
+    let dir = std::env::temp_dir().join(format!("irq_line_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("bad.irq");
+    std::fs::write(
+        &path,
+        "mod bad\nfn f(x: i32) -> i32\n  body:\n    let y: i32 = x\n    y = 2\n    return y\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .arg("check")
+        .arg(&path)
+        .output()
+        .expect("CLI executable should run");
+    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(response["diagnostics"][0]["code"], "E0206");
+    assert_eq!(response["diagnostics"][0]["labels"][0]["line"], 5);
+    let _ = std::fs::remove_dir_all(dir);
 }

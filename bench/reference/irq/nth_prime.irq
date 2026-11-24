@@ -25,6 +25,4 @@ pub fn nth_prime(n: u32) -> u32 | err(InvalidInput)
         candidate = candidate + 1
         if is_prime(candidate):
           found = found + 1
-        else:
-          found = found + 0
       return ok(candidate)

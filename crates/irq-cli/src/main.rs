@@ -107,8 +107,13 @@ fn main() -> ExitCode {
             .into_iter()
             .map(|error| {
                 let diagnostic = Diagnostic::error(error.code, "type_error", error.message);
-                match module.functions.iter().find(|f| f.name == error.function) {
-                    Some(function) => add_line_label(diagnostic, &sources, file_id, function.line),
+                let function_line = module
+                    .functions
+                    .iter()
+                    .find(|f| f.name == error.function)
+                    .map(|f| f.line);
+                match error.line.or(function_line) {
+                    Some(line) => add_line_label(diagnostic, &sources, file_id, line),
                     None => diagnostic,
                 }
             })
@@ -231,15 +236,14 @@ fn check_project(root: &str) -> ExitCode {
             Err(errors) => {
                 diagnostics.extend(errors.into_iter().map(|error| {
                     let diagnostic = Diagnostic::error(error.code, "type_error", error.message);
-                    match loaded
+                    let function_line = loaded
                         .module
                         .functions
                         .iter()
                         .find(|f| f.name == error.function)
-                    {
-                        Some(function) => {
-                            add_line_label(diagnostic, &sources, file_id, function.line)
-                        }
+                        .map(|f| f.line);
+                    match error.line.or(function_line) {
+                        Some(line) => add_line_label(diagnostic, &sources, file_id, line),
                         None => diagnostic,
                     }
                 }));

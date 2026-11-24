@@ -147,7 +147,7 @@ impl __RtJson for String {
 
 "#;
 
-const FN_ALLOWS: &str = "#[allow(dead_code, non_snake_case, unused_variables, unused_mut, unreachable_code, unused_parens, clippy::all)]";
+const FN_ALLOWS: &str = "#[allow(dead_code, non_snake_case, unused_variables, unused_mut, unreachable_code, unused_parens, while_true, clippy::all)]";
 
 fn result_type(f: &Function) -> String {
     if f.is_fallible() {
@@ -276,6 +276,9 @@ fn emit_block(body: &[Statement], depth: usize, out: &mut String) -> Result<(), 
                 emit_block(else_body, depth + 1, out)?;
                 writeln!(out, "{pad}}}").unwrap();
             }
+            Statement::Break => {
+                writeln!(out, "{pad}break;").unwrap();
+            }
             Statement::While { condition, body } => {
                 writeln!(out, "{pad}while {} {{", emit_expr(condition)?).unwrap();
                 emit_block(body, depth + 1, out)?;
@@ -332,6 +335,15 @@ fn emit_fallible(expr: &Expression) -> Result<String, CodegenError> {
                 format!("{{ let __tmp_l: {ty} = {l}; let __tmp_r: {ty} = {r}; {checked} }}")
             })
         }
+        ExpressionKind::Convert {
+            value,
+            fallible: true,
+        } => Ok(format!(
+            "<{} as ::std::convert::TryFrom<{}>>::try_from({}).map_err(|_| IrqError::Overflow)",
+            rust_type(&expr.ty),
+            rust_type(&value.ty),
+            emit_expr(value)?
+        )),
         _ => Err(CodegenError("`try`/`match` require a fallible call".into())),
     }
 }
@@ -362,7 +374,17 @@ fn emit_expr(expr: &Expression) -> Result<String, CodegenError> {
             arguments,
             fallible: false,
         } => Ok(format!("__irq_{callee}({})?", emit_args(arguments)?)),
-        ExpressionKind::Call { .. } | ExpressionKind::Builtin { .. } => Err(CodegenError(
+        ExpressionKind::Convert {
+            value,
+            fallible: false,
+        } => Ok(format!(
+            "(({}) as {})",
+            emit_expr(value)?,
+            rust_type(&expr.ty)
+        )),
+        ExpressionKind::Call { .. }
+        | ExpressionKind::Builtin { .. }
+        | ExpressionKind::Convert { .. } => Err(CodegenError(
             "fallible call used without `try`/`match`".into(),
         )),
         ExpressionKind::Try(inner) => Ok(format!(

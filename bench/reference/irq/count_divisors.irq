@@ -13,7 +13,5 @@ pub fn count_divisors(n: u64) -> u64 | err(InvalidInput)
             count = count + 1
           else:
             count = count + 2
-        else:
-          count = count + 0
         i = i + 1
       return ok(count)

@@ -1,4 +1,4 @@
-# IRQ language guide for code generation (IRQ 0.2 executable profile)
+# IRQ language guide for code generation (IRQ 0.3 executable profile)
 
 You write IRQ: a small, strict, statically typed language. Output ONLY a complete
 IRQ source file. No Markdown fences, no prose. Anything not listed here does not exist.
@@ -23,7 +23,9 @@ mod <name>
 `i32` `i64` `u32` `u64` `bool` `str` `()`. Nothing else: no floats, arrays, lists, maps,
 structs, enums, references, null, generics, casts, or string indexing.
 - Integer literals take the type their context expects. Two operands must have the same type.
-  There are NO conversions between integer types.
+- Convert integers explicitly with `to_i32(x)`, `to_i64(x)`, `to_u32(x)`, `to_u64(x)`.
+  Lossless conversions (`u32`->`u64`, `i32`->`i64`, `u32`->`i64`) are plain calls. Every other
+  conversion can fail with `Overflow`, so it needs `try to_u32(x)` or `match`.
 - `str` supports only literals (`"text"`, escapes `\n \t \r \" \\`), passing, returning, `==`, `!=`.
 
 ## Statements
@@ -32,20 +34,22 @@ let name: T = expr          # immutable
 let mut name: T = expr      # mutable
 name = expr                 # only for `let mut`
 return expr
-if cond:                    # `else:` is REQUIRED
+if cond:                    # `else if` and `else` are optional
+  ...
+else if other:
   ...
 else:
   ...
 while cond:
   ...
+  break                     # leaves the innermost loop; last statement of its block
 match fallible_call(args):  # both arms REQUIRED, ok first
   ok(value):
     ...
   err(error):
     ...
 ```
-- There is no `else if`: nest an `if` inside `else:`. There is no `for`, `break`, or `continue`;
-  use `while` with a mutable flag/counter.
+- There is no `for` or `continue`; use `while` with a counter and `break`.
 - `return` must be the last statement of its block. Every path must end in `return`.
   A `while` loop never counts as returning, so always put a `return` after it.
 - Every `let` needs an explicit type. Names cannot be redeclared in the same function.

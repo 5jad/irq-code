@@ -1,7 +1,7 @@
 //! Structural parser for the first IRQ subset.
 //! Expression parsing is provided for the MVP expression subset.
 
-use irq_ast::{BinaryOp, Expression, Function, Module, Parameter, Statement, UnaryOp};
+use irq_ast::{BinaryOp, Expression, Function, Module, Parameter, Statement, Stmt, UnaryOp};
 use irq_diagnostics::codes;
 use irq_lexer::{Token, TokenKind};
 
@@ -681,12 +681,16 @@ fn is_reserved(s: &str) -> bool {
     )
 }
 
+fn is_else_line(trimmed: &str) -> bool {
+    trimmed == "else:" || (trimmed.starts_with("else if ") && trimmed.ends_with(':'))
+}
+
 fn parse_block(
     rows: &[(usize, &str)],
     cursor: &mut usize,
     expected_indent: usize,
     full_source: &str,
-) -> Result<Vec<Statement>, ParseError> {
+) -> Result<Vec<Stmt>, ParseError> {
     if expected_indent > 4 + MAX_BLOCK_DEPTH * 2 {
         return Err(ParseError {
             code: codes::NESTING_LIMIT,
@@ -699,7 +703,7 @@ fn parse_block(
     while *cursor < rows.len() {
         let (line, text) = rows[*cursor];
         let trimmed = text.trim();
-        if trimmed.starts_with("fn ") || trimmed.starts_with("pub fn ") || trimmed == "else:" {
+        if trimmed.starts_with("fn ") || trimmed.starts_with("pub fn ") {
             break;
         }
         let indent = text.chars().take_while(|c| *c == ' ').count();
@@ -709,41 +713,17 @@ fn parse_block(
         if indent > expected_indent {
             return Err(error(line, "unexpected indentation level"));
         }
-        if let Some(condition) = trimmed
+        if is_else_line(trimmed) {
+            return Err(error(
+                line,
+                "`else` without a matching `if` at the same indentation",
+            ));
+        }
+        let kind = if let Some(condition) = trimmed
             .strip_prefix("if ")
             .and_then(|s| s.strip_suffix(':'))
         {
-            let condition = condition.trim();
-            let condition = parse_expression(condition)
-                .map_err(|e| map_expression_error(e, condition, full_source, line))?;
-            *cursor += 1;
-            let then_body = parse_block(rows, cursor, expected_indent + 2, full_source)?;
-            if then_body.is_empty() {
-                return Err(error(line, "if branch must not be empty"));
-            }
-            let Some((else_line, else_text)) = rows.get(*cursor).copied() else {
-                return Err(error(
-                    line,
-                    "if requires an `else:` branch in this MVP subset",
-                ));
-            };
-            let else_indent = else_text.chars().take_while(|c| *c == ' ').count();
-            if else_indent != expected_indent || else_text.trim() != "else:" {
-                return Err(error(
-                    else_line,
-                    "if requires an `else:` branch at the same indentation",
-                ));
-            }
-            *cursor += 1;
-            let else_body = parse_block(rows, cursor, expected_indent + 2, full_source)?;
-            if else_body.is_empty() {
-                return Err(error(else_line, "else branch must not be empty"));
-            }
-            statements.push(Statement::If {
-                condition,
-                then_body,
-                else_body,
-            });
+            parse_if(condition, line, rows, cursor, expected_indent, full_source)?
         } else if let Some(condition) = trimmed
             .strip_prefix("while ")
             .and_then(|s| s.strip_suffix(':'))
@@ -756,7 +736,7 @@ fn parse_block(
             if body.is_empty() {
                 return Err(error(line, "while body must not be empty"));
             }
-            statements.push(Statement::While { condition, body });
+            Statement::While { condition, body }
         } else if let Some(scrutinee) = trimmed
             .strip_prefix("match ")
             .and_then(|s| s.strip_suffix(':'))
@@ -780,19 +760,75 @@ fn parse_block(
             if err_body.is_empty() {
                 return Err(error(err_line, "`err(...)` arm must not be empty"));
             }
-            statements.push(Statement::Match {
+            Statement::Match {
                 scrutinee,
                 ok_binding,
                 ok_body,
                 err_binding,
                 err_body,
-            });
+            }
         } else {
-            statements.push(parse_statement(trimmed, line, full_source)?);
             *cursor += 1;
-        }
+            parse_statement(trimmed, line, full_source)?
+        };
+        statements.push(Stmt { line, kind });
     }
     Ok(statements)
+}
+
+/// Parses `if cond:` (the cursor is on that row) with an optional chain of
+/// `else if cond:` rows and an optional final `else:`. `else if` desugars to an
+/// `else` block holding one nested `if`.
+fn parse_if(
+    condition: &str,
+    line: usize,
+    rows: &[(usize, &str)],
+    cursor: &mut usize,
+    indent: usize,
+    full_source: &str,
+) -> Result<Statement, ParseError> {
+    let condition = condition.trim();
+    let condition = parse_expression(condition)
+        .map_err(|e| map_expression_error(e, condition, full_source, line))?;
+    *cursor += 1;
+    let then_body = parse_block(rows, cursor, indent + 2, full_source)?;
+    if then_body.is_empty() {
+        return Err(error(line, "if branch must not be empty"));
+    }
+    let mut else_body = Vec::new();
+    if let Some((else_line, else_text)) = rows.get(*cursor).copied() {
+        let else_indent = else_text.chars().take_while(|c| *c == ' ').count();
+        let trimmed = else_text.trim();
+        if else_indent == indent && trimmed == "else:" {
+            *cursor += 1;
+            else_body = parse_block(rows, cursor, indent + 2, full_source)?;
+            if else_body.is_empty() {
+                return Err(error(else_line, "else branch must not be empty"));
+            }
+        } else if else_indent == indent && is_else_line(trimmed) {
+            let nested_condition = trimmed
+                .strip_prefix("else if ")
+                .and_then(|s| s.strip_suffix(':'))
+                .unwrap_or_default();
+            let nested = parse_if(
+                nested_condition,
+                else_line,
+                rows,
+                cursor,
+                indent,
+                full_source,
+            )?;
+            else_body.push(Stmt {
+                line: else_line,
+                kind: nested,
+            });
+        }
+    }
+    Ok(Statement::If {
+        condition,
+        then_body,
+        else_body,
+    })
 }
 
 fn parse_match_arm_header(
@@ -828,6 +864,9 @@ fn parse_match_arm_header(
 }
 
 fn parse_statement(source: &str, line: usize, full_source: &str) -> Result<Statement, ParseError> {
+    if source == "break" {
+        return Ok(Statement::Break);
+    }
     if let Some(expr) = source.strip_prefix("return ") {
         return Ok(Statement::Return(
             parse_expression(expr).map_err(|e| map_expression_error(e, expr, full_source, line))?,
@@ -916,6 +955,43 @@ fn error(line: usize, message: &str) -> ParseError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn kinds(body: &[Stmt]) -> Vec<&Statement> {
+        body.iter().map(|stmt| &stmt.kind).collect()
+    }
+
+    #[test]
+    fn parses_else_if_chains_optional_else_and_break() {
+        let source = "mod r\nfn grade(s: u32) -> str\n  body:\n    if s >= 90:\n      return \"A\"\n    else if s >= 80:\n      return \"B\"\n    else:\n      return \"C\"\nfn count(n: u32) -> u32\n  body:\n    let mut i: u32 = 0\n    while true:\n      if i == n:\n        break\n      i = i + 1\n    return i\n";
+        let module = parse(source).unwrap();
+        let [Statement::If { else_body, .. }] = kinds(&module.functions[0].body)[..] else {
+            panic!("expected one if");
+        };
+        assert_eq!(else_body[0].line, 6);
+        assert!(matches!(
+            &else_body[0].kind,
+            Statement::If { else_body, .. } if else_body.len() == 1
+        ));
+        let Statement::While { body, .. } = &module.functions[1].body[1].kind else {
+            panic!("expected while");
+        };
+        assert!(matches!(
+            kinds(body).as_slice(),
+            [Statement::If { else_body, .. }, Statement::Assign { .. }] if else_body.is_empty()
+        ));
+        assert_eq!(body[1].line, 16);
+    }
+
+    #[test]
+    fn rejects_dangling_and_misindented_else() {
+        for bad in [
+            "mod r\nfn f() -> i32\n  body:\n    else:\n      return 1\n",
+            "mod r\nfn f(x: i32) -> i32\n  body:\n    if x > 0:\n      return 1\n      else:\n        return 2\n    return 0\n",
+            "mod r\nfn f(x: i32) -> i32\n  body:\n    if x > 0:\n      return 1\n    else:\n      return 2\n    else:\n      return 3\n",
+        ] {
+            assert!(parse(bad).is_err(), "should reject: {bad}");
+        }
+    }
     const VALID: &str = "mod demo\n\npub fn main() -> i32\n  reads: none\n  writes: none\n  requires: true\n  ensures: result == 0\n  body:\n    return 0\n";
     #[test]
     fn parses_module_and_function() {
@@ -923,7 +999,7 @@ mod tests {
         assert_eq!(m.name, "demo");
         assert_eq!(m.functions[0].name, "main");
         assert!(matches!(
-            m.functions[0].body.as_slice(),
+            kinds(&m.functions[0].body).as_slice(),
             [Statement::Return(Expression::Integer(0))]
         ));
     }
@@ -954,7 +1030,7 @@ mod tests {
         let module = parse(source).unwrap();
         assert_eq!(module.functions[0].errors, vec!["Odd", "Negative"]);
         assert!(matches!(
-            module.functions[2].body.as_slice(),
+            kinds(&module.functions[2].body).as_slice(),
             [Statement::Match { ok_binding, err_binding, .. }] if ok_binding == "v" && err_binding == "e"
         ));
         for bad in [
@@ -1089,11 +1165,11 @@ mod tests {
         let module = parse(source).unwrap();
         assert_eq!(module.functions[0].body.len(), 3);
         assert!(matches!(
-            module.functions[0].body[0],
+            module.functions[0].body[0].kind,
             Statement::Let { mutable: true, .. }
         ));
         assert!(matches!(
-            module.functions[0].body[1],
+            module.functions[0].body[1].kind,
             Statement::Assign { .. }
         ));
     }
@@ -1112,7 +1188,7 @@ mod tests {
             .replace("return 0", "return \"left#right\"");
         let module = parse(&source).unwrap();
         assert!(matches!(
-            module.functions[0].body.as_slice(),
+            kinds(&module.functions[0].body).as_slice(),
             [Statement::Return(Expression::String(value))] if value == "left#right"
         ));
     }
@@ -1230,7 +1306,7 @@ mod tests {
         let source = "mod demo\nfn sign(x: i32) -> i32\n  reads: none\n  writes: none\n  requires: true\n  ensures: true\n  body:\n    if x > 0:\n      return 1\n    else:\n      return 0\n";
         let module = parse(source).unwrap();
         assert!(matches!(
-            module.functions[0].body.as_slice(),
+            kinds(&module.functions[0].body).as_slice(),
             [Statement::If { .. }]
         ));
     }
@@ -1240,9 +1316,9 @@ mod tests {
         let source = "mod demo\nfn count() -> i32\n  reads: none\n  writes: none\n  requires: true\n  ensures: true\n  body:\n    let mut n: i32 = 0\n    while n < 3:\n      n = n + 1\n    return n\n";
         let module = parse(source).unwrap();
         assert!(matches!(
-            module.functions[0].body.as_slice(),
+            kinds(&module.functions[0].body).as_slice(),
             [Statement::Let { .. }, Statement::While { body, .. }, Statement::Return(_)]
-                if matches!(body.as_slice(), [Statement::Assign { .. }])
+                if matches!(kinds(body).as_slice(), [Statement::Assign { .. }])
         ));
     }
 

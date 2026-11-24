@@ -119,3 +119,23 @@ mod generated_tests {
 "#;
     compile_and_run("hygiene", &generated, harness);
 }
+
+#[test]
+fn else_if_optional_else_break_and_conversions_run_end_to_end() {
+    let irq = "mod control\n\nfn grade(s: u32) -> str\n  body:\n    if s >= 90:\n      return \"A\"\n    else if s >= 80:\n      return \"B\"\n    return \"C\"\n\nfn first_square_above(limit: u64) -> u64\n  body:\n    let mut i: u64 = 0\n    while true:\n      if i * i > limit:\n        break\n      i = i + 1\n    return i\n\nfn widen(x: u32) -> u64\n  body:\n    return to_u64(x) * 2\n\nfn signed(x: i32) -> i64\n  body:\n    return to_i64(x)\n\nfn narrow(x: u64) -> u32 | err(Overflow)\n  body:\n    return ok(try to_u32(x))\n\nfn to_unsigned_or_zero(x: i64) -> u64\n  body:\n    match to_u64(x):\n      ok(v):\n        return v\n      err(e):\n        return 0\n";
+    let module = irq_parser::parse(irq).unwrap();
+    irq_check::check(&module).unwrap();
+    let generated = irq_codegen_rust::emit(&irq_hir::lower(&module).unwrap()).unwrap();
+    let harness = r#"
+#[cfg(test)]
+mod generated_tests {
+    use super::*;
+    #[test] fn else_if_chain() { assert_eq!(__irq_grade(95), Ok("A".into())); assert_eq!(__irq_grade(85), Ok("B".into())); assert_eq!(__irq_grade(10), Ok("C".into())); }
+    #[test] fn break_leaves_loop() { assert_eq!(__irq_first_square_above(10), Ok(4)); }
+    #[test] fn widening_is_lossless() { assert_eq!(__irq_widen(u32::MAX), Ok(u32::MAX as u64 * 2)); assert_eq!(__irq_signed(-5), Ok(-5)); }
+    #[test] fn narrowing_reports_overflow() { assert_eq!(__irq_narrow(7), Ok(Ok(7))); assert_eq!(__irq_narrow(u64::MAX), Ok(Err(IrqError::Overflow))); }
+    #[test] fn sign_change_reports_overflow() { assert_eq!(__irq_to_unsigned_or_zero(-1), Ok(0)); assert_eq!(__irq_to_unsigned_or_zero(9), Ok(9)); }
+}
+"#;
+    compile_and_run("control", &generated, harness);
+}

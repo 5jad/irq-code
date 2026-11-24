@@ -105,6 +105,7 @@ pub enum Statement {
         condition: Expression,
         body: Vec<Statement>,
     },
+    Break,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,6 +135,11 @@ pub enum ExpressionKind {
     },
     /// Unwrap a fallible call or propagate its error to the caller.
     Try(Box<Expression>),
+    /// Integer conversion to `Expression::ty`. A fallible one appears only under `Try`/`Match`.
+    Convert {
+        value: Box<Expression>,
+        fallible: bool,
+    },
     Unary {
         op: UnaryOp,
         value: Box<Expression>,
@@ -226,13 +232,14 @@ fn lower_contract(
 }
 
 fn lower_block(
-    body: &[ast::Statement],
+    body: &[ast::Stmt],
     locals: &mut Locals,
     signatures: &Signatures,
     return_type: &Type,
 ) -> Result<Vec<Statement>, LowerError> {
     body.iter()
-        .map(|statement| match statement {
+        .map(|statement| match &statement.kind {
+            ast::Statement::Break => Ok(Statement::Break),
             ast::Statement::Let {
                 name,
                 mutable,
@@ -353,6 +360,26 @@ fn lower_expr(
             let inner = lower_expr(inner, hint, locals, signatures)?;
             (inner.ty.clone(), ExpressionKind::Try(Box::new(inner)))
         }
+        E::Call { callee, arguments } if irq_ast::conversion_target(callee).is_some() => {
+            let target = Type::parse(irq_ast::conversion_target(callee).unwrap_or_default())?;
+            let [argument] = arguments.as_slice() else {
+                return Err(LowerError(format!("wrong argument count for `{callee}`")));
+            };
+            if is_const_expr(argument) {
+                // A constant that fits the target is just a literal of that type.
+                return lower_expr(argument, Some(&target), locals, signatures);
+            }
+            let value = lower_expr(argument, None, locals, signatures)?;
+            let fallible =
+                !irq_ast::conversion_is_lossless(type_name(&value.ty), type_name(&target));
+            (
+                target,
+                ExpressionKind::Convert {
+                    value: Box::new(value),
+                    fallible,
+                },
+            )
+        }
         E::Call { callee, arguments } if irq_ast::builtin_errors(callee).is_some() => {
             let [left, right] = arguments.as_slice() else {
                 return Err(LowerError(format!("wrong argument count for `{callee}`")));
@@ -448,6 +475,19 @@ fn lower_expr(
     Ok(Expression { ty, kind })
 }
 
+fn type_name(ty: &Type) -> &'static str {
+    match ty {
+        Type::Unit => "()",
+        Type::I32 => "i32",
+        Type::I64 => "i64",
+        Type::U32 => "u32",
+        Type::U64 => "u64",
+        Type::Bool => "bool",
+        Type::Str => "str",
+        Type::Error => "error",
+    }
+}
+
 fn is_const_expr(expr: &ast::Expression) -> bool {
     match expr {
         ast::Expression::Integer(_) => true,
@@ -484,6 +524,9 @@ fn expression_type(
             .get(name)
             .map(|(ty, _)| ty.clone())
             .ok_or_else(|| LowerError(format!("unknown local `{name}`"))),
+        ast::Expression::Call { callee, .. } if irq_ast::conversion_target(callee).is_some() => {
+            Type::parse(irq_ast::conversion_target(callee).unwrap_or_default())
+        }
         ast::Expression::Call { callee, arguments }
             if irq_ast::builtin_errors(callee).is_some() =>
         {

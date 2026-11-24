@@ -30,7 +30,8 @@ fn rejects_normative_invalid_examples_at_parse_time() {
     let reserved_function = NORMATIVE_PROGRAM.replace("answer", "return");
     let non_ascii_module = NORMATIVE_PROGRAM.replace("mod demo", "mod café");
     let tab_indentation = NORMATIVE_PROGRAM.replace("  reads:", "\treads:");
-    let missing_else = function("    if true:\n      return 1");
+    // IRQ 0.3: `else` is optional, but a dangling `else` is rejected.
+    let dangling_else = function("    else:\n      return 1");
     let chained_comparison = function("    return 1 < 2 < 3");
     let top_level_statement = format!("{NORMATIVE_PROGRAM}return 0\n");
 
@@ -41,7 +42,7 @@ fn rejects_normative_invalid_examples_at_parse_time() {
         ("reserved function name", reserved_function),
         ("non-ASCII module name", non_ascii_module),
         ("tab indentation", tab_indentation),
-        ("missing else", missing_else),
+        ("dangling else", dangling_else),
         ("chained comparison", chained_comparison),
         ("top-level statement", top_level_statement),
     ] {

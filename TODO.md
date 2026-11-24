@@ -1,6 +1,6 @@
 # خارطة IRQ — المراحل المعدّلة
 
-**آخر تحديث:** 2026-11-23. هذه الخارطة تحل محل `TODO.md` و`TODO2.md` السابقين. النسخ القديمة محفوظة في git history قبل commit هذه الدفعة.
+**آخر تحديث:** 2026-11-24. هذه الخارطة تحل محل `TODO.md` و`TODO2.md` السابقين. النسخ القديمة محفوظة في git history قبل commit هذه الدفعة.
 
 ## لماذا تغيّر الترتيب
 
@@ -43,7 +43,7 @@
 - [x] حلول مرجعية مستقلة بـIRQ وPython وRust، وكلها تنجح 203/203. هذا يثبت صحة المهام والـharness في اللغات الثلاث.
 - [x] `bench/run.py`: مقيِّم بلا تبعيات، يشغّل كل اختبار في عملية مستقلة مع timeout.
 - [x] `bench/generate.py`: توليد بـClaude مع حلقة إصلاح تعتمد على **المترجم فقط** (لا تكشف الاختبارات)، وتسجيل tokens والمحاولات والـfallback. يحتوي وضع `--mock` للتحقق دون API.
-- [ ] **تشغيل فعلي** على نموذجين على الأقل (مثل Claude Opus 5.5 وHaiku 5.5)، وعلى مستويين من effort. يحتاج `ANTHROPIC_API_KEY`.
+- [ ] **تشغيل فعلي** على نموذجين على الأقل (مثل Claude Opus 5.5 وHaiku 5.5)، وعلى مستويين من effort. يحتاج `ANTHROPIC_API_KEY`. **مؤجل بقرار صاحب المشروع (2026-11-24)، والعمل مستمر على D وF دون انتظار البوابة.**
 - [ ] تقرير baseline منشور في `bench/results/`: compile rate، نسبة الحلول الصحيحة بالكامل، الصحة من أول محاولة، عدد دورات الإصلاح، tokens، وتحليل يدوي لعينة من الأخطاء.
 - [ ] توسيع المهام إلى ~100 بعد إضافة collections (المرحلة F)، لأن المهام العددية وحدها لا تمثل البرامج الحقيقية.
 
@@ -55,7 +55,8 @@
 
 - [x] دليل مضغوط للنماذج `docs/llm/irq-llm-guide.md`، والمثال الكامل فيه يمر عبر `irq check` و`irq run`.
 - [ ] grammar بصيغة GBNF/Lark لـconstrained decoding، مع اختبار يثبت أن كل الحلول المرجعية تطابقها. لم يُنفذ: لا يوجد في البيئة parser لـGBNF للتحقق، ولن ننشر grammar غير مختبرة.
-- [ ] مواقع دقيقة لأخطاء الفاحص (سطر وعمود الخطأ نفسه، لا سطر الدالة). هذا أهم تحسين لحلقة الإصلاح.
+- [x] أخطاء الفاحص تشير إلى سطر الجملة المسببة لا سطر الدالة (`CheckError.line`، واختبار CLI `type_error_label_points_at_the_offending_statement_line`).
+- [ ] عمود دقيق داخل السطر لأخطاء الفاحص (يتطلب spans لعقد AST، أي المرحلة E).
 - [ ] حقل `fixes` آلي للحالات الواضحة: `let` بدل `let mut`، إضافة `try`، إضافة خطأ إلى `err(...)`.
 - [ ] نموذج أولي لـtype-constrained decoding (Mündler et al., PLDI 2025) على نموذج مفتوح.
 - [ ] corpus أمثلة few-shot، وقياس أثره في المرحلة C.
@@ -71,9 +72,9 @@
 
 مستخرجة من مشكلات ظهرت فعلاً أثناء كتابة الحلول المرجعية (`docs/irq-0.2-changes.md` §7):
 
-- [ ] `if` بلا `else` عندما لا يرجع الفرع، و`else if`.
-- [ ] تحويلات صريحة: `widen(x)` آمن، و`narrow(x)` يفشل بـ`Overflow`.
-- [ ] `break` (أو حلقات محدودة) بقرار موثق.
+- [x] `if` بلا `else`، و`else if` (IRQ 0.3).
+- [x] تحويلات صريحة `to_i32/to_i64/to_u32/to_u64`: بدون خسارة استدعاء عادي، وغيره يفشل بـ`Overflow` (IRQ 0.3).
+- [x] `break` داخل `while` فقط، وآخر جملة في كتلته (IRQ 0.3).
 - [ ] `list<T>` غير قابلة للتعديل بالقيمة، مع `len` و`get` قابلة للفشل.
 - [ ] عمليات نصوص أساسية (`len`، تقسيم، تحويل رقم↔نص) بأخطاء صريحة.
 - [ ] `Result<T,E>` كنوع محلي، إذا أثبت الـbenchmark الحاجة إليه.
@@ -123,6 +124,7 @@
 | 2026-11-21 | دعم unit `()` | workspace test/clippy/fmt | parameter/local/return end-to-end |
 | 2026-11-21 | lexer/parser conformance وCRLF وspans وfuzz-smoke | `ebnf_conformance`، اختبارات lexer/parser | لا يغلق parser المعياري |
 | 2026-11-23 | **IRQ 0.2:** نتائج صريحة، عقود وقت تشغيل، backend من HIR، `run`/`prompt` | `cargo test --workspace` (كل الاختبارات)، clippy `-D warnings`، `tests/end_to_end.rs`، `tests/results_and_contracts.rs` | إصلاح خطأ تصادم أسماء في backend |
+| 2026-11-24 | **IRQ 0.3:** `else if`، `else` اختياري، `break`، تحويلات صريحة، سطر الخطأ الدقيق | `tests/control_and_conversions.rs`، end-to-end `else_if_optional_else_break_and_conversions_run_end_to_end`، الحلول المرجعية 203/203 بلا جمل حشو | الـbenchmark الحقيقي ما زال مؤجلاً |
 | 2026-11-23 | **benchmark:** 27 مهمة، 203 اختبار، حلول مرجعية بثلاث لغات، مولّد ومقيّم | `bench/run.py` 203/203 لكل لغة؛ `bench/generate.py --mock` | التشغيل على نموذج حقيقي معلّق لغياب API key |
 
 ## آلية التحديث

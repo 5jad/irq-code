@@ -1,6 +1,6 @@
-# IRQ implemented subset — EBNF (IRQ 0.2)
+# IRQ implemented subset — EBNF (IRQ 0.3)
 
-هذه القواعد تصف **ما يقبله المترجم الحالي فعلياً**. المرجع المعياري هو [`irq-0.1-language-spec.md`](irq-0.1-language-spec.md) مع تعديلات [`irq-0.2-changes.md`](irq-0.2-changes.md).
+هذه القواعد تصف **ما يقبله المترجم الحالي فعلياً**. المرجع المعياري هو [`irq-0.1-language-spec.md`](irq-0.1-language-spec.md) مع تعديلات [`irq-0.2-changes.md`](irq-0.2-changes.md) (تشمل §8 الخاص بـ0.3).
 
 ```ebnf
 module        = "mod", SP, identifier, NL, function, { NL, function } ;
@@ -15,11 +15,13 @@ value_type    = "i32" | "i64" | "u32" | "u64" | "bool" | "str" | "()" ;
 parameters    = parameter, { ",", SP, parameter } ;
 parameter     = identifier, ":", SP, value_type ;
 block(n)      = indent(n), statement(n), { NL, indent(n), statement(n) } ;
-statement(n)  = let_stmt | assignment | return_stmt | if_stmt(n) | while_stmt(n) | match_stmt(n) ;
+statement(n)  = let_stmt | assignment | return_stmt | "break" | if_stmt(n) | while_stmt(n) | match_stmt(n) ;
 let_stmt      = "let", [ SP, "mut" ], SP, identifier, ":", SP, value_type, SP, "=", SP, expression ;
 assignment    = identifier, SP, "=", SP, expression ;
 return_stmt   = "return", SP, ( expression | "ok(", expression, ")" | "err(", identifier, ")" ) ;
-if_stmt(n)    = "if", SP, expression, ":", NL, block(n + 2), NL, indent(n), "else:", NL, block(n + 2) ;
+if_stmt(n)    = "if", SP, expression, ":", NL, block(n + 2),
+                { NL, indent(n), "else if", SP, expression, ":", NL, block(n + 2) },
+                [ NL, indent(n), "else:", NL, block(n + 2) ] ;
 while_stmt(n) = "while", SP, expression, ":", NL, block(n + 2) ;
 match_stmt(n) = "match", SP, call, ":", NL,
                 indent(n + 2), "ok(", identifier, "):", NL, block(n + 4), NL,
@@ -43,12 +45,12 @@ identifier    = ( ASCII_ALPHA | "_" ), { ASCII_ALNUM | "_" } ;   (* excluding re
 
 ## قيود دلالية يفرضها الفاحص
 
-- الأنواع لا تُخلط في العمليات، ولا توجد تحويلات. literal الصحيح يأخذ النوع المتوقع من سياقه، وافتراضياً `i32`.
-- `let mut` شرط للإسناد. لا إعادة تعريف لاسم داخل الدالة. `return` آخر جملة في كتلته، وكل مسار ينتهي بـ`return`. `while` لا تثبت الرجوع.
+- الأنواع لا تُخلط في العمليات. التحويل صريح عبر `to_i32/to_i64/to_u32/to_u64`: بدون خسارة يكون استدعاءً عادياً، وغير ذلك يفشل بـ`Overflow` ويحتاج `try`/`match`. literal الصحيح يأخذ النوع المتوقع من سياقه، وافتراضياً `i32`.
+- `let mut` شرط للإسناد. لا إعادة تعريف لاسم داخل الدالة. `return` آخر جملة في كتلته، وكل مسار ينتهي بـ`return`. `while` و`if` بلا `else` لا يثبتان الرجوع. `break` داخل `while` فقط وآخر جملة في كتلته.
 - `ok`/`err` فقط بعد `return` في دالة تعلن أخطاء، وكل `return` فيها يستخدم أحدهما. `try`/`match` تطبق على استدعاء دالة قابلة للفشل أو دالة مدمجة `checked_*`. `try` يتطلب أن تشمل أخطاء الدالة الحالية أخطاء المستدعى.
 - `requires`/`ensures` من نوع `bool` ويريان المعاملات و`result` فقط. يُفرضان وقت التشغيل.
 - العمليات الحسابية العادية trap عند الفيضان أو القسمة على صفر وقت التشغيل. الثوابت التي يثبت فشلها تُرفض ساكناً.
 
 ## غير مدعوم
 
-`Result<T,E>` كنوع محلي، `else if`، `if` بلا `else`، `for`، `break`، التحويلات العددية، collections، structs/enums، `use` والوحدات المتعددة، IO والقدرات، الإثبات الساكن للعقود.
+`Result<T,E>` كنوع محلي، `for`، `continue`، collections، structs/enums، `use` والوحدات المتعددة، IO والقدرات، الإثبات الساكن للعقود.

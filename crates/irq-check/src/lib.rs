@@ -1,7 +1,10 @@
 //! Type checker for the executable IRQ subset: scalar types, explicit results
 //! (`T | err(...)`, `ok`, `err`, `try`, exhaustive `match`), and contract typing.
 
-use irq_ast::{BinaryOp, Expression, Function, Module, Statement, UnaryOp, builtin_errors};
+use irq_ast::{
+    BinaryOp, Expression, Function, Module, Statement, Stmt, UnaryOp, builtin_errors,
+    conversion_is_lossless, conversion_target, is_builtin,
+};
 use irq_diagnostics::codes;
 use std::collections::HashMap;
 
@@ -10,6 +13,8 @@ pub struct CheckError {
     pub code: &'static str,
     pub function: String,
     pub message: String,
+    /// 1-based line of the offending statement; `None` for signature-level errors.
+    pub line: Option<usize>,
 }
 type Env = HashMap<String, (String, bool)>;
 
@@ -42,7 +47,7 @@ pub fn check(module: &Module) -> Result<(), Vec<CheckError>> {
     let mut errors = Vec::new();
     let mut sigs: HashMap<String, Signature> = HashMap::new();
     for f in &module.functions {
-        if builtin_errors(&f.name).is_some() {
+        if is_builtin(&f.name) {
             errors.push(err(
                 codes::TYPE_DUPLICATE_FUNCTION,
                 f,
@@ -113,7 +118,7 @@ pub fn check(module: &Module) -> Result<(), Vec<CheckError>> {
         check_contract(&f.ensures, "ensures", f, &ensures_env, &ctx, &mut errors);
 
         ctx.errors = f.errors.clone();
-        let returned = check_block(&f.body, f, &env, &ctx, &mut errors);
+        let returned = check_block(&f.body, f, &env, &ctx, false, &mut errors);
         if !returned {
             errors.push(err(
                 codes::TYPE_RETURN_PATH,
@@ -179,16 +184,41 @@ fn expect_bool(
 /// Checks a block in its own scope. Returns `true` when every path through the
 /// block ends in `return`.
 fn check_block(
-    body: &[Statement],
+    body: &[Stmt],
     f: &Function,
     outer: &Env,
     ctx: &Ctx,
+    in_loop: bool,
     errors: &mut Vec<CheckError>,
 ) -> bool {
     let mut env = outer.clone();
     for (index, stmt) in body.iter().enumerate() {
         let is_last = index + 1 == body.len();
-        match stmt {
+        let first_new_error = errors.len();
+        let returns = check_statement(stmt, is_last, f, &mut env, ctx, in_loop, errors);
+        // Nested blocks label their own errors first; the rest belong to this statement.
+        for error in &mut errors[first_new_error..] {
+            error.line.get_or_insert(stmt.line);
+        }
+        if returns {
+            return true;
+        }
+    }
+    false
+}
+
+/// Checks one statement. Returns `true` when it ends every path with `return`.
+fn check_statement(
+    stmt: &Stmt,
+    is_last: bool,
+    f: &Function,
+    env: &mut Env,
+    ctx: &Ctx,
+    in_loop: bool,
+    errors: &mut Vec<CheckError>,
+) -> bool {
+    {
+        match &stmt.kind {
             Statement::Let {
                 name,
                 mutable,
@@ -201,7 +231,7 @@ fn check_block(
                         f,
                         format!("unsupported local type `{ty}`"),
                     ));
-                    continue;
+                    return false;
                 }
                 if env.contains_key(name) {
                     errors.push(err(
@@ -209,9 +239,9 @@ fn check_block(
                         f,
                         format!("name `{name}` is already defined in this function"),
                     ));
-                    continue;
+                    return false;
                 }
-                match infer_expected(value, ty, &env, ctx) {
+                match infer_expected(value, ty, env, ctx) {
                     Ok(actual) if actual == *ty => {}
                     Ok(actual) => errors.push(err(
                         codes::TYPE_MISMATCH,
@@ -237,7 +267,7 @@ fn check_block(
                         "cannot assign to immutable variable `{name}`; declare it with `let mut`"
                     ),
                 )),
-                Some((expected, true)) => match infer_expected(value, expected, &env, ctx) {
+                Some((expected, true)) => match infer_expected(value, expected, env, ctx) {
                     Ok(actual) if actual == *expected => {}
                     Ok(actual) => errors.push(err(
                         codes::TYPE_MISMATCH,
@@ -252,9 +282,9 @@ fn check_block(
                 then_body,
                 else_body,
             } => {
-                expect_bool(condition, "if", f, &env, ctx, errors);
-                let then_returns = check_block(then_body, f, &env, ctx, errors);
-                let else_returns = check_block(else_body, f, &env, ctx, errors);
+                expect_bool(condition, "if", f, env, ctx, errors);
+                let then_returns = check_block(then_body, f, env, ctx, in_loop, errors);
+                let else_returns = check_block(else_body, f, env, ctx, in_loop, errors);
                 if then_returns && else_returns {
                     if !is_last {
                         errors.push(err(
@@ -267,9 +297,24 @@ fn check_block(
                 }
             }
             Statement::While { condition, body } => {
-                expect_bool(condition, "while", f, &env, ctx, errors);
+                expect_bool(condition, "while", f, env, ctx, errors);
                 // A loop may execute zero times, so it never proves a return.
-                check_block(body, f, &env, ctx, errors);
+                check_block(body, f, env, ctx, true, errors);
+            }
+            Statement::Break => {
+                if !in_loop {
+                    errors.push(err(
+                        codes::TYPE_UNREACHABLE,
+                        f,
+                        "`break` is only allowed inside a `while` loop".into(),
+                    ));
+                } else if !is_last {
+                    errors.push(err(
+                        codes::TYPE_UNREACHABLE,
+                        f,
+                        "`break` must be the final statement in its block".into(),
+                    ));
+                }
             }
             Statement::Match {
                 scrutinee,
@@ -278,7 +323,7 @@ fn check_block(
                 err_binding,
                 err_body,
             } => {
-                let (ok_type, callee_errors) = match fallible_call(scrutinee, &env, ctx) {
+                let (ok_type, callee_errors) = match fallible_call(scrutinee, env, ctx) {
                     Ok(found) => found,
                     Err(e) => {
                         errors.push(err(codes::TYPE_EXPRESSION, f, e));
@@ -305,8 +350,8 @@ fn check_block(
                 ok_env.insert(ok_binding.clone(), (ok_type, false));
                 let mut err_env = env.clone();
                 err_env.insert(err_binding.clone(), (error_type(&callee_errors), false));
-                let ok_returns = check_block(ok_body, f, &ok_env, ctx, errors);
-                let err_returns = check_block(err_body, f, &err_env, ctx, errors);
+                let ok_returns = check_block(ok_body, f, &ok_env, ctx, in_loop, errors);
+                let err_returns = check_block(err_body, f, &err_env, ctx, in_loop, errors);
                 if ok_returns && err_returns {
                     if !is_last {
                         errors.push(err(
@@ -319,7 +364,7 @@ fn check_block(
                 }
             }
             Statement::Return(value) => {
-                check_return(value, f, &env, ctx, errors);
+                check_return(value, f, env, ctx, errors);
                 if !is_last {
                     errors.push(err(
                         codes::TYPE_UNREACHABLE,
@@ -416,6 +461,15 @@ fn fallible_call(expr: &Expression, env: &Env, ctx: &Ctx) -> Result<(String, Vec
     let Expression::Call { callee, arguments } = expr else {
         return Err("`try` and `match` apply only to a call of a fallible function".into());
     };
+    if let Some(target) = conversion_target(callee) {
+        let (ty, fallible) = conversion(callee, target, arguments, env, ctx)?;
+        if !fallible {
+            return Err(format!(
+                "`{callee}` cannot fail for this argument; call it directly without `try`/`match`"
+            ));
+        }
+        return Ok((ty, vec!["Overflow".to_owned()]));
+    }
     if let Some(builtin) = builtin_errors(callee) {
         let ty = builtin_operand_type(callee, arguments, env, ctx)?;
         return Ok((ty, builtin.iter().map(|e| (*e).to_owned()).collect()));
@@ -431,6 +485,38 @@ fn fallible_call(expr: &Expression, env: &Env, ctx: &Ctx) -> Result<(String, Vec
         ));
     }
     Ok((sig.ret.clone(), sig.errors.clone()))
+}
+
+/// Checks `to_T(x)` and returns the target type and whether it can fail.
+fn conversion(
+    callee: &str,
+    target: &str,
+    arguments: &[Expression],
+    env: &Env,
+    ctx: &Ctx,
+) -> Result<(String, bool), String> {
+    let [argument] = arguments else {
+        return Err(format!(
+            "built-in `{callee}` expects 1 argument, found {}",
+            arguments.len()
+        ));
+    };
+    if is_const_integer(argument) {
+        let value =
+            const_int(argument).ok_or_else(|| "compile-time integer overflow".to_owned())?;
+        return if fits_integer(value, target) {
+            Ok((target.to_owned(), false))
+        } else {
+            Err(format!("constant `{value}` does not fit `{target}`"))
+        };
+    }
+    let from = infer(argument, env, ctx)?;
+    if !integer_type(&from) {
+        return Err(format!(
+            "`{callee}` converts between integer types, found `{from}`"
+        ));
+    }
+    Ok((target.to_owned(), !conversion_is_lossless(&from, target)))
 }
 
 fn builtin_operand_type(
@@ -489,6 +575,7 @@ fn err(code: &'static str, f: &Function, message: String) -> CheckError {
         code,
         function: f.name.clone(),
         message,
+        line: None,
     }
 }
 
@@ -538,6 +625,15 @@ fn infer(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, Strin
             Ok(ok_type)
         }
         Expression::Call { callee, arguments } => {
+            if let Some(target) = conversion_target(callee) {
+                let (ty, fallible) = conversion(callee, target, arguments, env, ctx)?;
+                if fallible {
+                    return Err(format!(
+                        "`{callee}` can lose data here and fail with Overflow; handle it with `try {callee}(...)` or `match`"
+                    ));
+                }
+                return Ok(ty);
+            }
             if builtin_errors(callee).is_some() {
                 return Err(format!(
                     "built-in `{callee}` can fail; handle it with `try {callee}(...)` or `match`"

@@ -4,17 +4,12 @@ pub fn grade(score: u32) -> str | err(InvalidScore)
   body:
     if score > 100:
       return err(InvalidScore)
-    else:
-      if score >= 90:
-        return ok("A")
-      else:
-        if score >= 80:
-          return ok("B")
-        else:
-          if score >= 70:
-            return ok("C")
-          else:
-            if score >= 60:
-              return ok("D")
-            else:
-              return ok("F")
+    else if score >= 90:
+      return ok("A")
+    else if score >= 80:
+      return ok("B")
+    else if score >= 70:
+      return ok("C")
+    else if score >= 60:
+      return ok("D")
+    return ok("F")

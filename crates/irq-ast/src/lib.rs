@@ -21,7 +21,7 @@ pub struct Function {
     pub requires: Expression,
     /// Postcondition over `result`, checked at runtime on every successful return.
     pub ensures: Expression,
-    pub body: Vec<Statement>,
+    pub body: Vec<Stmt>,
 }
 
 impl Function {
@@ -34,6 +34,13 @@ impl Function {
 pub struct Parameter {
     pub name: String,
     pub ty: String,
+}
+
+/// A statement with the 1-based source line it starts on (used for diagnostics).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stmt {
+    pub line: usize,
+    pub kind: Statement,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,20 +58,22 @@ pub enum Statement {
     Return(Expression),
     If {
         condition: Expression,
-        then_body: Vec<Statement>,
-        else_body: Vec<Statement>,
+        then_body: Vec<Stmt>,
+        else_body: Vec<Stmt>,
     },
     While {
         condition: Expression,
-        body: Vec<Statement>,
+        body: Vec<Stmt>,
     },
+    /// Leaves the innermost enclosing `while` loop.
+    Break,
     /// Exhaustive handling of a fallible call: both `ok(..)` and `err(..)` arms are required.
     Match {
         scrutinee: Expression,
         ok_binding: String,
-        ok_body: Vec<Statement>,
+        ok_body: Vec<Stmt>,
         err_binding: String,
-        err_body: Vec<Statement>,
+        err_body: Vec<Stmt>,
     },
 }
 
@@ -128,6 +137,28 @@ pub const BUILTINS: &[(&str, &[&str])] = &[
     ("checked_div", &["DivisionByZero", "Overflow"]),
     ("checked_rem", &["DivisionByZero", "Overflow"]),
 ];
+
+/// Integer conversion built-ins: `to_i32(x)`, `to_i64(x)`, `to_u32(x)`, `to_u64(x)`.
+/// Lossless conversions are plain calls; any other conversion can fail with `Overflow`.
+pub fn conversion_target(name: &str) -> Option<&'static str> {
+    match name {
+        "to_i32" => Some("i32"),
+        "to_i64" => Some("i64"),
+        "to_u32" => Some("u32"),
+        "to_u64" => Some("u64"),
+        _ => None,
+    }
+}
+
+/// True when every value of `from` fits in `to`.
+pub fn conversion_is_lossless(from: &str, to: &str) -> bool {
+    from == to || matches!((from, to), ("i32", "i64") | ("u32", "u64") | ("u32", "i64"))
+}
+
+/// Every built-in function name (cannot be redefined).
+pub fn is_builtin(name: &str) -> bool {
+    builtin_errors(name).is_some() || conversion_target(name).is_some()
+}
 
 pub fn builtin_errors(name: &str) -> Option<&'static [&'static str]> {
     BUILTINS
