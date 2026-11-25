@@ -15,7 +15,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let valid_args = match command {
-        "check" | "check-project" | "emit-rust" | "fmt" => args.len() == 3,
+        "check" | "check-project" | "emit-rust" | "fmt" | "fix" => args.len() == 3,
         "build" => args.len() == 4,
         "run" => args.len() >= 4,
         _ => false,
@@ -25,7 +25,7 @@ fn main() -> ExitCode {
             &[Diagnostic::error(
                 codes::INVALID_USAGE,
                 "usage_error",
-                "usage: irq <check|check-project|emit-rust|fmt> <file.irq|project-dir> | irq build <file.irq> <output.rlib> | irq run <file.irq> <function> [args...] | irq prompt",
+                "usage: irq <check|check-project|emit-rust|fmt|fix> <file.irq|project-dir> | irq build <file.irq> <output.rlib> | irq run <file.irq> <function> [args...] | irq prompt",
             )],
             &SourceMap::default(),
         );
@@ -78,6 +78,9 @@ fn main() -> ExitCode {
     };
     let mut sources = SourceMap::default();
     let file_id = sources.add_file(input_path.to_string_lossy().into_owned(), source.clone());
+    if command == "fix" {
+        return apply_fixes(&source);
+    }
 
     let module = match irq_parser::parse(&source) {
         Ok(module) => module,
@@ -106,7 +109,10 @@ fn main() -> ExitCode {
         let diagnostics: Vec<_> = errors
             .into_iter()
             .map(|error| {
-                let diagnostic = Diagnostic::error(error.code, "type_error", error.message);
+                let diagnostic = with_check_fix(
+                    Diagnostic::error(error.code, "type_error", error.message),
+                    error.fix,
+                );
                 let function_line = module
                     .functions
                     .iter()
@@ -235,7 +241,10 @@ fn check_project(root: &str) -> ExitCode {
             }
             Err(errors) => {
                 diagnostics.extend(errors.into_iter().map(|error| {
-                    let diagnostic = Diagnostic::error(error.code, "type_error", error.message);
+                    let diagnostic = with_check_fix(
+                        Diagnostic::error(error.code, "type_error", error.message),
+                        error.fix,
+                    );
                     let function_line = loaded
                         .module
                         .functions
@@ -323,6 +332,65 @@ fn trim_trailing_space_outside_literals(line: &str) -> String {
         }
     }
     line[..last_significant_end].to_owned()
+}
+
+fn with_check_fix(diagnostic: Diagnostic, fix: Option<irq_check::CheckFix>) -> Diagnostic {
+    match fix {
+        Some(fix) => diagnostic.with_fix(irq_diagnostics::Fix {
+            line: fix.line,
+            find: fix.find,
+            replace: fix.replace,
+        }),
+        None => diagnostic,
+    }
+}
+
+/// Applies a fix when `find` occurs exactly once on its line. Returns the new source.
+fn apply_fix(source: &str, fix: &irq_check::CheckFix) -> Option<String> {
+    let mut lines: Vec<&str> = source.split_inclusive('\n').collect();
+    let line = *lines.get(fix.line.checked_sub(1)?)?;
+    if line.matches(fix.find.as_str()).count() != 1 {
+        return None;
+    }
+    let edited = line.replacen(fix.find.as_str(), &fix.replace, 1);
+    lines[fix.line - 1] = &edited;
+    Some(lines.concat())
+}
+
+/// `irq fix`: repeatedly applies the checker's mechanical fixes (one per round, then
+/// re-checks), prints the resulting source, and reports on stderr what is left.
+fn apply_fixes(source: &str) -> ExitCode {
+    let mut current = source.to_owned();
+    let mut applied = 0;
+    let mut remaining = 0;
+    for _ in 0..32 {
+        let errors = match irq_parser::parse(&current) {
+            Ok(module) => irq_check::check(&module).err().unwrap_or_default(),
+            Err(_) => {
+                remaining = 1;
+                break;
+            }
+        };
+        remaining = errors.len();
+        let next = errors
+            .iter()
+            .filter_map(|error| error.fix.as_ref())
+            .find_map(|fix| apply_fix(&current, fix));
+        match next {
+            Some(fixed) => {
+                current = fixed;
+                applied += 1;
+            }
+            None => break,
+        }
+    }
+    print!("{current}");
+    eprintln!("{{\"status\":\"fix\",\"applied\":{applied},\"remaining_errors\":{remaining}}}");
+    if remaining == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
 }
 
 fn read_source(path: &Path) -> std::io::Result<String> {

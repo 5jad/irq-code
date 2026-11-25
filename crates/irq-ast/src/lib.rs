@@ -3,7 +3,16 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Module {
     pub name: String,
+    pub structs: Vec<StructDef>,
     pub functions: Vec<Function>,
+}
+
+/// `struct Name` followed by `  field: Type` lines. Structs are values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructDef {
+    pub name: String,
+    pub line: usize,
+    pub fields: Vec<Parameter>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +65,12 @@ pub enum Statement {
         value: Expression,
     },
     Return(Expression),
+    /// `name.a.b = value` on a `let mut` struct binding.
+    SetField {
+        name: String,
+        path: Vec<String>,
+        value: Expression,
+    },
     If {
         condition: Expression,
         then_body: Vec<Stmt>,
@@ -73,6 +88,8 @@ pub enum Statement {
     },
     /// Leaves the innermost enclosing `while` or `for` loop.
     Break,
+    /// Skips to the next iteration of the innermost enclosing loop.
+    Continue,
     /// Exhaustive handling of a fallible call: both `ok(..)` and `err(..)` arms are required.
     Match {
         scrutinee: Expression,
@@ -111,6 +128,16 @@ pub enum Expression {
     Try(Box<Expression>),
     /// `[a, b, c]`: a list literal. `[]` needs its type from context.
     List(Vec<Expression>),
+    /// `Point(x: 1, y: 2)`: a struct value with every field named exactly once.
+    Construct {
+        name: String,
+        fields: Vec<(String, Expression)>,
+    },
+    /// `value.field`
+    Field {
+        value: Box<Expression>,
+        field: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

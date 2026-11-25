@@ -103,7 +103,7 @@ fn list_and_string_rules() {
         "built-in function and cannot be redefined",
     );
     assert_rejects(
-        "mod c\nfn f(xs: list<list<i32>>) -> u64\n  body:\n    return 0\n",
+        "mod c\nfn f(xs: list<()>) -> u64\n  body:\n    return 0\n",
         "unsupported parameter type",
     );
 }
@@ -127,5 +127,114 @@ fn for_loop_rules() {
     assert_rejects(
         "mod c\nfn f(xs: list<i32>) -> i32\n  body:\n    for x in xs:\n      return x\n",
         "no final return",
+    );
+}
+
+#[test]
+fn while_index_below_len_proves_get_and_set_in_bounds() {
+    let ok = "mod c\nfn f(xs: list<i64>) -> i64\n  body:\n    let mut a: list<i64> = xs\n    let mut i: u64 = 0\n    let mut total: i64 = 0\n    while i < len(a) and total < 100:\n      total = total + get(a, i)\n      a = set(a, i, 0)\n      a = push(a, 1)\n      i = i + 1\n    return total\n";
+    assert!(errors(ok).is_empty(), "{:?}", errors(ok));
+}
+
+#[test]
+fn bounds_proof_is_dropped_when_it_might_not_hold() {
+    // The index changes before the access.
+    assert_rejects(
+        "mod c\nfn f(xs: list<i64>) -> i64\n  body:\n    let mut i: u64 = 0\n    let mut t: i64 = 0\n    while i < len(xs):\n      i = i + 1\n      t = get(xs, i)\n    return t\n",
+        "`get` can fail with OutOfBounds",
+    );
+    // The list is replaced by another one.
+    assert_rejects(
+        "mod c\nfn f(xs: list<i64>) -> i64\n  body:\n    let mut a: list<i64> = xs\n    let mut i: u64 = 0\n    let mut t: i64 = 0\n    while i < len(a):\n      a = []\n      t = get(a, i)\n      i = i + 1\n    return t\n",
+        "`get` can fail with OutOfBounds",
+    );
+    // An inner loop changes the index on a later iteration.
+    assert_rejects(
+        "mod c\nfn f(xs: list<i64>) -> i64\n  body:\n    let mut i: u64 = 0\n    let mut t: i64 = 0\n    while i < len(xs):\n      let mut k: u64 = 0\n      while k < 2:\n        t = get(xs, i)\n        i = i + 1\n        k = k + 1\n    return t\n",
+        "`get` can fail with OutOfBounds",
+    );
+    // A conditional assignment invalidates the fact after the `if`.
+    assert_rejects(
+        "mod c\nfn f(xs: list<i64>, b: bool) -> i64\n  body:\n    let mut i: u64 = 0\n    let mut t: i64 = 0\n    while i < len(xs):\n      if b:\n        i = i + 5\n      t = get(xs, i)\n      i = i + 1\n    return t\n",
+        "`get` can fail with OutOfBounds",
+    );
+    // `or` does not establish the fact; nor does an unrelated index.
+    assert_rejects(
+        "mod c\nfn f(xs: list<i64>, j: u64) -> i64\n  body:\n    let mut i: u64 = 0\n    let mut t: i64 = 0\n    while i < len(xs) or j > 0:\n      t = get(xs, i)\n      i = i + 1\n    return t\n",
+        "`get` can fail with OutOfBounds",
+    );
+    // Outside the loop the fact is gone.
+    assert_rejects(
+        "mod c\nfn f(xs: list<i64>) -> i64\n  body:\n    let mut i: u64 = 0\n    while i < len(xs):\n      i = i + 1\n    return get(xs, i)\n",
+        "`get` can fail with OutOfBounds",
+    );
+}
+
+#[test]
+fn continue_rules() {
+    let ok = "mod c\nfn f(xs: list<i32>) -> i32\n  body:\n    let mut n: i32 = 0\n    for x in xs:\n      if x < 0:\n        continue\n      n = n + x\n    return n\n";
+    assert!(errors(ok).is_empty(), "{:?}", errors(ok));
+    assert_rejects(
+        "mod c\nfn f() -> i32\n  body:\n    continue\n    return 1\n",
+        "`continue` is only allowed inside",
+    );
+}
+
+#[test]
+fn struct_rules() {
+    const P: &str = "mod c\n\nstruct P\n  x: i64\n  y: i64\n\n";
+    let ok = format!(
+        "{P}fn f(p: P) -> i64\n  body:\n    let mut q: P = P(x: 1, y: p.y)\n    q.x = q.x + p.x\n    return q.x\n"
+    );
+    assert!(errors(&ok).is_empty(), "{:?}", errors(&ok));
+    assert_rejects(
+        &format!("{P}fn f() -> P\n  body:\n    return P(x: 1)\n"),
+        "missing field(s) y",
+    );
+    assert_rejects(
+        &format!("{P}fn f() -> P\n  body:\n    return P(x: 1, y: 2, z: 3)\n"),
+        "has no field `z`",
+    );
+    assert_rejects(
+        &format!("{P}fn f() -> P\n  body:\n    return P(x: 1, y: true)\n"),
+        "field `y` of `P` expects `i64`",
+    );
+    assert_rejects(
+        &format!("{P}fn f() -> P\n  body:\n    return P(1, 2)\n"),
+        "build a struct with named fields",
+    );
+    assert_rejects(
+        &format!("{P}fn f(p: P) -> i64\n  body:\n    return p.z\n"),
+        "has no field `z`; its fields are x, y",
+    );
+    assert_rejects(
+        &format!("{P}fn f(p: P) -> P\n  body:\n    p.x = 2\n    return p\n"),
+        "cannot assign to immutable variable `p`",
+    );
+    assert_rejects(
+        &format!("{P}fn f(p: P) -> i64\n  body:\n    return p.x.y\n"),
+        "has no fields",
+    );
+    assert_rejects(
+        "mod c\nstruct A\n  inner: A\nfn f() -> i32\n  body:\n    return 1\n",
+        "contains itself",
+    );
+    assert_rejects(
+        "mod c\nstruct A\n  b: B\nstruct B\n  a: A\nfn f() -> i32\n  body:\n    return 1\n",
+        "contains itself",
+    );
+    assert_rejects(
+        "mod c\nstruct f\n  x: i32\nfn f() -> i32\n  body:\n    return 1\n",
+        "same name as a function",
+    );
+    assert_rejects(
+        "mod c\nstruct A\n  x: float\nfn f() -> i32\n  body:\n    return 1\n",
+        "unsupported type `float`",
+    );
+    let recursive_through_list = "mod c\nstruct Tree\n  children: list<Tree>\nfn f(t: Tree) -> u64\n  body:\n    return len(t.children)\n";
+    assert!(
+        errors(recursive_through_list).is_empty(),
+        "{:?}",
+        errors(recursive_through_list)
     );
 }

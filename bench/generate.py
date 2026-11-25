@@ -23,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -154,8 +155,27 @@ class MockModel:
         return {"text": f"```\n{text}```", "refused": False, "usage": {"input": 0, "output": 0}, "fallback": False}
 
 
-def solve(task: dict, lang: str, out_dir: Path, model, repair: int) -> dict:
-    system = SYSTEM[lang]
+def few_shot_examples(task: dict, lang: str, count: int) -> str:
+    """Reference IRQ solutions of *other* tasks, appended to the IRQ system prompt."""
+    if lang != "irq" or count <= 0:
+        return ""
+    others = [t["name"] for t in bench.load_tasks() if t["name"] != task["name"]]
+    chosen = sorted(others, key=lambda name: zlib.crc32(f"{task['name']}/{name}".encode()))[:count]
+    blocks = [(BENCH / "reference" / "irq" / f"{name}.irq").read_text() for name in sorted(chosen)]
+    return "\n\n## Worked examples (other tasks)\n" + "".join(f"```\n{b}```\n" for b in blocks)
+
+
+def autofix(path: Path) -> bool:
+    """Applies `irq fix` in place; returns True if the file now checks."""
+    proc = subprocess.run([str(bench.irq_binary()), "fix", str(path)], capture_output=True, text=True)
+    if proc.stdout:
+        path.write_text(proc.stdout)
+    return proc.returncode == 0
+
+
+def solve(task: dict, lang: str, out_dir: Path, model, repair: int, few_shot: int = 0,
+          use_autofix: bool = False) -> dict:
+    system = SYSTEM[lang] + few_shot_examples(task, lang, few_shot)
     messages = [{"role": "user", "content": user_prompt(task, lang)}]
     path = out_dir / f"{task['name']}{EXT[lang]}"
     record = {"attempts": 0, "input_tokens": 0, "output_tokens": 0, "fallback": False,
@@ -173,6 +193,9 @@ def solve(task: dict, lang: str, out_dir: Path, model, repair: int) -> dict:
             break
         path.write_text(strip_fences(reply["text"]))
         feedback = compile_feedback(lang, path)
+        if feedback is not None and use_autofix and lang == "irq" and autofix(path):
+            record["autofixed"] = record.get("autofixed", 0) + 1
+            feedback = None
         if feedback is None:
             record["compiled"] = True
             break
@@ -213,6 +236,8 @@ def main() -> int:
     parser.add_argument("--effort", default="medium", choices=["low", "medium", "high", "xhigh", "max"])
     parser.add_argument("--max-tokens", type=int, default=16000)
     parser.add_argument("--repair", type=int, default=2, help="compiler-feedback rounds after the first attempt")
+    parser.add_argument("--few-shot", type=int, default=0, help="IRQ only: N reference solutions of other tasks in the prompt")
+    parser.add_argument("--autofix", action="store_true", help="IRQ only: apply `irq fix` before asking the model to repair")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--task", action="append", help="only this task (repeatable)")
     parser.add_argument("--run-id", default=time.strftime("%Y%m%d-%H%M%S"))
@@ -230,14 +255,15 @@ def main() -> int:
 
         def job(task, lang=lang, out_dir=out_dir):
             model = MockModel((lang, task["name"])) if args.mock else Model(args.model, args.effort, args.max_tokens)
-            return task["name"], solve(task, lang, out_dir, model, args.repair)
+            return task["name"], solve(task, lang, out_dir, model, args.repair, args.few_shot, args.autofix)
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
             generation[lang] = dict(pool.map(job, tasks))
         evaluation[lang] = bench.evaluate(lang, out_dir, [t["name"] for t in tasks])
         print(lang, json.dumps(bench.summarize(evaluation[lang])))
 
-    meta = {"model": "mock" if args.mock else args.model, "effort": args.effort, "repair": args.repair}
+    meta = {"model": "mock" if args.mock else args.model, "effort": args.effort, "repair": args.repair,
+            "few_shot": args.few_shot, "autofix": args.autofix}
     (run_dir / "generation.json").write_text(json.dumps({"meta": meta, "generation": generation}, indent=1))
     (run_dir / "results.json").write_text(json.dumps(evaluation, indent=1))
     (run_dir / "report.md").write_text(report(run_dir, langs, generation, evaluation))

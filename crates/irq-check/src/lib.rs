@@ -15,6 +15,16 @@ pub struct CheckError {
     pub message: String,
     /// 1-based line of the offending statement; `None` for signature-level errors.
     pub line: Option<usize>,
+    /// A safe, mechanical edit that resolves this error, when one is obvious.
+    pub fix: Option<CheckFix>,
+}
+
+/// On 1-based `line`, replace the single occurrence of `find` with `replace`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckFix {
+    pub line: usize,
+    pub find: String,
+    pub replace: String,
 }
 type Env = HashMap<String, (String, bool)>;
 
@@ -30,6 +40,11 @@ pub struct Signature {
 pub struct Ctx {
     pub sigs: HashMap<String, Signature>,
     pub errors: Vec<String>,
+    /// Struct name -> ordered `(field, type)` list.
+    pub structs: HashMap<String, Vec<(String, String)>>,
+    /// `(index, list)` pairs known to satisfy `index < len(list)` at this point,
+    /// established by an enclosing `while index < len(list):`.
+    pub in_bounds: std::cell::RefCell<Vec<(String, String)>>,
 }
 
 /// The type string used for an `err(name)` binding in a match arm.
@@ -70,12 +85,28 @@ pub fn check(module: &Module) -> Result<(), Vec<CheckError>> {
             ));
         }
     }
+    let structs: HashMap<String, Vec<(String, String)>> = module
+        .structs
+        .iter()
+        .map(|s| {
+            (
+                s.name.clone(),
+                s.fields
+                    .iter()
+                    .map(|f| (f.name.clone(), f.ty.clone()))
+                    .collect(),
+            )
+        })
+        .collect();
     let mut ctx = Ctx {
         sigs,
+        structs,
         errors: Vec::new(),
+        in_bounds: std::cell::RefCell::new(Vec::new()),
     };
+    check_structs(module, &ctx, &mut errors);
     for f in &module.functions {
-        if !supported_type(&f.return_type) {
+        if !supported_type(&f.return_type, &ctx) {
             errors.push(err(
                 codes::TYPE_UNSUPPORTED,
                 f,
@@ -88,7 +119,7 @@ pub fn check(module: &Module) -> Result<(), Vec<CheckError>> {
         }
         let mut env: Env = HashMap::new();
         for p in &f.parameters {
-            if !supported_type(&p.ty) {
+            if !supported_type(&p.ty, &ctx) {
                 errors.push(err(
                     codes::TYPE_UNSUPPORTED,
                     f,
@@ -118,7 +149,9 @@ pub fn check(module: &Module) -> Result<(), Vec<CheckError>> {
         check_contract(&f.ensures, "ensures", f, &ensures_env, &ctx, &mut errors);
 
         ctx.errors = f.errors.clone();
+        let first_body_error = errors.len();
         let returned = check_block(&f.body, f, &env, &ctx, false, &mut errors);
+        attach_fixes(f, &ctx, &mut errors[first_body_error..]);
         if !returned {
             errors.push(err(
                 codes::TYPE_RETURN_PATH,
@@ -132,6 +165,106 @@ pub fn check(module: &Module) -> Result<(), Vec<CheckError>> {
         Ok(())
     } else {
         Err(errors)
+    }
+}
+
+/// Lines of every `let` per name in a function (several when names repeat in branches).
+fn let_lines(body: &[Stmt], out: &mut HashMap<String, Vec<usize>>) {
+    for stmt in body {
+        match &stmt.kind {
+            Statement::Let { name, .. } => out.entry(name.clone()).or_default().push(stmt.line),
+            Statement::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                let_lines(then_body, out);
+                let_lines(else_body, out);
+            }
+            Statement::While { body, .. } | Statement::For { body, .. } => let_lines(body, out),
+            Statement::Match {
+                ok_body, err_body, ..
+            } => {
+                let_lines(ok_body, out);
+                let_lines(err_body, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The first `name` quoted in backticks in a diagnostic message.
+fn quoted_name(message: &str) -> Option<&str> {
+    let start = message.find('`')? + 1;
+    let end = start + message[start..].find('`')?;
+    Some(&message[start..end])
+}
+
+/// The errors a fallible callee can produce, for user functions and built-ins.
+fn callee_errors(callee: &str, ctx: &Ctx) -> Option<Vec<String>> {
+    if let Some(sig) = ctx.sigs.get(callee) {
+        return Some(sig.errors.clone());
+    }
+    if let Some(errors) = builtin_errors(callee).or_else(|| intrinsic_errors(callee)) {
+        return Some(errors.iter().map(|e| (*e).to_owned()).collect());
+    }
+    conversion_target(callee).map(|_| vec!["Overflow".to_owned()])
+}
+
+/// Adds mechanical fixes to body errors where the remedy is unambiguous.
+fn attach_fixes(f: &Function, ctx: &Ctx, errors: &mut [CheckError]) {
+    let mut lets = HashMap::new();
+    let_lines(&f.body, &mut lets);
+    for error in errors.iter_mut() {
+        let Some(line) = error.line else { continue };
+        let message = error.message.as_str();
+        if error.code == codes::TYPE_IMMUTABLE {
+            // cannot assign to immutable variable `x`; ...
+            if let Some(name) = quoted_name(message)
+                && let Some([decl_line]) = lets.get(name).map(Vec::as_slice)
+            {
+                error.fix = Some(CheckFix {
+                    line: *decl_line,
+                    find: format!("let {name}"),
+                    replace: format!("let mut {name}"),
+                });
+            }
+        } else if message.contains("handle it with `try ") {
+            // `f` can fail with ...; add `try` when this function already declares those errors.
+            let callee = message
+                .strip_prefix("built-in ")
+                .and_then(quoted_name)
+                .or_else(|| quoted_name(message));
+            if let Some(callee) = callee
+                && let Some(needed) = callee_errors(callee, ctx)
+                && !f.errors.is_empty()
+                && needed.iter().all(|e| f.errors.contains(e))
+            {
+                error.fix = Some(CheckFix {
+                    line,
+                    find: format!("{callee}("),
+                    replace: format!("try {callee}("),
+                });
+            }
+        } else if let Some(rest) = message.strip_prefix("`try` would propagate ")
+            && !f.errors.is_empty()
+        {
+            // `try` would propagate A, B; add them to this function's `| err(...)`
+            let missing: Vec<&str> = rest
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .split(", ")
+                .map(str::trim)
+                .collect();
+            let mut extended = f.errors.clone();
+            extended.extend(missing.iter().map(|e| (*e).to_owned()));
+            error.fix = Some(CheckFix {
+                line: f.line,
+                find: format!("err({})", f.errors.join(", ")),
+                replace: format!("err({})", extended.join(", ")),
+            });
+        }
     }
 }
 
@@ -158,8 +291,111 @@ fn check_contract(
     }
 }
 
-fn supported_type(ty: &str) -> bool {
-    scalar_type(ty) || list_element(ty).is_some_and(|elem| scalar_type(elem) && elem != "()")
+fn supported_type(ty: &str, ctx: &Ctx) -> bool {
+    scalar_type(ty)
+        || ctx.structs.contains_key(ty)
+        || list_element(ty).is_some_and(|elem| element_type(elem, ctx))
+}
+
+/// Types a list may hold: non-unit scalars, structs and (nested) lists.
+fn element_type(ty: &str, ctx: &Ctx) -> bool {
+    (scalar_type(ty) && ty != "()")
+        || ctx.structs.contains_key(ty)
+        || list_element(ty).is_some_and(|inner| element_type(inner, ctx))
+}
+
+fn struct_error(name: &str, line: usize, code: &'static str, message: String) -> CheckError {
+    CheckError {
+        code,
+        function: name.to_owned(),
+        message,
+        line: Some(line),
+        fix: None,
+    }
+}
+
+/// Struct names must be unique and distinct from functions and types; fields must
+/// have supported types; a struct may not contain itself except through a list.
+fn check_structs(module: &Module, ctx: &Ctx, errors: &mut Vec<CheckError>) {
+    let mut seen = std::collections::HashSet::new();
+    for def in &module.structs {
+        if !seen.insert(def.name.as_str()) {
+            errors.push(struct_error(
+                &def.name,
+                def.line,
+                codes::TYPE_DUPLICATE_FUNCTION,
+                format!("duplicate struct `{}`", def.name),
+            ));
+        }
+        if ctx.sigs.contains_key(&def.name) || is_builtin(&def.name) || def.name == "list" {
+            errors.push(struct_error(
+                &def.name,
+                def.line,
+                codes::TYPE_DUPLICATE_FUNCTION,
+                format!("struct `{}` has the same name as a function", def.name),
+            ));
+        }
+        for (field, ty) in &ctx.structs[&def.name] {
+            if !supported_type(ty, ctx) || ty == "()" {
+                errors.push(struct_error(
+                    &def.name,
+                    def.line,
+                    codes::TYPE_UNSUPPORTED,
+                    format!("unsupported type `{ty}` for field `{field}`"),
+                ));
+            }
+        }
+        if contains_directly(&def.name, &def.name, ctx, &mut Vec::new()) {
+            errors.push(struct_error(
+                &def.name,
+                def.line,
+                codes::TYPE_UNSUPPORTED,
+                format!(
+                    "struct `{}` contains itself; use a `list<{}>` field instead",
+                    def.name, def.name
+                ),
+            ));
+        }
+    }
+}
+
+/// True when `outer` reaches `target` through direct (non-list) struct fields.
+fn contains_directly(outer: &str, target: &str, ctx: &Ctx, visiting: &mut Vec<String>) -> bool {
+    if visiting.iter().any(|v| v == outer) {
+        return false;
+    }
+    visiting.push(outer.to_owned());
+    let found = ctx.structs.get(outer).is_some_and(|fields| {
+        fields.iter().any(|(_, ty)| {
+            ctx.structs.contains_key(ty)
+                && (ty == target || contains_directly(ty, target, ctx, visiting))
+        })
+    });
+    visiting.pop();
+    found
+}
+
+/// The type of `base.path[0].path[1]...`.
+fn field_path_type(base: &str, path: &[String], ctx: &Ctx) -> Result<String, String> {
+    let mut ty = base.to_owned();
+    for field in path {
+        let fields = ctx
+            .structs
+            .get(&ty)
+            .ok_or_else(|| format!("`{ty}` has no fields (only structs do)"))?;
+        ty = fields
+            .iter()
+            .find(|(name, _)| name == field)
+            .map(|(_, t)| t.clone())
+            .ok_or_else(|| {
+                let names: Vec<&str> = fields.iter().map(|(n, _)| n.as_str()).collect();
+                format!(
+                    "struct `{ty}` has no field `{field}`; its fields are {}",
+                    names.join(", ")
+                )
+            })?;
+    }
+    Ok(ty)
 }
 
 fn scalar_type(ty: &str) -> bool {
@@ -199,7 +435,15 @@ fn check_block(
     for (index, stmt) in body.iter().enumerate() {
         let is_last = index + 1 == body.len();
         let first_new_error = errors.len();
+        // A nested loop may run its body many times: a fact it invalidates anywhere
+        // is invalid for the whole loop.
+        if let Statement::While { body: inner, .. } | Statement::For { body: inner, .. } =
+            &stmt.kind
+        {
+            kill_facts(ctx, inner);
+        }
         let returns = check_statement(stmt, is_last, f, &mut env, ctx, in_loop, errors);
+        kill_facts(ctx, std::slice::from_ref(stmt));
         // Nested blocks label their own errors first; the rest belong to this statement.
         for error in &mut errors[first_new_error..] {
             error.line.get_or_insert(stmt.line);
@@ -229,7 +473,7 @@ fn check_statement(
                 ty,
                 value,
             } => {
-                if !supported_type(ty) {
+                if !supported_type(ty, ctx) {
                     errors.push(err(
                         codes::TYPE_UNSUPPORTED,
                         f,
@@ -258,6 +502,35 @@ fn check_statement(
                 // cascading `unknown name` diagnostics.
                 env.insert(name.clone(), (ty.clone(), *mutable));
             }
+            Statement::SetField { name, path, value } => match env.get(name) {
+                None => errors.push(err(
+                    codes::TYPE_UNKNOWN_NAME,
+                    f,
+                    format!("unknown variable `{name}`"),
+                )),
+                Some((_, false)) => errors.push(err(
+                    codes::TYPE_IMMUTABLE,
+                    f,
+                    format!(
+                        "cannot assign to immutable variable `{name}`; declare it with `let mut`"
+                    ),
+                )),
+                Some((base, true)) => match field_path_type(base, path, ctx) {
+                    Err(e) => errors.push(err(codes::TYPE_EXPRESSION, f, e)),
+                    Ok(expected) => match infer_expected(value, &expected, env, ctx) {
+                        Ok(actual) if actual == expected => {}
+                        Ok(actual) => errors.push(err(
+                            codes::TYPE_MISMATCH,
+                            f,
+                            format!(
+                                "field `{name}.{}` expects `{expected}`, found `{actual}`",
+                                path.join(".")
+                            ),
+                        )),
+                        Err(e) => errors.push(err(codes::TYPE_EXPRESSION, f, e)),
+                    },
+                },
+            },
             Statement::Assign { name, value } => match env.get(name) {
                 None => errors.push(err(
                     codes::TYPE_UNKNOWN_NAME,
@@ -302,8 +575,13 @@ fn check_statement(
             }
             Statement::While { condition, body } => {
                 expect_bool(condition, "while", f, env, ctx, errors);
+                // `while i < len(xs)` proves `get(xs, i)` in bounds until `i` or `xs`
+                // changes; the condition is re-checked on every iteration.
+                let saved = ctx.in_bounds.borrow().clone();
+                ctx.in_bounds.borrow_mut().extend(bounds_facts(condition));
                 // A loop may execute zero times, so it never proves a return.
                 check_block(body, f, env, ctx, true, errors);
+                *ctx.in_bounds.borrow_mut() = saved;
             }
             Statement::For {
                 binding,
@@ -339,18 +617,23 @@ fn check_statement(
                 // Like `while`, a `for` loop may run zero times and never proves a return.
                 check_block(body, f, &loop_env, ctx, true, errors);
             }
-            Statement::Break => {
+            Statement::Break | Statement::Continue => {
+                let word = if matches!(stmt.kind, Statement::Break) {
+                    "break"
+                } else {
+                    "continue"
+                };
                 if !in_loop {
                     errors.push(err(
                         codes::TYPE_UNREACHABLE,
                         f,
-                        "`break` is only allowed inside a `while` or `for` loop".into(),
+                        format!("`{word}` is only allowed inside a `while` or `for` loop"),
                     ));
                 } else if !is_last {
                     errors.push(err(
                         codes::TYPE_UNREACHABLE,
                         f,
-                        "`break` must be the final statement in its block".into(),
+                        format!("`{word}` must be the final statement in its block"),
                     ));
                 }
             }
@@ -500,7 +783,7 @@ fn fallible_call(expr: &Expression, env: &Env, ctx: &Ctx) -> Result<(String, Vec
         return Err("`try` and `match` apply only to a call of a fallible function".into());
     };
     if intrinsic_errors(callee).is_some() {
-        let (ty, errors) = intrinsic(callee, arguments, env, ctx)?;
+        let (ty, errors) = intrinsic(callee, arguments, env, ctx, false)?;
         if errors.is_empty() {
             return Err(format!(
                 "`{callee}` cannot fail; call it directly without `try`/`match`"
@@ -534,18 +817,121 @@ fn fallible_call(expr: &Expression, env: &Env, ctx: &Ctx) -> Result<(String, Vec
     Ok((sig.ret.clone(), sig.errors.clone()))
 }
 
+/// `index < len(list)` facts stated by a loop condition (conjunctions only).
+fn bounds_facts(condition: &Expression) -> Vec<(String, String)> {
+    match condition {
+        Expression::Binary {
+            left,
+            op: BinaryOp::And,
+            right,
+        } => {
+            let mut facts = bounds_facts(left);
+            facts.extend(bounds_facts(right));
+            facts
+        }
+        Expression::Binary {
+            left,
+            op: BinaryOp::Less,
+            right,
+        } => match (left.as_ref(), right.as_ref()) {
+            (Expression::Name(index), Expression::Call { callee, arguments })
+                if callee == "len" =>
+            {
+                match arguments.as_slice() {
+                    [Expression::Name(list)] => vec![(index.clone(), list.clone())],
+                    _ => Vec::new(),
+                }
+            }
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    }
+}
+
+/// Removes facts whose index is assigned, or whose list is assigned anything other
+/// than `push`/`set` on itself (which never shorten it), anywhere in `body`.
+fn kill_facts(ctx: &Ctx, body: &[Stmt]) {
+    if ctx.in_bounds.borrow().is_empty() {
+        return;
+    }
+    let mut assigned = Vec::new();
+    collect_assignments(body, &mut assigned);
+    ctx.in_bounds.borrow_mut().retain(|(index, list)| {
+        !assigned
+            .iter()
+            .any(|(name, keeps_length)| name == index || (name == list && !keeps_length))
+    });
+}
+
+fn collect_assignments(body: &[Stmt], out: &mut Vec<(String, bool)>) {
+    for stmt in body {
+        match &stmt.kind {
+            Statement::Assign { name, value } => {
+                let call = match value {
+                    Expression::Try(inner) => inner.as_ref(),
+                    other => other,
+                };
+                let keeps_length = matches!(
+                    call,
+                    Expression::Call { callee, arguments }
+                        if (callee == "push" || callee == "set")
+                            && matches!(arguments.first(), Some(Expression::Name(n)) if n == name)
+                );
+                out.push((name.clone(), keeps_length));
+            }
+            Statement::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                collect_assignments(then_body, out);
+                collect_assignments(else_body, out);
+            }
+            Statement::While { body, .. } | Statement::For { body, .. } => {
+                collect_assignments(body, out)
+            }
+            Statement::Match {
+                ok_body, err_body, ..
+            } => {
+                collect_assignments(ok_body, out);
+                collect_assignments(err_body, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// True when `get(xs, i)`/`set(xs, i, v)` is proven in bounds by the context.
+fn proven_in_bounds(arguments: &[Expression], ctx: &Ctx) -> bool {
+    match arguments {
+        [Expression::Name(list), Expression::Name(index), ..] => ctx
+            .in_bounds
+            .borrow()
+            .iter()
+            .any(|(i, l)| i == index && l == list),
+        _ => false,
+    }
+}
+
 /// Checks a list/string intrinsic call; returns its result type and error set.
+/// With `allow_proof`, a `get`/`set` proven in bounds is reported as infallible.
 fn intrinsic(
     name: &str,
     arguments: &[Expression],
     env: &Env,
     ctx: &Ctx,
+    allow_proof: bool,
 ) -> Result<(String, Vec<String>), String> {
-    let errors: Vec<String> = intrinsic_errors(name)
-        .unwrap_or_default()
-        .iter()
-        .map(|e| (*e).to_owned())
-        .collect();
+    let proven = allow_proof && matches!(name, "get" | "set") && proven_in_bounds(arguments, ctx);
+    let errors: Vec<String> = if proven {
+        Vec::new()
+    } else {
+        intrinsic_errors(name)
+            .unwrap_or_default()
+            .iter()
+            .map(|e| (*e).to_owned())
+            .collect()
+    };
     let arity = match name {
         "len" | "to_str" | "parse_i64" => 1,
         "get" | "push" | "char_at" | "code_at" | "split" => 2,
@@ -724,6 +1110,7 @@ fn err(code: &'static str, f: &Function, message: String) -> CheckError {
         function: f.name.clone(),
         message,
         line: None,
+        fix: None,
     }
 }
 
@@ -746,6 +1133,47 @@ fn infer(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, Strin
             .get(n)
             .map(|(t, _)| t.clone())
             .ok_or_else(|| format!("unknown name `{n}`")),
+        Expression::Construct { name, fields } => {
+            let declared = ctx.structs.get(name).ok_or_else(|| {
+                if ctx.sigs.contains_key(name) {
+                    format!("`{name}` is a function; `name: value` arguments only build structs")
+                } else {
+                    format!("unknown struct `{name}`")
+                }
+            })?;
+            for (field, value) in fields {
+                let expected = declared
+                    .iter()
+                    .find(|(n, _)| n == field)
+                    .map(|(_, t)| t.as_str())
+                    .ok_or_else(|| format!("struct `{name}` has no field `{field}`"))?;
+                if fields.iter().filter(|(f, _)| f == field).count() > 1 {
+                    return Err(format!("field `{field}` is given more than once"));
+                }
+                let actual = infer_expected(value, expected, env, ctx)?;
+                if actual != expected {
+                    return Err(format!(
+                        "field `{field}` of `{name}` expects `{expected}`, found `{actual}`"
+                    ));
+                }
+            }
+            let missing: Vec<&str> = declared
+                .iter()
+                .filter(|(n, _)| !fields.iter().any(|(f, _)| f == n))
+                .map(|(n, _)| n.as_str())
+                .collect();
+            if !missing.is_empty() {
+                return Err(format!(
+                    "`{name}(...)` is missing field(s) {}",
+                    missing.join(", ")
+                ));
+            }
+            Ok(name.clone())
+        }
+        Expression::Field { value, field } => {
+            let base = infer(value, env, ctx)?;
+            field_path_type(&base, std::slice::from_ref(field), ctx)
+        }
         Expression::List(elements) => {
             let Some((first, rest)) = elements.split_first() else {
                 return Err(
@@ -754,9 +1182,9 @@ fn infer(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, Strin
                 );
             };
             let elem = infer(first, env, ctx)?;
-            if !scalar_type(&elem) || elem == "()" {
+            if !element_type(&elem, ctx) {
                 return Err(format!(
-                    "lists can hold integers, bool or str, found `{elem}`"
+                    "lists can hold integers, bool, str or structs, found `{elem}`"
                 ));
             }
             for (index, element) in rest.iter().enumerate() {
@@ -798,7 +1226,7 @@ fn infer(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, Strin
         }
         Expression::Call { callee, arguments } => {
             if intrinsic_errors(callee).is_some() {
-                let (ty, errors) = intrinsic(callee, arguments, env, ctx)?;
+                let (ty, errors) = intrinsic(callee, arguments, env, ctx, true)?;
                 if !errors.is_empty() {
                     return Err(format!(
                         "`{callee}` can fail with {}; handle it with `try {callee}(...)` or `match`",
@@ -819,6 +1247,14 @@ fn infer(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, Strin
             if builtin_errors(callee).is_some() {
                 return Err(format!(
                     "built-in `{callee}` can fail; handle it with `try {callee}(...)` or `match`"
+                ));
+            }
+            if let Some(fields) = ctx.structs.get(callee) {
+                let example: Vec<String> =
+                    fields.iter().map(|(n, _)| format!("{n}: ...")).collect();
+                return Err(format!(
+                    "build a struct with named fields: `{callee}({})`",
+                    example.join(", ")
                 ));
             }
             let sig = ctx

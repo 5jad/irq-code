@@ -1,7 +1,9 @@
 //! Structural parser for the first IRQ subset.
 //! Expression parsing is provided for the MVP expression subset.
 
-use irq_ast::{BinaryOp, Expression, Function, Module, Parameter, Statement, Stmt, UnaryOp};
+use irq_ast::{
+    BinaryOp, Expression, Function, Module, Parameter, Statement, Stmt, StructDef, UnaryOp,
+};
 use irq_diagnostics::codes;
 use irq_lexer::{Token, TokenKind};
 
@@ -161,15 +163,53 @@ impl ExprParser {
         };
         let mut comparison_seen = false;
         loop {
+            if matches!(self.peek(), TokenKind::Dot) {
+                self.take();
+                let TokenKind::Ident(field) = self.take() else {
+                    return Err(self.err("expected a field name after `.`"));
+                };
+                lhs = Expression::Field {
+                    value: Box::new(lhs),
+                    field,
+                };
+                continue;
+            }
             if matches!(self.peek(), TokenKind::LParen) {
                 let Expression::Name(callee) = lhs else {
                     return Err(self.err("only a named function can be called in this subset"));
                 };
                 self.take();
                 let mut arguments = Vec::new();
+                let mut named: Vec<(String, Expression)> = Vec::new();
                 if !matches!(self.peek(), TokenKind::RParen) {
                     loop {
-                        arguments.push(self.expression(0)?);
+                        // `name: value` arguments construct a struct value.
+                        let is_named = matches!(self.peek(), TokenKind::Ident(_))
+                            && matches!(
+                                self.tokens.get(self.pos + 1).map(|t| &t.kind),
+                                Some(TokenKind::Colon)
+                            );
+                        if is_named {
+                            let TokenKind::Ident(field) = self.take() else {
+                                unreachable!("checked above")
+                            };
+                            let colon = self.tokens[self.pos].span;
+                            self.take();
+                            let next = self.tokens[self.pos].span;
+                            self.require_spaces(
+                                colon.end,
+                                next.start,
+                                "expected a space after `:`",
+                            )?;
+                            named.push((field, self.expression(0)?));
+                        } else {
+                            arguments.push(self.expression(0)?);
+                        }
+                        if !named.is_empty() && !arguments.is_empty() {
+                            return Err(self.err(
+                                "use either all `name: value` arguments (to build a struct) or none",
+                            ));
+                        }
                         if matches!(self.peek(), TokenKind::Comma) {
                             let comma = self.tokens[self.pos].span;
                             self.take();
@@ -187,7 +227,14 @@ impl ExprParser {
                 if !matches!(self.take(), TokenKind::RParen) {
                     return Err(self.err("expected `)` after function arguments"));
                 }
-                lhs = Expression::Call { callee, arguments };
+                lhs = if named.is_empty() {
+                    Expression::Call { callee, arguments }
+                } else {
+                    Expression::Construct {
+                        name: callee,
+                        fields: named,
+                    }
+                };
                 continue;
             }
             let (op, l, r) = match self.peek() {
@@ -309,12 +356,61 @@ fn parse_inner(source: &str) -> Result<Module, ParseError> {
     }
 
     let mut functions = Vec::new();
+    let mut structs: Vec<StructDef> = Vec::new();
     let mut i = 1;
     while i < rows.len() {
         let (line, text) = rows[i];
         let trimmed = text.trim();
         if text.starts_with(' ') || text.starts_with('\t') {
             return Err(error(line, "function declaration must not be indented"));
+        }
+        if let Some(struct_name) = trimmed.strip_prefix("struct ") {
+            let struct_name = struct_name.trim();
+            if !valid_ident(struct_name) {
+                return Err(error(line, "invalid struct name"));
+            }
+            let mut fields: Vec<Parameter> = Vec::new();
+            i += 1;
+            while i < rows.len() && rows[i].1.starts_with(' ') {
+                let (field_line, field_text) = rows[i];
+                let indent = field_text.len() - field_text.trim_start_matches(' ').len();
+                if indent != 2 {
+                    return Err(error(
+                        field_line,
+                        "struct fields use exactly two leading spaces",
+                    ));
+                }
+                let (field_name, field_ty) = field_text
+                    .trim_start()
+                    .split_once(':')
+                    .ok_or_else(|| error(field_line, "each field is written `name: Type`"))?;
+                if !valid_ident(field_name)
+                    || !field_ty.starts_with(' ')
+                    || field_ty.trim().is_empty()
+                {
+                    return Err(error(field_line, "each field is written `name: Type`"));
+                }
+                if fields.iter().any(|f| f.name == field_name) {
+                    return Err(error(
+                        field_line,
+                        &format!("duplicate field `{field_name}`"),
+                    ));
+                }
+                fields.push(Parameter {
+                    name: field_name.to_owned(),
+                    ty: field_ty.trim().to_owned(),
+                });
+                i += 1;
+            }
+            if fields.is_empty() {
+                return Err(error(line, "a struct needs at least one field"));
+            }
+            structs.push(StructDef {
+                name: struct_name.to_owned(),
+                line,
+                fields,
+            });
+            continue;
         }
         let signature = if let Some(s) = trimmed.strip_prefix("pub fn ") {
             s
@@ -323,7 +419,7 @@ fn parse_inner(source: &str) -> Result<Module, ParseError> {
         } else {
             return Err(error(
                 line,
-                "expected function declaration `fn name(...) -> Type`",
+                "expected `fn name(...) -> Type` or `struct Name`",
             ));
         };
         let open = signature
@@ -399,7 +495,10 @@ fn parse_inner(source: &str) -> Result<Module, ParseError> {
         i += 1;
         while i < rows.len() {
             let section = rows[i].1.trim();
-            if section.starts_with("fn ") || section.starts_with("pub fn ") {
+            if section.starts_with("fn ")
+                || section.starts_with("pub fn ")
+                || section.starts_with("struct ")
+            {
                 break;
             }
             if ["reads:", "writes:", "requires:", "ensures:", "body:"]
@@ -497,7 +596,9 @@ fn parse_inner(source: &str) -> Result<Module, ParseError> {
             let (next_line, next_text) = rows[body_cursor];
             let next_trimmed = next_text.trim_start();
             let is_next_function = next_text.len() == next_trimmed.len()
-                && (next_trimmed.starts_with("fn ") || next_trimmed.starts_with("pub fn "));
+                && (next_trimmed.starts_with("fn ")
+                    || next_trimmed.starts_with("pub fn ")
+                    || next_trimmed.starts_with("struct "));
             if !is_next_function {
                 return Err(error(
                     next_line,
@@ -523,6 +624,7 @@ fn parse_inner(source: &str) -> Result<Module, ParseError> {
     }
     Ok(Module {
         name: name.to_owned(),
+        structs,
         functions,
     })
 }
@@ -915,6 +1017,9 @@ fn parse_statement(source: &str, line: usize, full_source: &str) -> Result<State
     if source == "break" {
         return Ok(Statement::Break);
     }
+    if source == "continue" {
+        return Ok(Statement::Continue);
+    }
     if let Some(expr) = source.strip_prefix("return ") {
         return Ok(Statement::Return(
             parse_expression(expr).map_err(|e| map_expression_error(e, expr, full_source, line))?,
@@ -947,6 +1052,22 @@ fn parse_statement(source: &str, line: usize, full_source: &str) -> Result<State
             ty: ty.to_owned(),
             value,
         });
+    }
+    if let Some((lhs, rhs)) = source.split_once('=')
+        && !rhs.starts_with('=')
+        && let Some((base, path)) = lhs.trim().split_once('.')
+    {
+        let path: Vec<String> = path.split('.').map(|p| p.trim().to_owned()).collect();
+        if valid_ident(base.trim()) && path.iter().all(|p| valid_ident(p)) {
+            let rhs = rhs.trim();
+            let value = parse_expression(rhs)
+                .map_err(|e| map_expression_error(e, rhs, full_source, line))?;
+            return Ok(Statement::SetField {
+                name: base.trim().to_owned(),
+                path,
+                value,
+            });
+        }
     }
     if let Some((lhs, rhs)) = source.split_once('=')
         && !rhs.starts_with('=')

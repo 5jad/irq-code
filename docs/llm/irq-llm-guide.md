@@ -1,4 +1,4 @@
-# IRQ language guide for code generation (IRQ 0.4 executable profile)
+# IRQ language guide for code generation (IRQ 0.5 executable profile)
 
 You write IRQ: a small, strict, statically typed language. Output ONLY a complete
 IRQ source file. No Markdown fences, no prose. Anything not listed here does not exist.
@@ -13,22 +13,35 @@ mod <name>
   body:
     <statements, 4 spaces>
 ```
-- The first line is `mod name`. Then one or more functions. Functions may call each other in any order.
+- The first line is `mod name`. Then structs and functions, in any order; they may refer to
+  each other regardless of order.
 - Optional section lines use exactly 2 spaces, in this order: `reads: none`, `writes: none`, `requires:`, `ensures:`. `body:` is required.
 - Indentation: spaces only. Body statements use 4 spaces; each nested block adds 2.
 - Comments are whole lines starting with `#`. No comments after code on the same line.
 - Identifiers: ASCII `[A-Za-z_][A-Za-z0-9_]*`.
 
 ## Types
-`i32` `i64` `u32` `u64` `bool` `str` `()` and `list<T>` where T is one of
-`i32 i64 u32 u64 bool str`. Nothing else: no floats, nested lists, maps, structs, enums,
-references, null, or generics.
+`i32` `i64` `u32` `u64` `bool` `str` `()`, your structs, and `list<T>` where T is any of
+those except `()` (lists may nest: `list<list<i64>>`). Nothing else: no floats, maps, enums,
+references, null, or generics. For a map, use a `list` of a struct.
 - Integer literals take the type their context expects. Two operands must have the same type.
 - Convert integers explicitly with `to_i32(x)`, `to_i64(x)`, `to_u32(x)`, `to_u64(x)`.
   Lossless conversions (`u32`->`u64`, `i32`->`i64`, `u32`->`i64`) are plain calls. Every other
   conversion can fail with `Overflow`, so it needs `try to_u32(x)` or `match`.
 - `str` literals use escapes `\n \t \r \" \\`. `a + b` joins strings. `==`/`!=` compare strings and lists.
-- Lists and strings are values: assigning or passing one never aliases it.
+- Lists, strings and structs are values: assigning or passing one copies it; nothing aliases.
+
+## Structs
+```
+struct Point
+  x: i64
+  y: i64
+
+let mut p: Point = Point(x: 1, y: 2)   # every field, by name, any order
+p.x = p.x + 1                          # needs `let mut p`; nested: s.end.y = 0
+```
+A struct may contain another struct and lists (also lists of itself), but not itself directly.
+`==`/`!=` compare structs field by field.
 
 ## Lists and strings (built-in functions)
 Positions are `u64` and start at 0. Strings are indexed by Unicode character.
@@ -48,7 +61,9 @@ Positions are `u64` and start at 0. Strings are indexed by Unicode character.
 Write `xs = push(xs, v)` and `xs = try set(xs, i, v)`: the compiler turns these into
 in-place updates. A list literal is `[1, 2, 3]`; an empty one needs a declared type:
 `let mut xs: list<i64> = []`. Prefer `for x in xs:` over indexing with `get`, which
-forces you to handle `OutOfBounds`.
+forces you to handle `OutOfBounds`. Exception: inside `while i < len(xs):` the compiler proves
+`get(xs, i)` and `set(xs, i, v)` in bounds, so they need no `try` until `i` or `xs` changes in
+that iteration (updating `xs` with `push`/`set` on itself keeps the proof).
 
 ## Statements
 ```
@@ -65,6 +80,7 @@ else:
 while cond:
   ...
   break                     # leaves the innermost loop; last statement of its block
+  continue                  # next iteration; last statement of its block
 for x in xs:                # xs is a list; iterates over a snapshot
   ...
 match fallible_call(args):  # both arms REQUIRED, ok first
@@ -73,7 +89,7 @@ match fallible_call(args):  # both arms REQUIRED, ok first
   err(error):
     ...
 ```
-- There is no `continue`. Use `for x in xs:` for lists and `while` for counters.
+- `continue` skips to the next iteration; like `break` it is the last statement of its block.
 - `return` must be the last statement of its block. Every path must end in `return`.
   A `while` loop never counts as returning, so always put a `return` after it.
 - Every `let` needs an explicit type. Names cannot be redeclared in the same function.
@@ -149,5 +165,6 @@ fn describe(n: u64) -> str
 ```
 
 ## Tooling the reviewer will run
-`irq check file.irq` prints JSON diagnostics. `irq run file.irq fn args...` prints
+`irq check file.irq` prints JSON diagnostics; a diagnostic may carry `fixes`
+(`{"line", "find", "replace"}`) that `irq fix file.irq` applies. `irq run file.irq fn args...` prints
 `{"status":"ok","value":...}`, `{"status":"err","error":"Name"}` or `{"status":"trap",...}`.

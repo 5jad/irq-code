@@ -41,7 +41,9 @@ pub fn emit(module: &Module) -> Result<String, CodegenError> {
     }
     let mut out = String::new();
     out.push_str("#[derive(Debug, Clone, Copy, PartialEq, Eq)]\n");
-    out.push_str("pub enum IrqTrap { Overflow, DivisionByZero, ContractViolation }\n\n");
+    out.push_str(
+        "pub enum IrqTrap { Overflow, DivisionByZero, ContractViolation, OutOfBounds }\n\n",
+    );
     out.push_str("#[derive(Debug, Clone, Copy, PartialEq, Eq)]\n");
     writeln!(
         out,
@@ -49,6 +51,20 @@ pub fn emit(module: &Module) -> Result<String, CodegenError> {
         tags.into_iter().collect::<Vec<_>>().join(", ")
     )
     .unwrap();
+    for def in &module.structs {
+        let fields: Vec<String> = def
+            .fields
+            .iter()
+            .map(|(name, ty)| format!("pub __irq_{name}: {}", rust_type(ty)))
+            .collect();
+        writeln!(
+            out,
+            "#[derive(Debug, Clone, PartialEq, Eq)]\n#[allow(non_camel_case_types)]\npub struct __irqs_{} {{ {} }}\n",
+            def.name,
+            fields.join(", ")
+        )
+        .unwrap();
+    }
     for function in &module.functions {
         emit_function(function, &mut out)?;
         out.push('\n');
@@ -67,6 +83,22 @@ pub fn emit_runner(module: &Module, entry: &str) -> Result<String, CodegenError>
         .ok_or_else(|| CodegenError(format!("unknown entry function `{entry}`")))?;
     let mut out = emit(module)?;
     out.push_str(RUNNER_PRELUDE);
+    for def in &module.structs {
+        let fields: Vec<String> = def
+            .fields
+            .iter()
+            .map(|(name, _)| {
+                format!("format!(\"\\\"{name}\\\":{{}}\", __RtJson::json(&self.__irq_{name}))")
+            })
+            .collect();
+        writeln!(
+            out,
+            "impl __RtJson for __irqs_{} {{ fn json(&self) -> String {{ format!(\"{{{{{{}}}}}}\", [{}].join(\",\")) }} }}",
+            def.name,
+            fields.join(", ")
+        )
+        .unwrap();
+    }
     out.push_str("fn main() {\n    let args: Vec<String> = std::env::args().skip(1).collect();\n");
     writeln!(
         out,
@@ -90,7 +122,7 @@ pub fn emit_runner(module: &Module, entry: &str) -> Result<String, CodegenError>
             Type::Unit => format!(
                 "if args[{index}] == \"()\" {{ () }} else {{ __rt_usage(\"argument `{name}` must be ()\") }}"
             ),
-            Type::Error | Type::List(_) => {
+            Type::Error | Type::List(_) | Type::Struct(_) => {
                 return Err(CodegenError(format!(
                     "`irq run` cannot pass a `{}` argument; call this function from another IRQ function",
                     irq_type(ty)
@@ -263,6 +295,10 @@ fn emit_block(body: &[Statement], depth: usize, out: &mut String) -> Result<(), 
                 Some(update) => writeln!(out, "{pad}{update}").unwrap(),
                 None => writeln!(out, "{pad}__irq_{name} = {};", emit_expr(value)?).unwrap(),
             },
+            Statement::SetField { name, path, value } => {
+                let fields: String = path.iter().map(|f| format!(".__irq_{f}")).collect();
+                writeln!(out, "{pad}__irq_{name}{fields} = {};", emit_expr(value)?).unwrap();
+            }
             Statement::Return(value) => {
                 writeln!(out, "{pad}return Ok({});", emit_expr(value)?).unwrap();
             }
@@ -288,6 +324,9 @@ fn emit_block(body: &[Statement], depth: usize, out: &mut String) -> Result<(), 
             }
             Statement::Break => {
                 writeln!(out, "{pad}break;").unwrap();
+            }
+            Statement::Continue => {
+                writeln!(out, "{pad}continue;").unwrap();
             }
             Statement::For {
                 binding,
@@ -392,6 +431,18 @@ fn emit_expr(expr: &Expression) -> Result<String, CodegenError> {
         ExpressionKind::Integer(n) => Ok(format!("{n}{}", rust_type(&expr.ty))),
         ExpressionKind::Boolean(v) => Ok(v.to_string()),
         ExpressionKind::String(v) => Ok(format!("String::from({v:?})")),
+        ExpressionKind::Construct { name, fields } => {
+            let fields = fields
+                .iter()
+                .map(|(field, value)| Ok(format!("__irq_{field}: {}", emit_expr(value)?)))
+                .collect::<Result<Vec<_>, CodegenError>>()?;
+            Ok(format!("__irqs_{name} {{ {} }}", fields.join(", ")))
+        }
+        ExpressionKind::Field { value, field } => Ok(match &value.kind {
+            // Read the field without cloning the whole struct.
+            ExpressionKind::Local(name) => format!("__irq_{name}.__irq_{field}.clone()"),
+            _ => format!("({}).__irq_{field}.clone()", emit_expr(value)?),
+        }),
         ExpressionKind::List(elements) => Ok(format!(
             "{{ let __tmp_list: {} = vec![{}]; __tmp_list }}",
             rust_type(&expr.ty),
@@ -401,9 +452,18 @@ fn emit_expr(expr: &Expression) -> Result<String, CodegenError> {
             name,
             args,
             fallible: false,
+        } if matches!(name.as_str(), "get" | "set") => Ok(format!(
+            // Proven in bounds by the checker; still checked, and a violation traps.
+            "match {} {{ Ok(__tmp_v) => __tmp_v, Err(_) => return Err(IrqTrap::OutOfBounds) }}",
+            emit_intrinsic(name, args, &expr.ty)?
+        )),
+        ExpressionKind::Intrinsic {
+            name,
+            args,
+            fallible: false,
         } => emit_intrinsic(name, args, &expr.ty),
         ExpressionKind::Local(name) => {
-            if matches!(expr.ty, Type::Str | Type::List(_)) {
+            if matches!(expr.ty, Type::Str | Type::List(_) | Type::Struct(_)) {
                 Ok(format!("__irq_{name}.clone()"))
             } else {
                 Ok(format!("__irq_{name}"))
@@ -509,6 +569,7 @@ fn emit_binary(
 fn irq_type(ty: &Type) -> String {
     match ty {
         Type::List(elem) => format!("list<{}>", irq_type(elem)),
+        Type::Struct(name) => name.clone(),
         Type::Str => "str".into(),
         Type::Error => "error".into(),
         other => rust_type(other),
@@ -526,6 +587,7 @@ fn rust_type(ty: &Type) -> String {
         Type::Str => "String".into(),
         Type::Error => "IrqError".into(),
         Type::List(elem) => format!("Vec<{}>", rust_type(elem)),
+        Type::Struct(name) => format!("__irqs_{name}"),
     }
 }
 
@@ -607,6 +669,15 @@ fn emit_in_place_update(name: &str, value: &Expression) -> Result<Option<String>
                 emit_expr(&args[1])?
             )))
         }
+        ExpressionKind::Intrinsic {
+            name: op,
+            args,
+            fallible: false,
+        } if op == "set" && is_self(&args[0]) => Ok(Some(format!(
+            "{{ let __tmp_i: u64 = {}; let __tmp_v = {}; match <usize as ::std::convert::TryFrom<u64>>::try_from(__tmp_i).ok().filter(|i| *i < __irq_{name}.len()) {{ Some(i) => __irq_{name}[i] = __tmp_v, None => return Err(IrqTrap::OutOfBounds) }} }}",
+            emit_expr(&args[1])?,
+            emit_expr(&args[2])?
+        ))),
         ExpressionKind::Try(inner) => match &inner.kind {
             ExpressionKind::Intrinsic { name: op, args, .. }
                 if op == "set" && is_self(&args[0]) =>

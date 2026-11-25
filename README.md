@@ -15,7 +15,7 @@
 
 الـRust backend يولّد الكود من typed HIR. العقود (`requires`/`ensures`) تُفرض وقت التشغيل، لكنها لا تُثبت ساكناً.
 
-## ما الجديد في IRQ 0.2 إلى 0.4
+## ما الجديد في IRQ 0.2 إلى 0.5
 
 ```irq
 mod demo
@@ -41,6 +41,8 @@ pub fn clamp(value: i32, low: i32, high: i32) -> i32
 ```
 
 - أخطاء صريحة `T | err(...)` مع `ok`، `err`، `try`، و`match` شامل. يرفض المترجم أي نتيجة قابلة للفشل لم تُعالج.
+- `struct` بدلالة القيمة (`Point(x: 1, y: 2)`، `p.x = 3`)، و`continue`، وقوائم متداخلة، وإثبات الحدود داخل `while i < len(xs)`.
+- grammar GBNF مختبرة لـconstrained decoding (`docs/llm/irq.gbnf`)، و`irq fix` يطبق الإصلاحات الآلية من التشخيصات.
 - قوائم `list<T>` و`for x in xs:`، ودوال نصوص (`split`, `slice`, `parse_i64`...)، و`+` لدمج النصوص.
 - `else if`، و`else` اختياري، و`break`، وتحويلات صريحة `to_u64(x)` (التي قد تخسر بيانات تحتاج `try`). أخطاء الفاحص تشير إلى سطر الجملة نفسها.
 - `checked_add/sub/mul/div/rem` لاسترداد الفيضان. العمليات العادية تتوقف بـtrap بدل الالتفاف الصامت.
@@ -85,7 +87,7 @@ cargo run -p irq -- build examples/checked_arithmetic.irq /tmp/libchecked_arithm
 
 ## الحالة الحالية
 
-- المترجم ينفذ IRQ 0.4 كما في `docs/implemented-subset.ebnf`. لا توجد بعد: maps، structs، وحدات متعددة، IO، أو إثبات ساكن للعقود.
+- المترجم ينفذ IRQ 0.5 كما في `docs/implemented-subset.ebnf`. لا توجد بعد: enums، maps، وحدات متعددة، IO، أو إثبات ساكن للعقود.
 - الحد الأدنى لإصدار Rust هو 1.88.0. لا توجد تبعيات وقت تشغيل للمترجم.
 - إعداد CI موجود، لكن نجاح runners البعيدة لم يُثبت بعد.
 - **لا يثبت المترجم صحة العقود، ولا يفحص الآثار، ولا يعزل البرنامج المولّد.** العقود فحوص وقت تشغيل فقط.

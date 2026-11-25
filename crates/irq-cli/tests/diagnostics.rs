@@ -32,7 +32,7 @@ fn compile_fail_parse_fixture_uses_schema_and_stable_code() {
     let output = run_check("fail/missing_section.irq");
     assert!(!output.status.success());
     let response: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(response["schema_version"], "1.0.0");
+    assert_eq!(response["schema_version"], "1.1.0");
     assert_eq!(response["status"], "error");
     let diagnostic = &response["diagnostics"][0];
     assert_eq!(diagnostic["code"], "E0100");
@@ -156,7 +156,7 @@ fn checked_in_schema_matches_response_contract_version() {
         schema["$schema"],
         "https://json-schema.org/draft/2020-12/schema"
     );
-    assert_eq!(schema["properties"]["schema_version"]["const"], "1.0.0");
+    assert_eq!(schema["properties"]["schema_version"]["const"], "1.1.0");
     assert_eq!(schema["$defs"]["diagnostic"]["required"][0], "code");
 }
 
@@ -319,5 +319,49 @@ fn type_error_label_points_at_the_offending_statement_line() {
     let response: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(response["diagnostics"][0]["code"], "E0206");
     assert_eq!(response["diagnostics"][0]["labels"][0]["line"], 5);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn fixes_are_reported_and_irq_fix_applies_them_until_the_program_checks() {
+    let dir = std::env::temp_dir().join(format!("irq_fix_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("broken.irq");
+    std::fs::write(
+        &path,
+        "mod broken\n\nfn half(x: i32) -> i32 | err(Odd)\n  body:\n    if x % 2 == 0:\n      return ok(x / 2)\n    return err(Odd)\n\nfn quarter(x: i32) -> i32 | err(Negative)\n  body:\n    let h: i32 = half(x)\n    let n: i32 = 0\n    n = h\n    return ok(try half(n))\n",
+    )
+    .unwrap();
+    let check = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .arg("check")
+        .arg(&path)
+        .output()
+        .unwrap();
+    let response: Value = serde_json::from_slice(&check.stdout).unwrap();
+    let immutable = response["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["code"] == "E0206")
+        .unwrap();
+    assert_eq!(immutable["fixes"][0]["line"], 12);
+    assert_eq!(immutable["fixes"][0]["replace"], "let mut n");
+
+    let fixed = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .arg("fix")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(
+        fixed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fixed.stderr)
+    );
+    let source = String::from_utf8(fixed.stdout).unwrap();
+    assert!(source.contains("-> i32 | err(Negative, Odd)"));
+    assert!(source.contains("let h: i32 = try half(x)"));
+    assert!(source.contains("let mut n: i32 = 0"));
+    let module = irq_parser::parse(&source).unwrap();
+    assert!(irq_check::check(&module).is_ok());
     let _ = std::fs::remove_dir_all(dir);
 }

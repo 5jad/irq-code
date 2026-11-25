@@ -22,10 +22,15 @@ python3 bench/run.py --lang irq --solutions bench/reference/irq
 python3 bench/generate.py --mock            # كل المسار بدون API
 
 # تشغيل حقيقي (يكلّف tokens)
+# في Claude Code على الويب: أضف ANTHROPIC_API_KEY كمتغير بيئة في إعدادات بيئة irq-code
+# (قائمة البيئة في شريط عنوان الجلسة ← Edit)، ثم ابدأ جلسة جديدة. محلياً: export ANTHROPIC_API_KEY=...
 pip install anthropic
-export ANTHROPIC_API_KEY=...
 python3 bench/generate.py --model claude-opus-5-5 --effort medium --run-id opus-medium
 python3 bench/generate.py --model claude-haiku-5-5 --effort low --run-id haiku-low
+
+# أثر المساعدات الخاصة بـIRQ (قارنها بنفس التشغيل بدونها)
+python3 bench/generate.py --langs irq --few-shot 3 --run-id opus-fewshot
+python3 bench/generate.py --langs irq --autofix --run-id opus-autofix
 ```
 
 النتائج في `bench/runs/<run-id>/`: الحلول، و`generation.json` (المحاولات وtokens والـfallback)، و`results.json`، و`report.md`.

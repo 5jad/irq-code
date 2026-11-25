@@ -263,3 +263,67 @@ mod generated_tests {
 "#;
     compile_and_run("loops", &generated, harness);
 }
+
+#[test]
+fn proven_indexing_and_continue_run_end_to_end() {
+    let irq = "mod proven\n\nfn double_all(xs: list<i64>) -> list<i64>\n  body:\n    let mut a: list<i64> = xs\n    let mut i: u64 = 0\n    while i < len(a):\n      a = set(a, i, get(a, i) * 2)\n      i = i + 1\n    return a\n\nfn sum_positive(xs: list<i32>) -> i32\n  body:\n    let mut n: i32 = 0\n    for x in xs:\n      if x < 0:\n        continue\n      n = n + x\n    return n\n";
+    let module = irq_parser::parse(irq).unwrap();
+    irq_check::check(&module).unwrap();
+    let generated = irq_codegen_rust::emit(&irq_hir::lower(&module).unwrap()).unwrap();
+    assert!(
+        generated.contains("__irq_a[i] = __tmp_v"),
+        "set on itself is in place"
+    );
+    let harness = r#"
+#[cfg(test)]
+mod generated_tests {
+    use super::*;
+    #[test] fn doubles() { assert_eq!(__irq_double_all(vec![1, -2, 3]), Ok(vec![2, -4, 6])); assert_eq!(__irq_double_all(vec![]), Ok(vec![])); }
+    #[test] fn skips() { assert_eq!(__irq_sum_positive(vec![3, -1, 4]), Ok(7)); }
+}
+"#;
+    compile_and_run("proven", &generated, harness);
+}
+
+#[test]
+fn structs_run_end_to_end() {
+    let irq = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/structs.irq"
+    ))
+    .unwrap();
+    let module = irq_parser::parse(&irq).unwrap();
+    irq_check::check(&module).unwrap();
+    let generated = irq_codegen_rust::emit(&irq_hir::lower(&module).unwrap()).unwrap();
+    let harness = r#"
+#[cfg(test)]
+mod generated_tests {
+    use super::*;
+    fn p(x: i64, y: i64) -> __irqs_Point { __irqs_Point { __irq_x: x, __irq_y: y } }
+    #[test] fn distance() { assert_eq!(__irq_manhattan(p(1, 1), p(-2, 5)), Ok(7)); }
+    #[test] fn nested_field_assignment() { let s = __irq_segment(5).unwrap(); assert_eq!(s.__irq_end, p(5, 3)); assert_eq!(s.__irq_label, "s!"); }
+    #[test] fn list_of_structs() { assert_eq!(__irq_farthest(vec![p(1, 1), p(-4, 2), p(0, 0)]), Ok(6)); }
+    #[test] fn equality_ignores_field_order() { assert_eq!(__irq_same(), Ok(true)); }
+    #[test] fn value_semantics() { let a = p(1, 2); let _ = __irq_manhattan(a.clone(), a.clone()); assert_eq!(a, p(1, 2)); }
+}
+"#;
+    compile_and_run("structs", &generated, harness);
+}
+
+#[test]
+fn nested_lists_run_end_to_end() {
+    let irq = "mod grid\n\nfn transpose(m: list<list<i64>>) -> list<list<i64>> | err(OutOfBounds)\n  body:\n    let mut out: list<list<i64>> = []\n    if len(m) == 0:\n      return ok(out)\n    let width: u64 = len(try get(m, 0))\n    let mut c: u64 = 0\n    while c < width:\n      let mut column: list<i64> = []\n      for row in m:\n        column = push(column, try get(row, c))\n      out = push(out, column)\n      c = c + 1\n    return ok(out)\n\nfn total(m: list<list<i64>>) -> i64\n  body:\n    let mut t: i64 = 0\n    for row in m:\n      for x in row:\n        t = t + x\n    return t\n";
+    let module = irq_parser::parse(irq).unwrap();
+    irq_check::check(&module).unwrap();
+    let generated = irq_codegen_rust::emit(&irq_hir::lower(&module).unwrap()).unwrap();
+    let harness = r#"
+#[cfg(test)]
+mod generated_tests {
+    use super::*;
+    #[test] fn transposes() { assert_eq!(__irq_transpose(vec![vec![1, 2, 3], vec![4, 5, 6]]), Ok(Ok(vec![vec![1, 4], vec![2, 5], vec![3, 6]]))); }
+    #[test] fn ragged_rows_fail() { assert_eq!(__irq_transpose(vec![vec![1, 2], vec![3]]), Ok(Err(IrqError::OutOfBounds))); }
+    #[test] fn sums() { assert_eq!(__irq_total(vec![vec![1, 2], vec![], vec![3]]), Ok(6)); }
+}
+"#;
+    compile_and_run("grid", &generated, harness);
+}

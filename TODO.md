@@ -1,6 +1,6 @@
 # خارطة IRQ — المراحل المعدّلة
 
-**آخر تحديث:** 2026-11-24. هذه الخارطة تحل محل `TODO.md` و`TODO2.md` السابقين. النسخ القديمة محفوظة في git history قبل commit هذه الدفعة.
+**آخر تحديث:** 2026-11-25. هذه الخارطة تحل محل `TODO.md` و`TODO2.md` السابقين. النسخ القديمة محفوظة في git history قبل commit هذه الدفعة.
 
 ## لماذا تغيّر الترتيب
 
@@ -43,7 +43,9 @@
 - [x] حلول مرجعية مستقلة بـIRQ وPython وRust، وكلها تنجح 260/260. هذا يثبت صحة المهام والـharness في اللغات الثلاث.
 - [x] `bench/run.py`: مقيِّم بلا تبعيات، يشغّل كل اختبار في عملية مستقلة مع timeout.
 - [x] `bench/generate.py`: توليد بـClaude مع حلقة إصلاح تعتمد على **المترجم فقط** (لا تكشف الاختبارات)، وتسجيل tokens والمحاولات والـfallback. يحتوي وضع `--mock` للتحقق دون API.
-- [ ] **تشغيل فعلي** على نموذجين على الأقل (مثل Claude Opus 5.5 وHaiku 5.5)، وعلى مستويين من effort. يحتاج `ANTHROPIC_API_KEY`. **مؤجل بقرار صاحب المشروع (2026-11-24)، والعمل مستمر على D وF دون انتظار البوابة.**
+- [x] أُنشئت بيئة سحابية خاصة بالمشروع (`irq-code`) لحفظ المفتاح.
+- [x] `generate.py` يدعم الآن `--few-shot N` و`--autofix` لقياس أثرهما.
+- [ ] **تشغيل فعلي** على نموذجين على الأقل (مثل Claude Opus 5.5 وHaiku 5.5)، وعلى مستويين من effort. **محجوب:** مفاتيح Claude API لا تُحفظ كـnetwork secret، فيجب إضافة `ANTHROPIC_API_KEY` كمتغير بيئة في إعدادات بيئة `irq-code`، ثم فتح جلسة جديدة. الأوامر الجاهزة في `bench/README.md`.
 - [ ] تقرير baseline منشور في `bench/results/`: compile rate، نسبة الحلول الصحيحة بالكامل، الصحة من أول محاولة، عدد دورات الإصلاح، tokens، وتحليل يدوي لعينة من الأخطاء.
 - [x] إضافة 8 مهام قوائم ونصوص (المجموع 35 مهمة و260 اختباراً)، وحلول مرجعية بثلاث لغات كلها 260/260.
 - [ ] توسيع المهام إلى ~100.
@@ -55,12 +57,13 @@
 ## المرحلة D — قابلية التوليد بالنماذج
 
 - [x] دليل مضغوط للنماذج `docs/llm/irq-llm-guide.md`، والمثال الكامل فيه يمر عبر `irq check` و`irq run`.
-- [ ] grammar بصيغة GBNF/Lark لـconstrained decoding، مع اختبار يثبت أن كل الحلول المرجعية تطابقها. لم يُنفذ: لا يوجد في البيئة parser لـGBNF للتحقق، ولن ننشر grammar غير مختبرة.
+- [x] grammar بصيغة GBNF `docs/llm/irq.gbnf` لـconstrained decoding، يولّدها `tools/gen_gbnf.py`. يختبرها `tools/test_grammar.py` عبر Lark: تقبل كل الحلول المرجعية والأمثلة، وترفض 11 برنامجاً خاطئاً. وفي fuzz، كل برنامج يقبله المترجم تقبله الـgrammar (0 حالات فشل من أكثر من 1,700 mutant في تشغيلات عميقة). أصلح الاختبار خللين حقيقيين في الـgrammar قبل اعتمادها.
 - [x] أخطاء الفاحص تشير إلى سطر الجملة المسببة لا سطر الدالة (`CheckError.line`، واختبار CLI `type_error_label_points_at_the_offending_statement_line`).
 - [ ] عمود دقيق داخل السطر لأخطاء الفاحص (يتطلب spans لعقد AST، أي المرحلة E).
-- [ ] حقل `fixes` آلي للحالات الواضحة: `let` بدل `let mut`، إضافة `try`، إضافة خطأ إلى `err(...)`.
-- [ ] نموذج أولي لـtype-constrained decoding (Mündler et al., PLDI 2025) على نموذج مفتوح.
-- [ ] corpus أمثلة few-shot، وقياس أثره في المرحلة C.
+- [x] حقل `fixes` في التشخيصات (schema 1.1.0) للحالات الواضحة: `let mut`، إضافة `try`، إضافة خطأ إلى `err(...)`. و`irq fix` يطبقها ويعيد الفحص بعد كل إصلاح حتى ينجح الملف أو تنفد الإصلاحات.
+- [ ] نموذج أولي لـtype-constrained decoding (Mündler et al., PLDI 2025) على نموذج مفتوح. **محجوب:** يحتاج نموذجاً مفتوحاً وGPU، وكلاهما غير متوفر في هذه البيئة. الـgrammar جاهزة كخطوة أولى (constraint نحوي).
+- [x] few-shot: `generate.py --few-shot N` يضع N حلاً مرجعياً لمهام **أخرى** في الـprompt، باختيار حتمي.
+- [ ] قياس أثر few-shot و`--autofix` (يتطلب تشغيل المرحلة C).
 
 ## المرحلة E — Parser مبني على tokens
 
@@ -78,10 +81,12 @@
 - [x] `break` داخل `while` فقط، وآخر جملة في كتلته (IRQ 0.3).
 - [x] `list<T>` بدلالة القيمة، و`for x in xs:`، و`len/push/get/set` مع تعديل في المكان للأنماط الذاتية (IRQ 0.4).
 - [x] نصوص: `len`, `split`, `char_at`, `code_at`, `slice`, `to_str`, `parse_i64`، و`+` للدمج (IRQ 0.4).
-- [ ] إثبات الحدود ساكناً لـ`get`/`set` داخل `while i < len(xs)`، لإزالة `match` غير الضروري (ظهر في `sort_list`).
-- [ ] `continue`، وقوائم متداخلة، وmaps، بعد قياس الحاجة.
+- [x] إثبات الحدود ساكناً لـ`get`/`set` داخل `while i < len(xs)`، بتحليل محافظ مع 6 اختبارات لحالات يجب أن يسقط فيها الإثبات (IRQ 0.5).
+- [x] `continue`، وقوائم متداخلة `list<list<T>>`، و`list<Struct>` (IRQ 0.5).
+- [x] `struct` بدلالة القيمة: بناء بأسماء الحقول، قراءة وكتابة متداخلة، مساواة، رفض الاحتواء الذاتي المباشر (IRQ 0.5).
+- [ ] `enum` مع `match` شامل. مؤجل: لم تظهر حاجة في المهام الحالية.
+- [ ] `map<K,V>`. مؤجل: `list` من struct تكفي حالياً.
 - [ ] `Result<T,E>` كنوع محلي، إذا أثبت الـbenchmark الحاجة إليه.
-- [ ] `struct`/`enum` بسيطة مع `match` شامل.
 
 ## المرحلة G — الوحدات والمشاريع
 
@@ -127,6 +132,7 @@
 | 2026-11-21 | دعم unit `()` | workspace test/clippy/fmt | parameter/local/return end-to-end |
 | 2026-11-21 | lexer/parser conformance وCRLF وspans وfuzz-smoke | `ebnf_conformance`، اختبارات lexer/parser | لا يغلق parser المعياري |
 | 2026-11-23 | **IRQ 0.2:** نتائج صريحة، عقود وقت تشغيل، backend من HIR، `run`/`prompt` | `cargo test --workspace` (كل الاختبارات)، clippy `-D warnings`، `tests/end_to_end.rs`، `tests/results_and_contracts.rs` | إصلاح خطأ تصادم أسماء في backend |
+| 2026-11-25 | **IRQ 0.5 + المرحلة D:** structs، `continue`، قوائم متداخلة، إثبات الحدود؛ GBNF مختبرة؛ `fixes` و`irq fix`؛ few-shot و`--autofix` | 131 اختباراً، `tools/test_grammar.py` (48 صالحاً، 11 خاطئاً، 0 فشل)، benchmark 260/260 بثلاث لغات | المرحلة C محجوبة بإعداد المفتاح |
 | 2026-11-24 | **IRQ 0.4:** `list<T>`، `for`، دوال القوائم والنصوص، `+` للنصوص، تعديل في المكان | end-to-end `lists_and_strings_run_end_to_end` و`for_loops_iterate_a_snapshot_and_support_break`، اختبارات الفاحص، benchmark 35 مهمة 260/260 بثلاث لغات | إصلاح: استنتاج نوع literal القائمة في المقارنات، وهروب Unicode في الـharness |
 | 2026-11-24 | **IRQ 0.3:** `else if`، `else` اختياري، `break`، تحويلات صريحة، سطر الخطأ الدقيق | `tests/control_and_conversions.rs`، end-to-end `else_if_optional_else_break_and_conversions_run_end_to_end`، الحلول المرجعية 203/203 بلا جمل حشو | الـbenchmark الحقيقي ما زال مؤجلاً |
 | 2026-11-23 | **benchmark:** 27 مهمة، 203 اختبار، حلول مرجعية بثلاث لغات، مولّد ومقيّم | `bench/run.py` 203/203 لكل لغة؛ `bench/generate.py --mock` | التشغيل على نموذج حقيقي معلّق لغياب API key |

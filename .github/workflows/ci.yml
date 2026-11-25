@@ -36,3 +36,9 @@ jobs:
           python3 bench/run.py --lang python --solutions bench/reference/python
           python3 bench/run.py --lang rust --solutions bench/reference/rust
           python3 bench/generate.py --mock --run-id ci
+      - name: Grammar for constrained decoding
+        if: runner.os == 'Linux'
+        run: |
+          python3 -m pip install --quiet lark
+          python3 tools/gen_gbnf.py --check
+          python3 tools/test_grammar.py

@@ -1,6 +1,6 @@
 //! Stable diagnostics, source locations, and JSON rendering for IRQ tools.
 
-pub const SCHEMA_VERSION: &str = "1.0.0";
+pub const SCHEMA_VERSION: &str = "1.1.0";
 
 /// Stable diagnostic identifiers. Never recycle a code for a different meaning.
 pub mod codes {
@@ -196,6 +196,16 @@ pub struct Diagnostic {
     pub severity: Severity,
     pub message: String,
     pub labels: Vec<Label>,
+    pub fixes: Vec<Fix>,
+}
+
+/// A machine-applicable edit: on 1-based `line`, replace the single occurrence of
+/// `find` with `replace`. Tools must skip a fix whose `find` is not found exactly once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fix {
+    pub line: usize,
+    pub find: String,
+    pub replace: String,
 }
 
 impl Diagnostic {
@@ -206,7 +216,13 @@ impl Diagnostic {
             severity: Severity::Error,
             message: message.into(),
             labels: Vec::new(),
+            fixes: Vec::new(),
         }
+    }
+
+    pub fn with_fix(mut self, fix: Fix) -> Self {
+        self.fixes.push(fix);
+        self
     }
 
     pub fn with_label(mut self, label: Label) -> Self {
@@ -253,6 +269,17 @@ pub fn render_json(diagnostics: &[Diagnostic], sources: &SourceMap) -> String {
                 label.span.start, label.span.end
             ));
             push_json_string(&mut out, &label.message);
+            out.push('}');
+        }
+        out.push_str("],\"fixes\":[");
+        for (fix_index, fix) in diagnostic.fixes.iter().enumerate() {
+            if fix_index != 0 {
+                out.push(',');
+            }
+            out.push_str(&format!("{{\"line\":{},\"find\":", fix.line));
+            push_json_string(&mut out, &fix.find);
+            out.push_str(",\"replace\":");
+            push_json_string(&mut out, &fix.replace);
             out.push('}');
         }
         out.push_str("]}");
