@@ -1,0 +1,27 @@
+mod app
+use geo
+use math
+
+pub fn route_length(xs: list<i64>, ys: list<i64>) -> i64 | err(Overflow, OutOfBounds)
+  requires: len(xs) == len(ys)
+  body:
+    let mut total: i64 = 0
+    let mut here: geo.Point = geo.origin()
+    let mut i: u64 = 0
+    while i < len(xs):
+      let next: geo.Point = geo.Point(x: get(xs, i), y: try get(ys, i))
+      total = try math.safe_add(total, geo.manhattan(here, next))
+      here = next
+      i = i + 1
+    return ok(total)
+
+pub fn demo() -> i64 | err(Overflow, OutOfBounds)
+  body:
+    return ok(try route_length([3, 3, 0], [4, 0, 0]))
+
+pub fn far_corner() -> geo.Point
+  body:
+    let mut p: geo.Point = geo.origin()
+    p.x = 7
+    p.y = -2
+    return p

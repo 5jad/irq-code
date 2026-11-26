@@ -2,7 +2,7 @@
 //! (`T | err(...)`, `ok`, `err`, `try`, exhaustive `match`), and contract typing.
 
 use irq_ast::{
-    BinaryOp, Expression, Function, Module, Statement, Stmt, UnaryOp, builtin_errors,
+    BinaryOp, Expression, Function, Interface, Module, Statement, Stmt, UnaryOp, builtin_errors,
     conversion_is_lossless, conversion_target, intrinsic_errors, is_builtin, list_element,
 };
 use irq_diagnostics::codes;
@@ -42,8 +42,13 @@ pub struct Signature {
 pub struct Ctx {
     pub sigs: HashMap<String, Signature>,
     pub errors: Vec<String>,
-    /// Struct name -> ordered `(field, type)` list.
+    /// Struct name -> ordered `(field, type)` list. Imported public structs are
+    /// registered under qualified names (`geo.Point`).
     pub structs: HashMap<String, Vec<(String, String)>>,
+    /// Modules named by `use`; a qualified name in source needs its module here.
+    pub uses: std::collections::HashSet<String>,
+    /// Qualified names of items that exist in an imported module but are private.
+    pub private: std::collections::HashSet<String>,
     /// `(index, list)` pairs known to satisfy `index < len(list)` at this point,
     /// established by an enclosing `while index < len(list):`.
     pub in_bounds: std::cell::RefCell<Vec<(String, String)>>,
@@ -61,6 +66,23 @@ fn error_type_members(ty: &str) -> Option<Vec<String>> {
 }
 
 pub fn check(module: &Module) -> Result<(), Vec<CheckError>> {
+    check_with(module, &[])
+}
+
+fn module_error(module: &Module, line: usize, code: &'static str, message: String) -> CheckError {
+    CheckError {
+        code,
+        function: module.name.clone(),
+        message,
+        line: Some(line),
+        span: None,
+        fix: None,
+    }
+}
+
+/// Checks one module of a project. `imports` holds the interfaces of the other
+/// modules (see `irq_ast::interface`); only those named by `use` can be referred to.
+pub fn check_with(module: &Module, imports: &[Interface]) -> Result<(), Vec<CheckError>> {
     let mut errors = Vec::new();
     let mut sigs: HashMap<String, Signature> = HashMap::new();
     for f in &module.functions {
@@ -87,7 +109,7 @@ pub fn check(module: &Module) -> Result<(), Vec<CheckError>> {
             ));
         }
     }
-    let structs: HashMap<String, Vec<(String, String)>> = module
+    let mut structs: HashMap<String, Vec<(String, String)>> = module
         .structs
         .iter()
         .map(|s| {
@@ -100,9 +122,76 @@ pub fn check(module: &Module) -> Result<(), Vec<CheckError>> {
             )
         })
         .collect();
+    let mut uses = std::collections::HashSet::new();
+    let mut private = std::collections::HashSet::new();
+    for u in &module.uses {
+        if u.module == module.name {
+            errors.push(module_error(
+                module,
+                u.line,
+                codes::TYPE_UNKNOWN_NAME,
+                "a module cannot `use` itself".into(),
+            ));
+        } else if !imports.iter().any(|i| i.module == u.module) {
+            let mut known: Vec<&str> = imports.iter().map(|i| i.module.as_str()).collect();
+            known.sort_unstable();
+            errors.push(module_error(
+                module,
+                u.line,
+                codes::TYPE_UNKNOWN_NAME,
+                if known.is_empty() {
+                    format!(
+                        "unknown module `{}`; `use` needs a project (irq check-project)",
+                        u.module
+                    )
+                } else {
+                    format!(
+                        "unknown module `{}`; the project has: {}",
+                        u.module,
+                        known.join(", ")
+                    )
+                },
+            ));
+        } else {
+            uses.insert(u.module.clone());
+        }
+    }
+    for iface in imports {
+        // Public structs of every module are known, so values of their types can be
+        // used; naming them in source still requires `use`.
+        for item in &iface.structs {
+            let qualified = format!("{}.{}", iface.module, item.name);
+            if item.public {
+                structs.insert(qualified, item.fields.clone());
+            } else {
+                private.insert(qualified);
+            }
+        }
+        if !uses.contains(&iface.module) {
+            continue;
+        }
+        for item in &iface.functions {
+            let qualified = format!("{}.{}", iface.module, item.name);
+            if item.public {
+                sigs.insert(
+                    qualified,
+                    Signature {
+                        params: item.params.clone(),
+                        ret: item.ret.clone(),
+                        errors: item.errors.clone(),
+                    },
+                );
+            } else {
+                private.insert(qualified);
+            }
+        }
+    }
+    check_public_signatures(module, &mut errors);
     let mut ctx = Ctx {
         sigs,
         structs,
+        uses,
+        private,
         errors: Vec::new(),
         in_bounds: std::cell::RefCell::new(Vec::new()),
     };
@@ -112,10 +201,7 @@ pub fn check(module: &Module) -> Result<(), Vec<CheckError>> {
             errors.push(err(
                 codes::TYPE_UNSUPPORTED,
                 f,
-                format!(
-                    "unsupported return type `{}`; use one of i32, i64, u32, u64, bool, str, ()",
-                    f.return_type
-                ),
+                unsupported_type("return", &f.return_type, &ctx),
             ));
             continue;
         }
@@ -125,7 +211,7 @@ pub fn check(module: &Module) -> Result<(), Vec<CheckError>> {
                 errors.push(err(
                     codes::TYPE_UNSUPPORTED,
                     f,
-                    format!("unsupported parameter type `{}`", p.ty),
+                    unsupported_type("parameter", &p.ty, &ctx),
                 ));
             }
             if p.name == "result" {
@@ -295,15 +381,112 @@ fn check_contract(
 
 fn supported_type(ty: &str, ctx: &Ctx) -> bool {
     scalar_type(ty)
-        || ctx.structs.contains_key(ty)
+        || nameable_struct(ty, ctx)
         || list_element(ty).is_some_and(|elem| element_type(elem, ctx))
 }
 
 /// Types a list may hold: non-unit scalars, structs and (nested) lists.
 fn element_type(ty: &str, ctx: &Ctx) -> bool {
     (scalar_type(ty) && ty != "()")
-        || ctx.structs.contains_key(ty)
+        || nameable_struct(ty, ctx)
         || list_element(ty).is_some_and(|inner| element_type(inner, ctx))
+}
+
+/// A struct the source may name: local, or `m.S` with `use m`.
+fn nameable_struct(ty: &str, ctx: &Ctx) -> bool {
+    ctx.structs.contains_key(ty)
+        && ty
+            .split_once('.')
+            .is_none_or(|(module, _)| ctx.uses.contains(module))
+}
+
+/// Message for a type annotation the checker cannot accept.
+fn unsupported_type(position: &str, ty: &str, ctx: &Ctx) -> String {
+    let mut base = ty;
+    while let Some(inner) = list_element(base) {
+        base = inner;
+    }
+    if base.contains('.')
+        && !nameable_struct(base, ctx)
+        && let Some(problem) = qualified_problem(base, "public struct", ctx)
+    {
+        return problem;
+    }
+    if position == "return" {
+        format!(
+            "unsupported return type `{ty}`; use one of i32, i64, u32, u64, bool, str, (), list<T> or a struct"
+        )
+    } else {
+        format!("unsupported {position} type `{ty}`")
+    }
+}
+
+/// Explains why a qualified `module.item` reference does not resolve.
+fn qualified_problem(name: &str, what: &str, ctx: &Ctx) -> Option<String> {
+    let (module, item) = name.split_once('.')?;
+    Some(if !ctx.uses.contains(module) {
+        format!("add `use {module}` to refer to `{name}`")
+    } else if ctx.private.contains(name) {
+        format!("`{item}` is private to module `{module}`; mark it `pub` there")
+    } else {
+        format!("module `{module}` has no {what} `{item}`")
+    })
+}
+
+/// A `pub fn` or `pub struct` may not expose a private struct of its module.
+fn check_public_signatures(module: &Module, errors: &mut Vec<CheckError>) {
+    let private: Vec<&str> = module
+        .structs
+        .iter()
+        .filter(|s| !s.public)
+        .map(|s| s.name.as_str())
+        .collect();
+    let private_base = |ty: &str| -> Option<String> {
+        let mut base = ty;
+        while let Some(inner) = list_element(base) {
+            base = inner;
+        }
+        private.contains(&base).then(|| base.to_owned())
+    };
+    let mentions_private = |ty: &str| private_base(ty).is_some();
+    for f in module.functions.iter().filter(|f| f.public) {
+        let mut reported: Vec<String> = Vec::new();
+        let types = f
+            .parameters
+            .iter()
+            .map(|p| p.ty.as_str())
+            .chain([f.return_type.as_str()]);
+        for ty in types {
+            if let Some(base) = private_base(ty)
+                && !reported.contains(&base)
+            {
+                errors.push(err(
+                    codes::TYPE_UNSUPPORTED,
+                    f,
+                    format!(
+                        "`pub fn {}` exposes private struct `{base}`; mark it `pub struct`",
+                        f.name
+                    ),
+                ));
+                reported.push(base);
+            }
+        }
+    }
+    for s in module.structs.iter().filter(|s| s.public) {
+        for field in &s.fields {
+            if mentions_private(&field.ty) {
+                errors.push(module_error(
+                    module,
+                    s.line,
+                    codes::TYPE_UNSUPPORTED,
+                    format!(
+                        "`pub struct {}` exposes private struct `{}` in field `{}`",
+                        s.name, field.ty, field.name
+                    ),
+                ));
+            }
+        }
+    }
 }
 
 fn struct_error(name: &str, line: usize, code: &'static str, message: String) -> CheckError {
@@ -485,7 +668,7 @@ fn check_statement(
                     errors.push(err(
                         codes::TYPE_UNSUPPORTED,
                         f,
-                        format!("unsupported local type `{ty}`"),
+                        unsupported_type("local", ty, ctx),
                     ));
                     return false;
                 }
@@ -811,6 +994,9 @@ fn fallible_call(expr: &Expression, env: &Env, ctx: &Ctx) -> Result<(String, Vec
     if let Some(builtin) = builtin_errors(callee) {
         let ty = builtin_operand_type(callee, arguments, env, ctx)?;
         return Ok((ty, builtin.iter().map(|e| (*e).to_owned()).collect()));
+    }
+    if callee.contains('.') && !ctx.sigs.contains_key(callee) {
+        return Err(qualified_problem(callee, "public function", ctx).unwrap_or_default());
     }
     let sig = ctx
         .sigs
@@ -1143,6 +1329,9 @@ fn infer(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, Strin
             .map(|(t, _)| t.clone())
             .ok_or_else(|| format!("unknown name `{n}`")),
         Expression::Construct { name, fields } => {
+            if name.contains('.') && !nameable_struct(name, ctx) {
+                return Err(qualified_problem(name, "struct", ctx).unwrap_or_default());
+            }
             let declared = ctx.structs.get(name).ok_or_else(|| {
                 if ctx.sigs.contains_key(name) {
                     format!("`{name}` is a function; `name: value` arguments only build structs")
@@ -1265,6 +1454,9 @@ fn infer(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, Strin
                     "build a struct with named fields: `{callee}({})`",
                     example.join(", ")
                 ));
+            }
+            if callee.contains('.') && !ctx.sigs.contains_key(callee) {
+                return Err(qualified_problem(callee, "public function", ctx).unwrap_or_default());
             }
             let sig = ctx
                 .sigs

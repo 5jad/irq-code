@@ -196,13 +196,13 @@ fn check_project_checks_each_listed_module_and_reports_limits() {
     assert!(output.status.success());
     let response: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(response["kind"], "project_check");
-    assert_eq!(response["phase"], "per_module_subset");
+    assert_eq!(response["phase"], "project");
     assert_eq!(response["modules"], 2);
     assert!(
-        response["not_checked"]
+        response["checks"]
             .as_array()
             .unwrap()
-            .contains(&Value::from("cross_module_resolution"))
+            .contains(&Value::from("privacy"))
     );
 }
 
@@ -423,4 +423,126 @@ fn type_error_label_covers_exactly_the_statement() {
     assert_eq!(label["end"], start + "y = 4".len());
     assert_eq!(label["column"], 5);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+fn check_two_modules(main: &str, math: &str) -> Value {
+    let root = temp_project();
+    std::fs::write(root.join("src/main.irq"), main).unwrap();
+    std::fs::write(root.join("src/math.irq"), math).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .arg("check-project")
+        .arg(&root)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn first_message(response: &Value) -> String {
+    response["diagnostics"][0]["message"]
+        .as_str()
+        .unwrap_or("<no error>")
+        .to_owned()
+}
+
+const MATH: &str = "mod math\n\npub struct Pair\n  a: i64\n  b: i64\n\nstruct Hidden\n  x: i64\n\npub fn add(p: Pair) -> i64\n  body:\n    return p.a + p.b\n\nfn secret() -> i64\n  body:\n    return 7\n";
+
+#[test]
+fn modules_resolve_qualified_names_across_files() {
+    let main = "mod main\nuse math\n\nfn value() -> i64\n  body:\n    let p: math.Pair = math.Pair(a: 1, b: 2)\n    return math.add(p) + p.b\n";
+    let response = check_two_modules(main, MATH);
+    assert_eq!(response["status"], "ok", "{response}");
+    assert_eq!(response["imports"], 1);
+}
+
+#[test]
+fn module_errors_name_the_problem() {
+    let cases = [
+        (
+            "mod main\n\nfn value() -> i64\n  body:\n    return math.add(math.Pair(a: 1, b: 2))\n",
+            "add `use math`",
+        ),
+        (
+            "mod main\nuse math\n\nfn value() -> i64\n  body:\n    return math.secret()\n",
+            "`secret` is private to module `math`",
+        ),
+        (
+            "mod main\nuse math\n\nfn value() -> i64\n  body:\n    let h: math.Hidden = math.Hidden(x: 1)\n    return h.x\n",
+            "`Hidden` is private to module `math`",
+        ),
+        (
+            "mod main\nuse math\n\nfn value() -> i64\n  body:\n    return math.nothing()\n",
+            "module `math` has no public function `nothing`",
+        ),
+        (
+            "mod main\nuse geometry\n\nfn value() -> i64\n  body:\n    return 1\n",
+            "unknown module `geometry`; the project has: math",
+        ),
+        (
+            "mod main\nuse main\n\nfn value() -> i64\n  body:\n    return 1\n",
+            "a module cannot `use` itself",
+        ),
+        (
+            "mod main\nuse math\nuse math\n\nfn value() -> i64\n  body:\n    return 1\n",
+            "duplicate `use math`",
+        ),
+        (
+            "mod main\n\nfn value() -> i64\n  body:\n    return 1\nuse math\n",
+            "`use` declarations must come right after the `mod` line",
+        ),
+    ];
+    for (main, expected) in cases {
+        let response = check_two_modules(main, MATH);
+        let message = first_message(&response);
+        assert!(
+            message.contains(expected),
+            "expected `{expected}`, got `{message}`\n{main}"
+        );
+    }
+}
+
+#[test]
+fn public_items_may_not_expose_private_structs() {
+    let math = "mod math\n\nstruct Hidden\n  x: i64\n\npub fn leak() -> Hidden\n  body:\n    return Hidden(x: 1)\n";
+    let response = check_two_modules(
+        "mod main\n\nfn value() -> i64\n  body:\n    return 1\n",
+        math,
+    );
+    assert!(first_message(&response).contains("`pub fn leak` exposes private struct `Hidden`"));
+}
+
+#[test]
+fn import_cycles_are_rejected() {
+    let main = "mod main\nuse math\n\npub fn value() -> i64\n  body:\n    return 1\n";
+    let math = "mod math\nuse main\n\npub fn other() -> i64\n  body:\n    return main.value()\n";
+    let response = check_two_modules(main, math);
+    assert!(
+        response["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["message"] == "import cycle: main -> math -> main"),
+        "{response}"
+    );
+}
+
+#[test]
+fn run_project_executes_across_modules() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/project");
+    let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .args(["run-project"])
+        .arg(&root)
+        .args(["app", "demo"])
+        .output()
+        .unwrap();
+    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(response["value"], 14, "{response}");
+    let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .args(["run-project"])
+        .arg(&root)
+        .args(["app", "far_corner"])
+        .output()
+        .unwrap();
+    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(response["value"]["x"], 7);
 }

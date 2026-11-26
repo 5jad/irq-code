@@ -227,6 +227,12 @@ type Signatures = HashMap<String, (Vec<Type>, Type, bool)>;
 
 /// Lowers a successfully type-checked AST module into normalized typed HIR.
 pub fn lower(module: &ast::Module) -> Result<Module, LowerError> {
+    lower_with(module, &[])
+}
+
+/// Lowers one module of a project; `imports` are the other modules' interfaces.
+/// Qualified names (`geo.Point`, `math.add`) stay qualified in HIR.
+pub fn lower_with(module: &ast::Module, imports: &[ast::Interface]) -> Result<Module, LowerError> {
     let structs = module
         .structs
         .iter()
@@ -241,13 +247,22 @@ pub fn lower(module: &ast::Module) -> Result<Module, LowerError> {
             })
         })
         .collect::<Result<Vec<_>, LowerError>>()?;
-    STRUCTS.with(|map| {
-        *map.borrow_mut() = structs
-            .iter()
-            .map(|s| (s.name.clone(), s.fields.clone()))
-            .collect();
-    });
-    let signatures: Signatures = module
+    let mut known_structs: HashMap<String, Vec<(String, Type)>> = structs
+        .iter()
+        .map(|s| (s.name.clone(), s.fields.clone()))
+        .collect();
+    for iface in imports {
+        for item in &iface.structs {
+            let fields = item
+                .fields
+                .iter()
+                .map(|(f, ty)| Ok((f.clone(), Type::parse(ty)?)))
+                .collect::<Result<Vec<_>, LowerError>>()?;
+            known_structs.insert(format!("{}.{}", iface.module, item.name), fields);
+        }
+    }
+    STRUCTS.with(|map| *map.borrow_mut() = known_structs);
+    let mut signatures: Signatures = module
         .functions
         .iter()
         .map(|f| {
@@ -264,6 +279,21 @@ pub fn lower(module: &ast::Module) -> Result<Module, LowerError> {
             ))
         })
         .collect::<Result<_, LowerError>>()?;
+    for iface in imports {
+        for item in &iface.functions {
+            signatures.insert(
+                format!("{}.{}", iface.module, item.name),
+                (
+                    item.params
+                        .iter()
+                        .map(|t| Type::parse(t))
+                        .collect::<Result<_, _>>()?,
+                    Type::parse(&item.ret)?,
+                    !item.errors.is_empty(),
+                ),
+            );
+        }
+    }
     let functions = module
         .functions
         .iter()

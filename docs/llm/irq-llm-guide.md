@@ -1,4 +1,4 @@
-# IRQ language guide for code generation (IRQ 0.5 executable profile)
+# IRQ language guide for code generation (IRQ 0.6 executable profile)
 
 You write IRQ: a small, strict, statically typed language. Output ONLY a complete
 IRQ source file. No Markdown fences, no prose. Anything not listed here does not exist.
@@ -30,6 +30,19 @@ references, null, or generics. For a map, use a `list` of a struct.
   conversion can fail with `Overflow`, so it needs `try to_u32(x)` or `match`.
 - `str` literals use escapes `\n \t \r \" \\`. `a + b` joins strings. `==`/`!=` compare strings and lists.
 - Lists, strings and structs are values: assigning or passing one copies it; nothing aliases.
+
+## Modules (multi-file projects)
+```
+mod app
+use geo                  # right after `mod`; one module per line
+
+fn f() -> i64
+  body:
+    let p: geo.Point = geo.Point(x: 1, y: 2)   # qualified type and constructor
+    return geo.distance(p, geo.origin())       # qualified call
+```
+Only `pub fn` and `pub struct` are visible to other modules. A `pub fn` may not mention a
+non-`pub` struct. Import cycles are rejected.
 
 ## Structs
 ```

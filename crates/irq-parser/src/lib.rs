@@ -175,8 +175,20 @@ impl ExprParser<'_> {
                 continue;
             }
             if matches!(self.peek(), TokenKind::LParen) {
-                let Expression::Name(callee) = lhs else {
-                    return Err(self.err("only a named function can be called in this subset"));
+                // `f(...)` or a qualified `module.f(...)`.
+                let callee = match lhs {
+                    Expression::Name(callee) => callee,
+                    Expression::Field { value, field } => match *value {
+                        Expression::Name(module) => format!("{module}.{field}"),
+                        _ => {
+                            return Err(
+                                self.err("only a named function can be called in this subset")
+                            );
+                        }
+                    },
+                    _ => {
+                        return Err(self.err("only a named function can be called in this subset"));
+                    }
                 };
                 self.take();
                 let mut arguments = Vec::new();
@@ -935,6 +947,10 @@ mod differential {
     }
 
     fn compare(source: &str) -> Option<String> {
+        // `use` and qualified names (phase G) postdate the line parser.
+        if source.lines().any(|l| l.starts_with("use ")) {
+            return None;
+        }
         let old = legacy::parse_inner(source);
         let new = structure::parse(source);
         match (old, new) {

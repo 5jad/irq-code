@@ -274,6 +274,37 @@ impl<'t> Parser<'_, 't> {
         };
         self.pos += 1;
 
+        // `use name` lines come right after `mod`.
+        let mut uses: Vec<irq_ast::Use> = Vec::new();
+        while let Some(line) = self.line() {
+            if line.indent != 0
+                || !matches!(&line.tokens[0].kind, TokenKind::Ident(k) if k == "use")
+            {
+                break;
+            }
+            let span = line.span();
+            match line.tokens {
+                [kw, name_tok] if self.spaced(kw, name_tok) => match &name_tok.kind {
+                    TokenKind::Ident(module) if valid_ident(module) => {
+                        if uses.iter().any(|u| u.module == *module) {
+                            self.errors
+                                .push(at(span, &format!("duplicate `use {module}`")));
+                        } else {
+                            uses.push(irq_ast::Use {
+                                module: module.clone(),
+                                line: line.number,
+                            });
+                        }
+                    }
+                    _ => self.errors.push(at(span, "invalid module name in `use`")),
+                },
+                _ => self
+                    .errors
+                    .push(at(span, "a use declaration is written `use name`")),
+            }
+            self.pos += 1;
+        }
+
         let mut functions = Vec::new();
         let mut structs = Vec::new();
         while let Some(line) = self.line() {
@@ -286,7 +317,14 @@ impl<'t> Parser<'_, 't> {
             }
             let head = &line.tokens[0].kind;
             let item_start = self.pos;
-            let result = if matches!(head, TokenKind::Ident(k) if k == "struct") {
+            let public_struct = matches!(head, TokenKind::Ident(k) if k == "pub")
+                && matches!(line.tokens.get(1).map(|t| &t.kind), Some(TokenKind::Ident(k)) if k == "struct");
+            let result = if matches!(head, TokenKind::Ident(k) if k == "use") {
+                Err(at(
+                    span,
+                    "`use` declarations must come right after the `mod` line",
+                ))
+            } else if matches!(head, TokenKind::Ident(k) if k == "struct") || public_struct {
                 self.struct_decl().map(|s| structs.push(s))
             } else if matches!(head, TokenKind::Ident(k) if k == "fn" || k == "pub") {
                 self.function().map(|f| functions.push(f))
@@ -311,6 +349,7 @@ impl<'t> Parser<'_, 't> {
         }
         Some(Module {
             name,
+            uses,
             structs,
             functions,
         })
@@ -321,7 +360,7 @@ impl<'t> Parser<'_, 't> {
         self.pos += 1;
         while let Some(line) = self.line() {
             let is_item = line.indent == 0
-                && matches!(&line.tokens[0].kind, TokenKind::Ident(k) if k == "fn" || k == "pub" || k == "struct");
+                && matches!(&line.tokens[0].kind, TokenKind::Ident(k) if k == "fn" || k == "pub" || k == "struct" || k == "use");
             if is_item {
                 break;
             }
@@ -332,7 +371,16 @@ impl<'t> Parser<'_, 't> {
     fn struct_decl(&mut self) -> Result<StructDef, ParseError> {
         let line = &self.lines[self.pos];
         let span = line.span();
-        let name = match line.tokens {
+        let public = matches!(&line.tokens[0].kind, TokenKind::Ident(k) if k == "pub");
+        if public && !self.one_space(&line.tokens[0], &line.tokens[1]) {
+            return Err(at(span, "invalid struct name"));
+        }
+        let tokens = if public {
+            &line.tokens[1..]
+        } else {
+            line.tokens
+        };
+        let name = match tokens {
             [kw, name_tok] if self.spaced(kw, name_tok) => match &name_tok.kind {
                 TokenKind::Ident(name) if valid_ident(name) => name.clone(),
                 _ => return Err(at(span, "invalid struct name")),
@@ -386,6 +434,7 @@ impl<'t> Parser<'_, 't> {
         }
         Ok(StructDef {
             name,
+            public,
             line: number,
             fields,
         })
@@ -415,7 +464,18 @@ impl<'t> Parser<'_, 't> {
                 (matches!(close.kind, TokenKind::Gt) && self.adjacent(&tokens[next - 1], close))
                     .then(|| (format!("list<{inner}>"), next + 1))
             }
-            TokenKind::Ident(name) => Some((name.clone(), i + 1)),
+            TokenKind::Ident(name) => {
+                // `module.Type`
+                if let (Some(dot), Some(next)) = (tokens.get(i + 1), tokens.get(i + 2))
+                    && matches!(dot.kind, TokenKind::Dot)
+                    && self.adjacent(tok, dot)
+                    && self.adjacent(dot, next)
+                    && let TokenKind::Ident(member) = &next.kind
+                {
+                    return Some((format!("{name}.{member}"), i + 3));
+                }
+                Some((name.clone(), i + 1))
+            }
             _ => None,
         }
     }
@@ -590,7 +650,7 @@ impl<'t> Parser<'_, 't> {
         )?;
         if let Some(next) = self.line() {
             let is_item = next.indent == 0
-                && matches!(&next.tokens[0].kind, TokenKind::Ident(k) if k == "fn" || k == "pub" || k == "struct");
+                && matches!(&next.tokens[0].kind, TokenKind::Ident(k) if k == "fn" || k == "pub" || k == "struct" || k == "use");
             if !is_item {
                 return Err(at(
                     next.span(),

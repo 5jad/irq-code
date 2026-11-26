@@ -1,10 +1,10 @@
 mod structs
 
-struct Point
+pub struct Point
   x: i64
   y: i64
 
-struct Segment
+pub struct Segment
   start: Point
   end: Point
   label: str

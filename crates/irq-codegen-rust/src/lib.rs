@@ -30,16 +30,21 @@ impl std::fmt::Display for CodegenError {
 impl std::error::Error for CodegenError {}
 
 /// Emits standalone Rust library source for a checked module.
-pub fn emit(module: &Module) -> Result<String, CodegenError> {
+fn error_tags<'a>(modules: impl Iterator<Item = &'a Module>) -> BTreeSet<String> {
     let mut tags: BTreeSet<String> = irq_ast::BUILTIN_ERROR_TAGS
         .iter()
         .copied()
         .map(str::to_owned)
         .collect();
-    for f in &module.functions {
-        tags.extend(f.errors.iter().cloned());
+    for module in modules {
+        for f in &module.functions {
+            tags.extend(f.errors.iter().cloned());
+        }
     }
-    let mut out = String::new();
+    tags
+}
+
+fn emit_prelude(tags: BTreeSet<String>, out: &mut String) {
     out.push_str("#[derive(Debug, Clone, Copy, PartialEq, Eq)]\n");
     out.push_str(
         "pub enum IrqTrap { Overflow, DivisionByZero, ContractViolation, OutOfBounds }\n\n",
@@ -51,6 +56,9 @@ pub fn emit(module: &Module) -> Result<String, CodegenError> {
         tags.into_iter().collect::<Vec<_>>().join(", ")
     )
     .unwrap();
+}
+
+fn emit_items(module: &Module, out: &mut String) -> Result<(), CodegenError> {
     for def in &module.structs {
         let fields: Vec<String> = def
             .fields
@@ -66,8 +74,34 @@ pub fn emit(module: &Module) -> Result<String, CodegenError> {
         .unwrap();
     }
     for function in &module.functions {
-        emit_function(function, &mut out)?;
+        emit_function(function, out)?;
         out.push('\n');
+    }
+    Ok(())
+}
+
+/// Emits standalone Rust library source for one checked module.
+pub fn emit(module: &Module) -> Result<String, CodegenError> {
+    let mut out = String::new();
+    emit_prelude(error_tags(std::iter::once(module)), &mut out);
+    emit_items(module, &mut out)?;
+    Ok(out)
+}
+
+/// Emits a whole project: shared trap/error types, then each module as a Rust
+/// module `__irqm_<name>`. Qualified IRQ names become `super::__irqm_<m>::...`.
+pub fn emit_project(modules: &[Module]) -> Result<String, CodegenError> {
+    let mut out = String::new();
+    emit_prelude(error_tags(modules.iter()), &mut out);
+    for module in modules {
+        writeln!(
+            out,
+            "#[allow(non_snake_case, unused_imports)]\npub mod __irqm_{} {{\nuse super::*;\n",
+            module.name
+        )
+        .unwrap();
+        emit_items(module, &mut out)?;
+        out.push_str("}\n\n");
     }
     Ok(out)
 }
@@ -76,28 +110,65 @@ pub fn emit(module: &Module) -> Result<String, CodegenError> {
 /// and prints one JSON line: `{"status":"ok","value":...}`, `{"status":"err","error":"Tag"}`
 /// or `{"status":"trap","trap":"Overflow"}`.
 pub fn emit_runner(module: &Module, entry: &str) -> Result<String, CodegenError> {
+    let library = emit(module)?;
+    runner(library, &[(String::new(), module)], module, entry, "")
+}
+
+/// Like `emit_runner`, for `entry` in module `module_name` of a project.
+pub fn emit_project_runner(
+    modules: &[Module],
+    module_name: &str,
+    entry: &str,
+) -> Result<String, CodegenError> {
+    let module = modules
+        .iter()
+        .find(|m| m.name == module_name)
+        .ok_or_else(|| CodegenError(format!("unknown module `{module_name}`")))?;
+    let library = emit_project(modules)?;
+    let scoped: Vec<(String, &Module)> = modules
+        .iter()
+        .map(|m| (format!("__irqm_{}::", m.name), m))
+        .collect();
+    runner(
+        library,
+        &scoped,
+        module,
+        entry,
+        &format!("__irqm_{module_name}::"),
+    )
+}
+
+fn runner(
+    library: String,
+    modules: &[(String, &Module)],
+    module: &Module,
+    entry: &str,
+    entry_path: &str,
+) -> Result<String, CodegenError> {
     let function = module
         .functions
         .iter()
         .find(|f| f.name == entry)
         .ok_or_else(|| CodegenError(format!("unknown entry function `{entry}`")))?;
-    let mut out = emit(module)?;
+    let mut out = library;
     out.push_str(RUNNER_PRELUDE);
-    for def in &module.structs {
-        let fields: Vec<String> = def
-            .fields
-            .iter()
-            .map(|(name, _)| {
-                format!("format!(\"\\\"{name}\\\":{{}}\", __RtJson::json(&self.__irq_{name}))")
-            })
-            .collect();
-        writeln!(
-            out,
-            "impl __RtJson for __irqs_{} {{ fn json(&self) -> String {{ format!(\"{{{{{{}}}}}}\", [{}].join(\",\")) }} }}",
-            def.name,
-            fields.join(", ")
-        )
-        .unwrap();
+    for (path, module) in modules {
+        for def in &module.structs {
+            let fields: Vec<String> = def
+                .fields
+                .iter()
+                .map(|(name, _)| {
+                    format!("format!(\"\\\"{name}\\\":{{}}\", __RtJson::json(&self.__irq_{name}))")
+                })
+                .collect();
+            writeln!(
+                out,
+                "impl __RtJson for {path}__irqs_{} {{ fn json(&self) -> String {{ format!(\"{{{{{{}}}}}}\", [{}].join(\",\")) }} }}",
+                def.name,
+                fields.join(", ")
+            )
+            .unwrap();
+        }
     }
     out.push_str("fn main() {\n    let args: Vec<String> = std::env::args().skip(1).collect();\n");
     writeln!(
@@ -134,7 +205,7 @@ pub fn emit_runner(module: &Module, entry: &str) -> Result<String, CodegenError>
     }
     writeln!(
         out,
-        "    let outcome = __irq_{entry}({});",
+        "    let outcome = {entry_path}__irq_{entry}({});",
         call_args.join(", ")
     )
     .unwrap();
@@ -149,6 +220,22 @@ pub fn emit_runner(module: &Module, entry: &str) -> Result<String, CodegenError>
     }
     out.push_str("}\n");
     Ok(out)
+}
+
+/// Rust path of an IRQ function, `f` or `module.f`.
+fn fn_path(callee: &str) -> String {
+    match callee.split_once('.') {
+        Some((module, name)) => format!("super::__irqm_{module}::__irq_{name}"),
+        None => format!("__irq_{callee}"),
+    }
+}
+
+/// Rust path of an IRQ struct, `S` or `module.S`.
+fn struct_path(name: &str) -> String {
+    match name.split_once('.') {
+        Some((module, name)) => format!("super::__irqm_{module}::__irqs_{name}"),
+        None => format!("__irqs_{name}"),
+    }
 }
 
 const RUNNER_PRELUDE: &str = r#"
@@ -377,7 +464,7 @@ fn emit_fallible(expr: &Expression) -> Result<String, CodegenError> {
             callee,
             arguments,
             fallible: true,
-        } => Ok(format!("__irq_{callee}({})?", emit_args(arguments)?)),
+        } => Ok(format!("{}({})?", fn_path(callee), emit_args(arguments)?)),
         ExpressionKind::Builtin { name, left, right } => {
             let ty = rust_type(&left.ty);
             let l = emit_expr(left)?;
@@ -436,7 +523,7 @@ fn emit_expr(expr: &Expression) -> Result<String, CodegenError> {
                 .iter()
                 .map(|(field, value)| Ok(format!("__irq_{field}: {}", emit_expr(value)?)))
                 .collect::<Result<Vec<_>, CodegenError>>()?;
-            Ok(format!("__irqs_{name} {{ {} }}", fields.join(", ")))
+            Ok(format!("{} {{ {} }}", struct_path(name), fields.join(", ")))
         }
         ExpressionKind::Field { value, field } => Ok(match &value.kind {
             // Read the field without cloning the whole struct.
@@ -473,7 +560,7 @@ fn emit_expr(expr: &Expression) -> Result<String, CodegenError> {
             callee,
             arguments,
             fallible: false,
-        } => Ok(format!("__irq_{callee}({})?", emit_args(arguments)?)),
+        } => Ok(format!("{}({})?", fn_path(callee), emit_args(arguments)?)),
         ExpressionKind::Convert {
             value,
             fallible: false,
@@ -587,7 +674,7 @@ fn rust_type(ty: &Type) -> String {
         Type::Str => "String".into(),
         Type::Error => "IrqError".into(),
         Type::List(elem) => format!("Vec<{}>", rust_type(elem)),
-        Type::Struct(name) => format!("__irqs_{name}"),
+        Type::Struct(name) => struct_path(name),
     }
 }
 

@@ -15,7 +15,10 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let valid_args = match command {
-        "check" | "check-project" | "emit-rust" | "fmt" | "fix" => args.len() == 3,
+        "check" | "check-project" | "emit-rust" | "fmt" | "fix" | "emit-rust-project" => {
+            args.len() == 3
+        }
+        "run-project" => args.len() >= 5,
         "build" => args.len() == 4,
         "run" => args.len() >= 4,
         _ => false,
@@ -25,7 +28,7 @@ fn main() -> ExitCode {
             &[Diagnostic::error(
                 codes::INVALID_USAGE,
                 "usage_error",
-                "usage: irq <check|check-project|emit-rust|fmt|fix> <file.irq|project-dir> | irq build <file.irq> <output.rlib> | irq run <file.irq> <function> [args...] | irq prompt",
+                "usage: irq <check|check-project|emit-rust|fmt|fix> <file.irq|project-dir> | irq build <file.irq> <output.rlib> | irq run <file.irq> <function> [args...] | irq emit-rust-project <dir> | irq run-project <dir> <module> <function> [args...] | irq prompt",
             )],
             &SourceMap::default(),
         );
@@ -33,7 +36,47 @@ fn main() -> ExitCode {
     }
 
     if command == "check-project" {
-        return check_project(&args[2]);
+        return match analyze_project(&args[2]) {
+            Ok((project, _)) => {
+                let imports: usize = project.modules.iter().map(|m| m.module.uses.len()).sum();
+                println!(
+                    "{{\"status\":\"ok\",\"kind\":\"project_check\",\"phase\":\"project\",\"package\":{:?},\"modules\":{},\"imports\":{imports},\"checks\":[\"imports\",\"import_cycles\",\"privacy\",\"cross_module_types\"],\"not_checked\":[\"contract_proofs\",\"effects\"]}}",
+                    project.manifest.name,
+                    project.modules.len()
+                );
+                ExitCode::SUCCESS
+            }
+            Err(code) => code,
+        };
+    }
+    if command == "emit-rust-project" || command == "run-project" {
+        let (_, modules) = match analyze_project(&args[2]) {
+            Ok(result) => result,
+            Err(code) => return code,
+        };
+        let generated = if command == "emit-rust-project" {
+            irq_codegen_rust::emit_project(&modules)
+        } else {
+            irq_codegen_rust::emit_project_runner(&modules, &args[3], &args[4])
+        };
+        return match generated {
+            Ok(code) if command == "emit-rust-project" => {
+                print!("{code}");
+                ExitCode::SUCCESS
+            }
+            Ok(code) => compile_and_run(code, &args[5..], &SourceMap::default()),
+            Err(error) => {
+                emit_error(
+                    &[Diagnostic::error(
+                        codes::CODEGEN_ERROR,
+                        "codegen_error",
+                        error.to_string(),
+                    )],
+                    &SourceMap::default(),
+                );
+                ExitCode::FAILURE
+            }
+        };
     }
 
     let input_path = PathBuf::from(&args[2]);
@@ -183,7 +226,9 @@ fn main() -> ExitCode {
     }
 }
 
-fn check_project(root: &str) -> ExitCode {
+/// Loads, checks and lowers every module of a project, resolving `use` between
+/// modules. On failure the diagnostics are printed and the exit code returned.
+fn analyze_project(root: &str) -> Result<(irq_project::Project, Vec<irq_hir::Module>), ExitCode> {
     let project = match irq_project::load_project(root) {
         Ok(project) => project,
         Err(error) => {
@@ -219,9 +264,15 @@ fn check_project(root: &str) -> ExitCode {
                 diagnostic
             };
             emit_error(&[diagnostic], &sources);
-            return ExitCode::FAILURE;
+            return Err(ExitCode::FAILURE);
         }
     };
+    let interfaces: Vec<irq_ast::Interface> = project
+        .modules
+        .iter()
+        .map(|m| irq_ast::interface(&m.module))
+        .collect();
+    let mut hir_modules = Vec::new();
 
     let mut sources = SourceMap::default();
     let mut diagnostics = Vec::new();
@@ -239,16 +290,34 @@ fn check_project(root: &str) -> ExitCode {
             }
         };
         let file_id = sources.add_file(loaded.relative_path.to_string_lossy().into_owned(), source);
-        match irq_check::check(&loaded.module) {
-            Ok(()) => {
-                if let Err(error) = irq_hir::lower(&loaded.module) {
-                    diagnostics.push(Diagnostic::error(
-                        codes::TYPE_EXPRESSION,
-                        "hir_lowering_error",
-                        format!("module `{}`: {error}", loaded.module.name),
-                    ));
-                }
-            }
+        let others: Vec<irq_ast::Interface> = interfaces
+            .iter()
+            .filter(|i| i.module != loaded.module.name)
+            .cloned()
+            .collect();
+        if let Some(cycle) = import_cycle(&project, &loaded.module.name) {
+            let line = loaded.module.uses.first().map_or(1, |u| u.line);
+            diagnostics.push(add_line_label(
+                Diagnostic::error(
+                    codes::TYPE_UNKNOWN_NAME,
+                    "import_cycle",
+                    format!("import cycle: {}", cycle.join(" -> ")),
+                ),
+                &sources,
+                file_id,
+                line,
+            ));
+            continue;
+        }
+        match irq_check::check_with(&loaded.module, &others) {
+            Ok(()) => match irq_hir::lower_with(&loaded.module, &others) {
+                Ok(hir) => hir_modules.push(hir),
+                Err(error) => diagnostics.push(Diagnostic::error(
+                    codes::TYPE_EXPRESSION,
+                    "hir_lowering_error",
+                    format!("module `{}`: {error}", loaded.module.name),
+                )),
+            },
             Err(errors) => {
                 diagnostics.extend(errors.into_iter().map(|error| {
                     let diagnostic = with_check_fix(
@@ -276,14 +345,51 @@ fn check_project(root: &str) -> ExitCode {
     }
     if !diagnostics.is_empty() {
         emit_error(&diagnostics, &sources);
-        return ExitCode::FAILURE;
+        return Err(ExitCode::FAILURE);
     }
-    println!(
-        "{{\"status\":\"ok\",\"kind\":\"project_check\",\"phase\":\"per_module_subset\",\"package\":{:?},\"modules\":{},\"not_checked\":[\"cross_module_resolution\",\"imports\",\"privacy\",\"contracts\",\"effects\"]}}",
-        project.manifest.name,
-        project.modules.len()
-    );
-    ExitCode::SUCCESS
+    Ok((project, hir_modules))
+}
+
+/// The first import cycle through `start` (module names, ending where it began).
+fn import_cycle(project: &irq_project::Project, start: &str) -> Option<Vec<String>> {
+    let uses = |name: &str| -> Vec<String> {
+        let mut names: Vec<String> = project
+            .modules
+            .iter()
+            .find(|m| m.module.name == name)
+            .map(|m| m.module.uses.iter().map(|u| u.module.clone()).collect())
+            .unwrap_or_default();
+        names.sort();
+        names
+    };
+    fn search(
+        current: &str,
+        start: &str,
+        path: &mut Vec<String>,
+        uses: &dyn Fn(&str) -> Vec<String>,
+    ) -> bool {
+        for next in uses(current) {
+            // `use self` is reported by the checker with its own message.
+            if next == start && current == start && path.len() == 1 {
+                continue;
+            }
+            if next == start {
+                path.push(next);
+                return true;
+            }
+            if path.contains(&next) {
+                continue;
+            }
+            path.push(next.clone());
+            if search(&next, start, path, uses) {
+                return true;
+            }
+            path.pop();
+        }
+        false
+    }
+    let mut path = vec![start.to_owned()];
+    search(start, start, &mut path, &uses).then_some(path)
 }
 
 /// Applies a stable whitespace-only format after parsing has established syntax validity.
@@ -467,6 +573,12 @@ fn run_function(
             return ExitCode::FAILURE;
         }
     };
+    compile_and_run(generated, args, sources)
+}
+
+/// Compiles generated Rust with a `main` and runs it, forwarding its JSON output
+/// and exit code.
+fn compile_and_run(generated: String, args: &[String], sources: &SourceMap) -> ExitCode {
     let work = env::temp_dir().join(format!("irq_run_{}", std::process::id()));
     if let Err(error) = fs::create_dir_all(&work) {
         emit_error(

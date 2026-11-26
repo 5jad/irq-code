@@ -93,8 +93,12 @@
 ## المرحلة G — الوحدات والمشاريع
 
 - [x] تحميل `irq.toml` محدود و`check-project` يفحص كل وحدة على حدة.
-- [ ] `use`، رسم وحدات حتمي، حل أسماء عابر للملفات، `pub`/خصوصية، كشف الدورات.
-- [ ] صيغة مشروع مستقرة وقفل تبعيات.
+- [x] `use name` بعد سطر `mod`، ومراجع مؤهلة `m.f(...)` و`m.Type` و`m.Type(...)`. حل الأسماء عبر واجهات الوحدات (`irq_ast::interface`)، والأنواع فيها مؤهلة كي تحمل نفس المعنى في كل وحدة.
+- [x] الخصوصية: `pub fn` و`pub struct` فقط مرئية. رسائل تميّز «خاص» عن «غير موجود» عن «ينقصه `use`». الدالة أو الـstruct العامة لا يجوز أن تكشف struct خاصاً.
+- [x] كشف `use` المكرر، و`use` الذاتي، والوحدة المجهولة، ودورات الاستيراد (`import cycle: main -> math -> main`).
+- [x] ترجمة المشروع كاملاً: كل وحدة تصبح `mod` في Rust، و`irq run-project <dir> <module> <fn>` و`irq emit-rust-project`. المثال `examples/project` (3 وحدات) يعمل end-to-end.
+- [ ] aliases (`use x as y`)، واستيراد أسماء بعينها. مؤجل، والصيغة المؤهلة تكفي حالياً.
+- [ ] صيغة مشروع مستقرة وقفل تبعيات خارجية. مؤجل، فلا توجد حزم خارجية بعد.
 
 ## المرحلة H — الآثار والقدرات وIO
 
@@ -134,6 +138,7 @@
 | 2026-11-21 | دعم unit `()` | workspace test/clippy/fmt | parameter/local/return end-to-end |
 | 2026-11-21 | lexer/parser conformance وCRLF وspans وfuzz-smoke | `ebnf_conformance`، اختبارات lexer/parser | لا يغلق parser المعياري |
 | 2026-11-23 | **IRQ 0.2:** نتائج صريحة، عقود وقت تشغيل، backend من HIR، `run`/`prompt` | `cargo test --workspace` (كل الاختبارات)، clippy `-D warnings`، `tests/end_to_end.rs`، `tests/results_and_contracts.rs` | إصلاح خطأ تصادم أسماء في backend |
+| 2026-11-26 | **المرحلة G (IRQ 0.6):** `use`، أسماء مؤهلة، `pub struct`، خصوصية، كشف الدورات، ترجمة وتشغيل المشاريع | 5 اختبارات CLI للمشاريع، `examples/project`، الـgrammar (51 برنامجاً صالحاً) | — |
 | 2026-11-26 | **المرحلة E:** parser على tokens، استرداد أخطاء متعددة، spans للجمل | `differential::*` (ASTs متطابقة، 0 اختلاف)، اختبارات CLI للأخطاء المتعددة والنطاق الدقيق، 135 اختباراً | أُصلح خطأ في الاسترداد كان يتخطى رأس الدالة التالية |
 | 2026-11-25 | **IRQ 0.5 + المرحلة D:** structs، `continue`، قوائم متداخلة، إثبات الحدود؛ GBNF مختبرة؛ `fixes` و`irq fix`؛ few-shot و`--autofix` | 131 اختباراً، `tools/test_grammar.py` (48 صالحاً، 11 خاطئاً، 0 فشل)، benchmark 260/260 بثلاث لغات | المرحلة C محجوبة بإعداد المفتاح |
 | 2026-11-24 | **IRQ 0.4:** `list<T>`، `for`، دوال القوائم والنصوص، `+` للنصوص، تعديل في المكان | end-to-end `lists_and_strings_run_end_to_end` و`for_loops_iterate_a_snapshot_and_support_break`، اختبارات الفاحص، benchmark 35 مهمة 260/260 بثلاث لغات | إصلاح: استنتاج نوع literal القائمة في المقارنات، وهروب Unicode في الـharness |

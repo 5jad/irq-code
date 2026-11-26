@@ -1,0 +1,14 @@
+mod geo
+use math
+
+pub struct Point
+  x: i64
+  y: i64
+
+pub fn manhattan(a: Point, b: Point) -> i64
+  body:
+    return math.abs(a.x - b.x) + math.abs(a.y - b.y)
+
+pub fn origin() -> Point
+  body:
+    return Point(x: 0, y: 0)

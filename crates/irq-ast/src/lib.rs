@@ -3,14 +3,99 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Module {
     pub name: String,
+    /// `use other` declarations, in source order.
+    pub uses: Vec<Use>,
     pub structs: Vec<StructDef>,
     pub functions: Vec<Function>,
+}
+
+/// `use name`: makes `name.f(...)`, `name.Type` and `name.Type(...)` available.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Use {
+    pub module: String,
+    pub line: usize,
+}
+
+/// What a module exposes to the modules that `use` it. Type names are qualified
+/// (`geo.Point`), so the interface means the same thing in every importer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Interface {
+    pub module: String,
+    pub functions: Vec<InterfaceFn>,
+    pub structs: Vec<InterfaceStruct>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InterfaceFn {
+    pub name: String,
+    pub params: Vec<String>,
+    pub ret: String,
+    pub errors: Vec<String>,
+    pub public: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InterfaceStruct {
+    pub name: String,
+    /// `(field, type)` in declaration order.
+    pub fields: Vec<(String, String)>,
+    pub public: bool,
+}
+
+/// Rewrites a type of `module` so local struct names become `module.Name`.
+pub fn qualify_type(ty: &str, module: &Module) -> String {
+    if let Some(elem) = list_element(ty) {
+        return format!("list<{}>", qualify_type(elem, module));
+    }
+    if module.structs.iter().any(|s| s.name == ty) {
+        format!("{}.{ty}", module.name)
+    } else {
+        ty.to_owned()
+    }
+}
+
+/// The interface a module offers to importers (private items included, flagged, so
+/// importers can say "private" instead of "unknown").
+pub fn interface(module: &Module) -> Interface {
+    Interface {
+        module: module.name.clone(),
+        functions: module
+            .functions
+            .iter()
+            .map(|f| InterfaceFn {
+                name: f.name.clone(),
+                params: f
+                    .parameters
+                    .iter()
+                    .map(|p| qualify_type(&p.ty, module))
+                    .collect(),
+                ret: qualify_type(&f.return_type, module),
+                errors: f.errors.clone(),
+                public: f.public,
+            })
+            .collect(),
+        structs: module
+            .structs
+            .iter()
+            .map(|s| InterfaceStruct {
+                name: s.name.clone(),
+                fields: s
+                    .fields
+                    .iter()
+                    .map(|p| (p.name.clone(), qualify_type(&p.ty, module)))
+                    .collect(),
+                public: s.public,
+            })
+            .collect(),
+    }
 }
 
 /// `struct Name` followed by `  field: Type` lines. Structs are values.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StructDef {
     pub name: String,
+    /// `pub struct`: visible to modules that `use` this one.
+    pub public: bool,
     pub line: usize,
     pub fields: Vec<Parameter>,
 }

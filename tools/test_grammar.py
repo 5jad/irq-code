@@ -125,7 +125,11 @@ def superset_fuzz(parser, sources: list[str], mutants: int = 1500) -> int:
 def main() -> int:
     grammar = gbnf_to_lark(GBNF.read_text())
     parser = Lark(grammar, parser="earley", lexer="dynamic", ambiguity="resolve")
-    valid = sorted((ROOT / "bench" / "reference" / "irq").glob("*.irq")) + sorted((ROOT / "examples").glob("*.irq"))
+    valid = (
+        sorted((ROOT / "bench" / "reference" / "irq").glob("*.irq"))
+        + sorted((ROOT / "examples").glob("*.irq"))
+        + sorted((ROOT / "examples").glob("*/src/*.irq"))
+    )
     guide = (ROOT / "docs" / "llm" / "irq-llm-guide.md").read_text()
     guide_example = guide[guide.index("## Complete example") :].split("```")[1].lstrip("\n")
     samples = [(str(p.relative_to(ROOT)), p.read_text()) for p in valid]

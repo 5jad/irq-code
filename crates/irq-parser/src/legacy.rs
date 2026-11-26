@@ -50,7 +50,11 @@ pub(crate) fn parse_inner(source: &str) -> Result<Module, ParseError> {
         if text.starts_with(' ') || text.starts_with('\t') {
             return Err(error(line, "function declaration must not be indented"));
         }
-        if let Some(struct_name) = trimmed.strip_prefix("struct ") {
+        let struct_public = trimmed.starts_with("pub struct ");
+        if let Some(struct_name) = trimmed
+            .strip_prefix("struct ")
+            .or_else(|| trimmed.strip_prefix("pub struct "))
+        {
             let struct_name = struct_name.trim();
             if !valid_ident(struct_name) {
                 return Err(error(line, "invalid struct name"));
@@ -93,6 +97,7 @@ pub(crate) fn parse_inner(source: &str) -> Result<Module, ParseError> {
             }
             structs.push(StructDef {
                 name: struct_name.to_owned(),
+                public: struct_public,
                 line,
                 fields,
             });
@@ -184,6 +189,7 @@ pub(crate) fn parse_inner(source: &str) -> Result<Module, ParseError> {
             if section.starts_with("fn ")
                 || section.starts_with("pub fn ")
                 || section.starts_with("struct ")
+                || section.starts_with("pub struct ")
             {
                 break;
             }
@@ -284,7 +290,8 @@ pub(crate) fn parse_inner(source: &str) -> Result<Module, ParseError> {
             let is_next_function = next_text.len() == next_trimmed.len()
                 && (next_trimmed.starts_with("fn ")
                     || next_trimmed.starts_with("pub fn ")
-                    || next_trimmed.starts_with("struct "));
+                    || next_trimmed.starts_with("struct ")
+                    || next_trimmed.starts_with("pub struct "));
             if !is_next_function {
                 return Err(error(
                     next_line,
@@ -310,6 +317,7 @@ pub(crate) fn parse_inner(source: &str) -> Result<Module, ParseError> {
     }
     Ok(Module {
         name: name.to_owned(),
+        uses: Vec::new(),
         structs,
         functions,
     })
