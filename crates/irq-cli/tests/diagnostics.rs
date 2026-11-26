@@ -546,3 +546,112 @@ fn run_project_executes_across_modules() {
     let response: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(response["value"]["x"], 7);
 }
+
+fn run_files(args: &[&str]) -> Value {
+    let example = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/files.irq");
+    let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .arg("run")
+        .arg(example)
+        .args(args)
+        .output()
+        .unwrap();
+    serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|_| panic!("not JSON: {}", String::from_utf8_lossy(&output.stdout)))
+}
+
+/// A sandbox with `data/` (granted) next to `outside/` (not granted), and links
+/// inside `data/` that point outside.
+#[cfg(unix)]
+#[test]
+fn dir_capability_cannot_reach_outside_its_root() {
+    let root = std::env::temp_dir().join(format!("irq_fs_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("data/sub")).unwrap();
+    std::fs::create_dir_all(root.join("outside")).unwrap();
+    std::fs::write(root.join("data/notes.txt"), "a\nb\n\nc\n").unwrap();
+    std::fs::write(root.join("data/sub/inner.txt"), "inner").unwrap();
+    std::fs::write(root.join("outside/secret.txt"), "SECRET").unwrap();
+    std::os::unix::fs::symlink("../outside/secret.txt", root.join("data/link")).unwrap();
+    std::os::unix::fs::symlink("../outside", root.join("data/linkdir")).unwrap();
+    let data = root.join("data");
+    let data = data.to_str().unwrap();
+
+    assert_eq!(run_files(&["count_lines", data, "notes.txt"])["value"], 3);
+    for (path, error) in [
+        ("../outside/secret.txt", "InvalidPath"),
+        ("/etc/passwd", "InvalidPath"),
+        ("sub/../notes.txt", "InvalidPath"),
+        ("sub\\inner.txt", "InvalidPath"),
+        ("./notes.txt", "InvalidPath"),
+        ("", "InvalidPath"),
+        ("link", "Denied"),
+        ("linkdir/secret.txt", "Denied"),
+        ("missing.txt", "NotFound"),
+        ("sub", "NotFound"),
+    ] {
+        assert_eq!(
+            run_files(&["read", data, path])["error"],
+            error,
+            "path {path:?}"
+        );
+    }
+    // Writes: inside works; escaping or writing through a link does not.
+    assert_eq!(
+        run_files(&["write", data, "out.txt", "hello"])["status"],
+        "ok"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("data/out.txt")).unwrap(),
+        "hello"
+    );
+    assert_eq!(
+        run_files(&["write", data, "../escape.txt", "x"])["error"],
+        "InvalidPath"
+    );
+    assert_eq!(
+        run_files(&["write", data, "link", "pwned"])["error"],
+        "Denied"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("outside/secret.txt")).unwrap(),
+        "SECRET"
+    );
+    assert!(!root.join("escape.txt").exists());
+    // Narrowing with subdir, and refusing to narrow through a link.
+    assert_eq!(
+        run_files(&["read_inside", data, "sub", "inner.txt"])["value"],
+        "inner"
+    );
+    assert_eq!(
+        run_files(&["read_inside", data, "linkdir", "secret.txt"])["error"],
+        "Denied"
+    );
+    assert_eq!(
+        run_files(&["listing", data, "."])["value"],
+        serde_json::json!(["link", "linkdir", "notes.txt", "out.txt", "sub"])
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn runaway_programs_are_stopped_by_the_time_limit() {
+    let dir = std::env::temp_dir().join(format!("irq_timeout_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("spin.irq");
+    std::fs::write(
+        &path,
+        "mod spin\nfn forever() -> i32\n  body:\n    let mut n: i32 = 0\n    while true:\n      n = n\n    return n\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .env("IRQ_TIMEOUT_SECONDS", "1")
+        .args(["run"])
+        .arg(&path)
+        .arg("forever")
+        .output()
+        .unwrap();
+    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(response["status"], "timeout");
+    assert_eq!(output.status.code(), Some(4));
+    let _ = std::fs::remove_dir_all(dir);
+}

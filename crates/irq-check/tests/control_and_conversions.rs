@@ -238,3 +238,53 @@ fn struct_rules() {
         errors(recursive_through_list)
     );
 }
+
+#[test]
+fn file_effects_must_be_declared_and_propagate() {
+    let ok = "mod c\nfn load(d: Dir) -> str | err(NotFound, Denied, InvalidPath, InvalidData)\n  reads: fs\n  body:\n    return ok(try read_text(d, \"a.txt\"))\nfn outer(d: Dir) -> str | err(NotFound, Denied, InvalidPath, InvalidData)\n  reads: fs\n  body:\n    return ok(try load(d))\n";
+    assert!(errors(ok).is_empty(), "{:?}", errors(ok));
+    assert_rejects(
+        "mod c\nfn load(d: Dir) -> str | err(NotFound, Denied, InvalidPath, InvalidData)\n  body:\n    return ok(try read_text(d, \"a.txt\"))\n",
+        "`read_text` reads files; declare `reads: fs`",
+    );
+    // Effects propagate: calling a reading function requires `reads: fs` too.
+    assert_rejects(
+        "mod c\nfn load(d: Dir) -> bool | err(Denied, InvalidPath)\n  reads: fs\n  body:\n    return ok(try path_exists(d, \"a\"))\nfn outer(d: Dir) -> bool | err(Denied, InvalidPath)\n  body:\n    return ok(try load(d))\n",
+        "`load` reads files",
+    );
+    assert_rejects(
+        "mod c\nfn save(d: Dir) -> () | err(NotFound, Denied, InvalidPath, IoError)\n  reads: fs\n  body:\n    try write_text(d, \"a\", \"b\")\n    return ok(())\n",
+        "`write_text` writes files; declare `writes: fs`",
+    );
+    // Contracts may not do IO, even in a function that declares it.
+    assert_rejects(
+        "mod c\nfn f(d: Dir) -> bool\n  reads: fs\n  requires: len(try_read(d)) > 0\n  body:\n    return true\nfn try_read(d: Dir) -> str\n  reads: fs\n  body:\n    return \"\"\n",
+        "contracts may not do IO",
+    );
+}
+
+#[test]
+fn dir_capabilities_cannot_be_forged_or_stored() {
+    assert_rejects(
+        "mod c\nstruct Box\n  d: Dir\nfn f() -> i32\n  body:\n    return 1\n",
+        "cannot be stored in a struct",
+    );
+    assert_rejects(
+        "mod c\nfn f(ds: list<Dir>) -> i32\n  body:\n    return 1\n",
+        "unsupported parameter type",
+    );
+    assert_rejects(
+        "mod c\nfn f() -> Dir\n  body:\n    return \"/tmp\"\n",
+        "return expects `Dir`, found `str`",
+    );
+}
+
+#[test]
+fn call_statements_must_return_unit() {
+    let ok = "mod c\nfn noop() -> ()\n  body:\n    return ()\nfn f() -> i32\n  body:\n    noop()\n    return 1\n";
+    assert!(errors(ok).is_empty(), "{:?}", errors(ok));
+    assert_rejects(
+        "mod c\nfn one() -> i32\n  body:\n    return 1\nfn f() -> i32\n  body:\n    one()\n    return 1\n",
+        "the `i32` result of this call is unused",
+    );
+}

@@ -19,6 +19,8 @@ pub enum Type {
     Error,
     /// `list<T>`: an immutable-by-value sequence of scalars.
     List(Box<Type>),
+    /// A file-system capability granted by the host (`Dir`).
+    Dir,
     /// A user struct, by name.
     Struct(String),
 }
@@ -33,6 +35,7 @@ impl Type {
             "u64" => Ok(Self::U64),
             "bool" => Ok(Self::Bool),
             "str" => Ok(Self::Str),
+            "Dir" => Ok(Self::Dir),
             other => match irq_ast::list_element(other) {
                 Some(elem) => Ok(Self::List(Box::new(Self::parse(elem)?))),
                 // The checker has already validated every type name.
@@ -147,6 +150,8 @@ pub enum Statement {
         iterable: Expression,
         body: Vec<Statement>,
     },
+    /// A `()` call evaluated for its effect.
+    Expr(Expression),
     Break,
     Continue,
 }
@@ -352,6 +357,12 @@ fn lower_block(
     body.iter()
         .map(|statement| match &statement.kind {
             ast::Statement::Break => Ok(Statement::Break),
+            ast::Statement::Expr(value) => Ok(Statement::Expr(lower_expr(
+                value,
+                Some(&Type::Unit),
+                locals,
+                signatures,
+            )?)),
             ast::Statement::Continue => Ok(Statement::Continue),
             ast::Statement::For {
                 binding,
@@ -577,7 +588,12 @@ fn lower_expr(
             for (index, argument) in arguments.iter().enumerate().skip(1) {
                 let arg_hint = match (callee.as_str(), index) {
                     ("push", 1) | ("set", 2) => elem.clone(),
-                    ("split", _) => Some(Type::Str),
+                    ("split", _)
+                    | ("read_text", _)
+                    | ("write_text", _)
+                    | ("list_dir", _)
+                    | ("path_exists", _)
+                    | ("subdir", _) => Some(Type::Str),
                     _ => Some(Type::U64),
                 };
                 args.push(lower(argument, arg_hint.as_ref())?);
@@ -588,7 +604,10 @@ fn lower_expr(
                 "push" | "set" => first.ty.clone(),
                 "code_at" => Type::U32,
                 "parse_i64" => Type::I64,
-                "split" => Type::List(Box::new(Type::Str)),
+                "split" | "list_dir" => Type::List(Box::new(Type::Str)),
+                "write_text" => Type::Unit,
+                "path_exists" => Type::Bool,
+                "subdir" => Type::Dir,
                 _ => Type::Str,
             };
             (
@@ -744,6 +763,7 @@ fn type_name(ty: &Type) -> &'static str {
         Type::Error => "error",
         Type::List(_) => "list",
         Type::Struct(_) => "struct",
+        Type::Dir => "Dir",
     }
 }
 
@@ -803,7 +823,10 @@ fn expression_type(
                 "len" => Type::U64,
                 "code_at" => Type::U32,
                 "parse_i64" => Type::I64,
-                "split" => Type::List(Box::new(Type::Str)),
+                "split" | "list_dir" => Type::List(Box::new(Type::Str)),
+                "write_text" => Type::Unit,
+                "path_exists" => Type::Bool,
+                "subdir" => Type::Dir,
                 "get" => match expression_type(&arguments[0], locals, signatures)? {
                     Type::List(elem) => *elem,
                     _ => return Err(LowerError("`get` needs a list".into())),

@@ -36,6 +36,8 @@ pub struct Signature {
     pub params: Vec<String>,
     pub ret: String,
     pub errors: Vec<String>,
+    pub reads_fs: bool,
+    pub writes_fs: bool,
 }
 
 /// Checking context: all signatures plus the error set of the enclosing function.
@@ -49,6 +51,10 @@ pub struct Ctx {
     pub uses: std::collections::HashSet<String>,
     /// Qualified names of items that exist in an imported module but are private.
     pub private: std::collections::HashSet<String>,
+    /// File-system effects the enclosing function declares (`reads: fs`,
+    /// `writes: fs`). Contracts are checked with both off: they may not do IO.
+    pub reads_fs: bool,
+    pub writes_fs: bool,
     /// `(index, list)` pairs known to satisfy `index < len(list)` at this point,
     /// established by an enclosing `while index < len(list):`.
     pub in_bounds: std::cell::RefCell<Vec<(String, String)>>,
@@ -100,6 +106,8 @@ pub fn check_with(module: &Module, imports: &[Interface]) -> Result<(), Vec<Chec
             params: f.parameters.iter().map(|p| p.ty.clone()).collect(),
             ret: f.return_type.clone(),
             errors: f.errors.clone(),
+            reads_fs: f.reads_fs,
+            writes_fs: f.writes_fs,
         };
         if sigs.insert(f.name.clone(), signature).is_some() {
             errors.push(err(
@@ -179,6 +187,8 @@ pub fn check_with(module: &Module, imports: &[Interface]) -> Result<(), Vec<Chec
                         params: item.params.clone(),
                         ret: item.ret.clone(),
                         errors: item.errors.clone(),
+                        reads_fs: item.reads_fs,
+                        writes_fs: item.writes_fs,
                     },
                 );
             } else {
@@ -192,6 +202,8 @@ pub fn check_with(module: &Module, imports: &[Interface]) -> Result<(), Vec<Chec
         structs,
         uses,
         private,
+        reads_fs: false,
+        writes_fs: false,
         errors: Vec::new(),
         in_bounds: std::cell::RefCell::new(Vec::new()),
     };
@@ -231,12 +243,16 @@ pub fn check_with(module: &Module, imports: &[Interface]) -> Result<(), Vec<Chec
         }
         // Contracts are pure boolean expressions over parameters (and `result`).
         ctx.errors.clear();
+        ctx.reads_fs = false;
+        ctx.writes_fs = false;
         check_contract(&f.requires, "requires", f, &env, &ctx, &mut errors);
         let mut ensures_env = env.clone();
         ensures_env.insert("result".into(), (f.return_type.clone(), false));
         check_contract(&f.ensures, "ensures", f, &ensures_env, &ctx, &mut errors);
 
         ctx.errors = f.errors.clone();
+        ctx.reads_fs = f.reads_fs;
+        ctx.writes_fs = f.writes_fs;
         let first_body_error = errors.len();
         let returned = check_block(&f.body, f, &env, &ctx, false, &mut errors);
         attach_fixes(f, &ctx, &mut errors[first_body_error..]);
@@ -381,6 +397,7 @@ fn check_contract(
 
 fn supported_type(ty: &str, ctx: &Ctx) -> bool {
     scalar_type(ty)
+        || ty == "Dir"
         || nameable_struct(ty, ctx)
         || list_element(ty).is_some_and(|elem| element_type(elem, ctx))
 }
@@ -398,6 +415,28 @@ fn nameable_struct(ty: &str, ctx: &Ctx) -> bool {
         && ty
             .split_once('.')
             .is_none_or(|(module, _)| ctx.uses.contains(module))
+}
+
+/// A call may only perform file-system effects its caller declares.
+fn require_effects(callee: &str, ctx: &Ctx) -> Result<(), String> {
+    let (reads, writes) = if intrinsic_errors(callee).is_some() {
+        irq_ast::intrinsic_effects(callee)
+    } else {
+        ctx.sigs
+            .get(callee)
+            .map_or((false, false), |sig| (sig.reads_fs, sig.writes_fs))
+    };
+    if reads && !ctx.reads_fs {
+        return Err(format!(
+            "`{callee}` reads files; declare `reads: fs` on this function (contracts may not do IO)"
+        ));
+    }
+    if writes && !ctx.writes_fs {
+        return Err(format!(
+            "`{callee}` writes files; declare `writes: fs` on this function (contracts may not do IO)"
+        ));
+    }
+    Ok(())
 }
 
 /// Message for a type annotation the checker cannot accept.
@@ -522,6 +561,15 @@ fn check_structs(module: &Module, ctx: &Ctx, errors: &mut Vec<CheckError>) {
             ));
         }
         for (field, ty) in &ctx.structs[&def.name] {
+            if ty == "Dir" {
+                errors.push(struct_error(
+                    &def.name,
+                    def.line,
+                    codes::TYPE_UNSUPPORTED,
+                    format!("field `{field}`: a `Dir` capability cannot be stored in a struct; pass it as a parameter"),
+                ));
+                continue;
+            }
             if !supported_type(ty, ctx) || ty == "()" {
                 errors.push(struct_error(
                     &def.name,
@@ -808,6 +856,15 @@ fn check_statement(
                 // Like `while`, a `for` loop may run zero times and never proves a return.
                 check_block(body, f, &loop_env, ctx, true, errors);
             }
+            Statement::Expr(value) => match infer(value, env, ctx) {
+                Ok(t) if t == "()" => {}
+                Ok(t) => errors.push(err(
+                    codes::TYPE_MISMATCH,
+                    f,
+                    format!("the `{t}` result of this call is unused; keep it with `let name: {t} = ...`"),
+                )),
+                Err(e) => errors.push(err(codes::TYPE_EXPRESSION, f, e)),
+            },
             Statement::Break | Statement::Continue => {
                 let word = if matches!(stmt.kind, Statement::Break) {
                     "break"
@@ -973,6 +1030,7 @@ fn fallible_call(expr: &Expression, env: &Env, ctx: &Ctx) -> Result<(String, Vec
     let Expression::Call { callee, arguments } = expr else {
         return Err("`try` and `match` apply only to a call of a fallible function".into());
     };
+    require_effects(callee, ctx)?;
     if intrinsic_errors(callee).is_some() {
         let (ty, errors) = intrinsic(callee, arguments, env, ctx, false)?;
         if errors.is_empty() {
@@ -1128,7 +1186,8 @@ fn intrinsic(
     };
     let arity = match name {
         "len" | "to_str" | "parse_i64" => 1,
-        "get" | "push" | "char_at" | "code_at" | "split" => 2,
+        "get" | "push" | "char_at" | "code_at" | "split" | "read_text" | "list_dir"
+        | "path_exists" | "subdir" => 2,
         _ => 3,
     };
     if arguments.len() != arity {
@@ -1209,6 +1268,21 @@ fn intrinsic(
             expect(0, "str")?;
             expect(1, "str")?;
             "list<str>".to_owned()
+        }
+        "read_text" | "list_dir" | "path_exists" | "subdir" | "write_text" => {
+            expect(0, "Dir")?;
+            expect(1, "str")?;
+            if name == "write_text" {
+                expect(2, "str")?;
+            }
+            match name {
+                "read_text" => "str",
+                "list_dir" => "list<str>",
+                "path_exists" => "bool",
+                "subdir" => "Dir",
+                _ => "()",
+            }
+            .to_owned()
         }
         other => return Err(format!("unknown built-in `{other}`")),
     };
@@ -1423,6 +1497,7 @@ fn infer(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, Strin
             Ok(ok_type)
         }
         Expression::Call { callee, arguments } => {
+            require_effects(callee, ctx)?;
             if intrinsic_errors(callee).is_some() {
                 let (ty, errors) = intrinsic(callee, arguments, env, ctx, true)?;
                 if !errors.is_empty() {

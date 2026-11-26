@@ -32,6 +32,8 @@ pub struct InterfaceFn {
     pub ret: String,
     pub errors: Vec<String>,
     pub public: bool,
+    pub reads_fs: bool,
+    pub writes_fs: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,6 +74,8 @@ pub fn interface(module: &Module) -> Interface {
                 ret: qualify_type(&f.return_type, module),
                 errors: f.errors.clone(),
                 public: f.public,
+                reads_fs: f.reads_fs,
+                writes_fs: f.writes_fs,
             })
             .collect(),
         structs: module
@@ -115,6 +119,10 @@ pub struct Function {
     pub requires: Expression,
     /// Postcondition over `result`, checked at runtime on every successful return.
     pub ensures: Expression,
+    /// `reads: fs` — the function (or something it calls) reads files.
+    pub reads_fs: bool,
+    /// `writes: fs` — the function (or something it calls) writes files.
+    pub writes_fs: bool,
     pub body: Vec<Stmt>,
 }
 
@@ -182,6 +190,8 @@ pub enum Statement {
         iterable: Expression,
         body: Vec<Stmt>,
     },
+    /// A call (or `try` call) used for its effect; its value must be `()`.
+    Expr(Expression),
     /// Leaves the innermost enclosing `while` or `for` loop.
     Break,
     /// Skips to the next iteration of the innermost enclosing loop.
@@ -286,8 +296,19 @@ pub fn conversion_is_lossless(from: &str, to: &str) -> bool {
     from == to || matches!((from, to), ("i32", "i64") | ("u32", "u64") | ("u32", "i64"))
 }
 
-/// List and string intrinsics and the errors each can fail with (empty = cannot fail).
+/// List, string and file intrinsics and the errors each can fail with (empty = cannot fail).
 pub const INTRINSICS: &[(&str, &[&str])] = &[
+    (
+        "read_text",
+        &["NotFound", "Denied", "InvalidPath", "InvalidData"],
+    ),
+    (
+        "write_text",
+        &["NotFound", "Denied", "InvalidPath", "IoError"],
+    ),
+    ("list_dir", &["NotFound", "Denied", "InvalidPath"]),
+    ("path_exists", &["Denied", "InvalidPath"]),
+    ("subdir", &["NotFound", "Denied", "InvalidPath"]),
     ("len", &[]),
     ("push", &[]),
     ("to_str", &[]),
@@ -308,8 +329,26 @@ pub fn intrinsic_errors(name: &str) -> Option<&'static [&'static str]> {
 }
 
 /// Error tags that built-ins can produce; always present in generated code.
-pub const BUILTIN_ERROR_TAGS: &[&str] =
-    &["Overflow", "DivisionByZero", "OutOfBounds", "InvalidNumber"];
+pub const BUILTIN_ERROR_TAGS: &[&str] = &[
+    "Overflow",
+    "DivisionByZero",
+    "OutOfBounds",
+    "InvalidNumber",
+    "NotFound",
+    "Denied",
+    "InvalidPath",
+    "InvalidData",
+    "IoError",
+];
+
+/// File-system effect of an intrinsic: `(reads, writes)`.
+pub fn intrinsic_effects(name: &str) -> (bool, bool) {
+    match name {
+        "read_text" | "list_dir" | "path_exists" | "subdir" => (true, false),
+        "write_text" => (false, true),
+        _ => (false, false),
+    }
+}
 
 /// The element type of `list<T>`, if `ty` is a list type.
 pub fn list_element(ty: &str) -> Option<&str> {

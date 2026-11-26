@@ -1,4 +1,4 @@
-# IRQ language guide for code generation (IRQ 0.6 executable profile)
+# IRQ language guide for code generation (IRQ 0.7 executable profile)
 
 You write IRQ: a small, strict, statically typed language. Output ONLY a complete
 IRQ source file. No Markdown fences, no prose. Anything not listed here does not exist.
@@ -30,6 +30,22 @@ references, null, or generics. For a map, use a `list` of a struct.
   conversion can fail with `Overflow`, so it needs `try to_u32(x)` or `match`.
 - `str` literals use escapes `\n \t \r \" \\`. `a + b` joins strings. `==`/`!=` compare strings and lists.
 - Lists, strings and structs are values: assigning or passing one copies it; nothing aliases.
+
+## Files (capabilities)
+There is no global file access. A function can only touch files through a `Dir` value it
+receives as a parameter (the host grants it); paths are relative (`"notes.txt"`, `"a/b.txt"`):
+no `..`, no leading `/`, no symlinks. Declare effects: `reads: fs` and/or `writes: fs`
+(callers of such functions must declare them too; contracts may not do IO).
+| call | result | can fail with |
+| --- | --- | --- |
+| `read_text(d, path)` | `str` | `NotFound`, `Denied`, `InvalidPath`, `InvalidData` |
+| `write_text(d, path, text)` | `()` | `NotFound`, `Denied`, `InvalidPath`, `IoError` |
+| `list_dir(d, path)` (`"."` = the dir itself) | `list<str>` sorted | `NotFound`, `Denied`, `InvalidPath` |
+| `path_exists(d, path)` | `bool` | `Denied`, `InvalidPath` |
+| `subdir(d, path)` | a narrower `Dir` | `NotFound`, `Denied`, `InvalidPath` |
+
+A call whose result is `()` may stand alone as a statement: `try write_text(d, "out.txt", s)`.
+`Dir` cannot be stored in a struct or a list.
 
 ## Modules (multi-file projects)
 ```

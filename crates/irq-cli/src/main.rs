@@ -613,14 +613,19 @@ fn compile_and_run(generated: String, args: &[String], sources: &SourceMap) -> E
                 String::from_utf8_lossy(&compile.stderr).into_owned(),
             ));
         }
-        Command::new(&binary_path)
-            .args(args)
-            .output()
+        run_with_timeout(&binary_path, args)
             .map_err(|e| (codes::IO_ERROR, "io_error", e.to_string()))
     })();
     let _ = fs::remove_dir_all(&work);
     match result {
-        Ok(output) => {
+        Ok(None) => {
+            println!(
+                "{{\"status\":\"timeout\",\"seconds\":{}}}",
+                run_timeout().as_secs()
+            );
+            ExitCode::from(4)
+        }
+        Ok(Some(output)) => {
             print!("{}", String::from_utf8_lossy(&output.stdout));
             ExitCode::from(output.status.code().unwrap_or(3).clamp(0, 255) as u8)
         }
@@ -629,6 +634,55 @@ fn compile_and_run(generated: String, args: &[String], sources: &SourceMap) -> E
             ExitCode::FAILURE
         }
     }
+}
+
+/// Wall-clock limit for `irq run`: `IRQ_TIMEOUT_SECONDS`, default 10.
+fn run_timeout() -> std::time::Duration {
+    let seconds = env::var("IRQ_TIMEOUT_SECONDS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|s| *s > 0)
+        .unwrap_or(10);
+    std::time::Duration::from_secs(seconds)
+}
+
+/// Runs the program; `None` means it was killed for exceeding the time limit.
+fn run_with_timeout(
+    binary: &Path,
+    args: &[String],
+) -> std::io::Result<Option<std::process::Output>> {
+    use std::process::Stdio;
+    let mut child = Command::new(binary)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    // Drain stdout on a thread so a chatty program cannot block on a full pipe.
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    let reader = std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut stdout, &mut buffer);
+        buffer
+    });
+    let deadline = std::time::Instant::now() + run_timeout();
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break Some(status);
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    let stdout = reader.join().unwrap_or_default();
+    Ok(status.map(|status| std::process::Output {
+        status,
+        stdout,
+        stderr: Vec::new(),
+    }))
 }
 
 fn build_rust(module: &irq_hir::Module, output: &str, sources: &SourceMap) -> ExitCode {

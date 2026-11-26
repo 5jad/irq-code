@@ -56,7 +56,134 @@ fn emit_prelude(tags: BTreeSet<String>, out: &mut String) {
         tags.into_iter().collect::<Vec<_>>().join(", ")
     )
     .unwrap();
+    out.push_str(FS_RUNTIME);
 }
+
+/// File-system runtime behind the `Dir` capability. Every path is relative and is
+/// walked one component at a time from the capability's root; any symbolic link,
+/// `..`, `.`, absolute path, backslash or NUL is refused. Limitation (documented
+/// in docs/threat-model.md): without `openat2`, a concurrent attacker who can modify
+/// the directory tree may race the checks (TOCTOU).
+const FS_RUNTIME: &str = r#"#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IrqDir { root: std::path::PathBuf }
+
+impl IrqDir {
+    /// Grants access to `path` (chosen by the host, never by the program).
+    #[allow(dead_code)]
+    pub fn grant(path: &str) -> Result<IrqDir, String> {
+        let root = std::fs::canonicalize(path).map_err(|e| format!("cannot open `{path}`: {e}"))?;
+        if !root.is_dir() {
+            return Err(format!("`{path}` is not a directory"));
+        }
+        Ok(IrqDir { root })
+    }
+}
+
+const __RT_MAX_PATH: usize = 4096;
+const __RT_MAX_COMPONENT: usize = 255;
+const __RT_MAX_READ: u64 = 16 * 1024 * 1024;
+
+/// Resolves `path` under `dir`, refusing anything that could leave it. The last
+/// component may be missing (for writes); earlier ones must be real directories.
+#[allow(dead_code)]
+fn __rt_resolve(dir: &IrqDir, path: &str, allow_root: bool) -> Result<std::path::PathBuf, IrqError> {
+    if path.is_empty() || path == "." {
+        return if allow_root { Ok(dir.root.clone()) } else { Err(IrqError::InvalidPath) };
+    }
+    if path.len() > __RT_MAX_PATH || path.contains('\0') || path.contains('\\') || path.starts_with('/') {
+        return Err(IrqError::InvalidPath);
+    }
+    let components: Vec<&str> = path.split('/').collect();
+    if components.iter().any(|c| c.is_empty() || *c == "." || *c == ".." || c.len() > __RT_MAX_COMPONENT) {
+        return Err(IrqError::InvalidPath);
+    }
+    let mut current = dir.root.clone();
+    for (index, component) in components.iter().enumerate() {
+        current.push(component);
+        let last = index + 1 == components.len();
+        match std::fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() => return Err(IrqError::Denied),
+            Ok(meta) if !last && !meta.is_dir() => return Err(IrqError::NotFound),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return if last { Ok(current) } else { Err(IrqError::NotFound) };
+            }
+            Err(_) => return Err(IrqError::Denied),
+        }
+    }
+    Ok(current)
+}
+
+#[allow(dead_code)]
+fn __rt_io_error(e: std::io::Error, otherwise: IrqError) -> IrqError {
+    match e.kind() {
+        std::io::ErrorKind::NotFound => IrqError::NotFound,
+        std::io::ErrorKind::PermissionDenied => IrqError::Denied,
+        std::io::ErrorKind::InvalidData => IrqError::InvalidData,
+        _ => otherwise,
+    }
+}
+
+#[allow(dead_code)]
+fn __rt_read_text(dir: &IrqDir, path: &str) -> Result<String, IrqError> {
+    use std::io::Read;
+    let target = __rt_resolve(dir, path, false)?;
+    let meta = std::fs::symlink_metadata(&target).map_err(|e| __rt_io_error(e, IrqError::Denied))?;
+    if !meta.is_file() {
+        return Err(IrqError::NotFound);
+    }
+    let file = std::fs::File::open(&target).map_err(|e| __rt_io_error(e, IrqError::Denied))?;
+    let mut bytes = Vec::new();
+    file.take(__RT_MAX_READ + 1).read_to_end(&mut bytes).map_err(|e| __rt_io_error(e, IrqError::Denied))?;
+    if bytes.len() as u64 > __RT_MAX_READ {
+        return Err(IrqError::InvalidData);
+    }
+    String::from_utf8(bytes).map_err(|_| IrqError::InvalidData)
+}
+
+#[allow(dead_code)]
+fn __rt_write_text(dir: &IrqDir, path: &str, text: &str) -> Result<(), IrqError> {
+    let target = __rt_resolve(dir, path, false)?;
+    if std::fs::symlink_metadata(&target).is_ok_and(|m| !m.is_file()) {
+        return Err(IrqError::InvalidPath);
+    }
+    std::fs::write(&target, text).map_err(|e| __rt_io_error(e, IrqError::IoError))
+}
+
+#[allow(dead_code)]
+fn __rt_list_dir(dir: &IrqDir, path: &str) -> Result<Vec<String>, IrqError> {
+    let target = __rt_resolve(dir, path, true)?;
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(&target).map_err(|e| __rt_io_error(e, IrqError::NotFound))? {
+        let entry = entry.map_err(|e| __rt_io_error(e, IrqError::Denied))?;
+        if let Ok(name) = entry.file_name().into_string() {
+            names.push(name);
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
+#[allow(dead_code)]
+fn __rt_path_exists(dir: &IrqDir, path: &str) -> Result<bool, IrqError> {
+    match __rt_resolve(dir, path, true) {
+        Ok(target) => Ok(std::fs::symlink_metadata(&target).is_ok()),
+        Err(IrqError::NotFound) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+#[allow(dead_code)]
+fn __rt_subdir(dir: &IrqDir, path: &str) -> Result<IrqDir, IrqError> {
+    let target = __rt_resolve(dir, path, false)?;
+    match std::fs::symlink_metadata(&target) {
+        Ok(meta) if meta.is_dir() => Ok(IrqDir { root: target }),
+        Ok(_) => Err(IrqError::NotFound),
+        Err(e) => Err(__rt_io_error(e, IrqError::Denied)),
+    }
+}
+
+"#;
 
 fn emit_items(module: &Module, out: &mut String) -> Result<(), CodegenError> {
     for def in &module.structs {
@@ -193,6 +320,10 @@ fn runner(
             Type::Unit => format!(
                 "if args[{index}] == \"()\" {{ () }} else {{ __rt_usage(\"argument `{name}` must be ()\") }}"
             ),
+            // The host grants a directory by naming it on the command line.
+            Type::Dir => format!(
+                "IrqDir::grant(&args[{index}]).unwrap_or_else(|m| __rt_usage(&format!(\"argument `{name}`: {{m}}\")))"
+            ),
             Type::Error | Type::List(_) | Type::Struct(_) => {
                 return Err(CodegenError(format!(
                     "`irq run` cannot pass a `{}` argument; call this function from another IRQ function",
@@ -240,7 +371,7 @@ fn struct_path(name: &str) -> String {
 
 const RUNNER_PRELUDE: &str = r#"
 fn __rt_usage(message: &str) -> ! {
-    println!("{{\"status\":\"usage_error\",\"message\":\"{}\"}}", message);
+    println!("{{\"status\":\"usage_error\",\"message\":{}}}", __RtJson::json(&message.to_string()));
     std::process::exit(2);
 }
 
@@ -412,6 +543,9 @@ fn emit_block(body: &[Statement], depth: usize, out: &mut String) -> Result<(), 
             Statement::Break => {
                 writeln!(out, "{pad}break;").unwrap();
             }
+            Statement::Expr(value) => {
+                writeln!(out, "{pad}let _: () = {};", emit_expr(value)?).unwrap();
+            }
             Statement::Continue => {
                 writeln!(out, "{pad}continue;").unwrap();
             }
@@ -550,7 +684,10 @@ fn emit_expr(expr: &Expression) -> Result<String, CodegenError> {
             fallible: false,
         } => emit_intrinsic(name, args, &expr.ty),
         ExpressionKind::Local(name) => {
-            if matches!(expr.ty, Type::Str | Type::List(_) | Type::Struct(_)) {
+            if matches!(
+                expr.ty,
+                Type::Str | Type::List(_) | Type::Struct(_) | Type::Dir
+            ) {
                 Ok(format!("__irq_{name}.clone()"))
             } else {
                 Ok(format!("__irq_{name}"))
@@ -657,6 +794,7 @@ fn irq_type(ty: &Type) -> String {
     match ty {
         Type::List(elem) => format!("list<{}>", irq_type(elem)),
         Type::Struct(name) => name.clone(),
+        Type::Dir => "Dir".into(),
         Type::Str => "str".into(),
         Type::Error => "error".into(),
         other => rust_type(other),
@@ -675,6 +813,7 @@ fn rust_type(ty: &Type) -> String {
         Type::Error => "IrqError".into(),
         Type::List(elem) => format!("Vec<{}>", rust_type(elem)),
         Type::Struct(name) => struct_path(name),
+        Type::Dir => "IrqDir".into(),
     }
 }
 
@@ -740,6 +879,17 @@ fn emit_intrinsic(name: &str, args: &[Expression], ty: &Type) -> Result<String, 
         "parse_i64" => format!(
             "({}).parse::<i64>().map_err(|_| IrqError::InvalidNumber)",
             emit_borrow(&args[0])?
+        ),
+        "read_text" | "list_dir" | "path_exists" | "subdir" => format!(
+            "__rt_{name}({}, ({}).as_str())",
+            emit_borrow(&args[0])?,
+            emit_borrow(&args[1])?
+        ),
+        "write_text" => format!(
+            "__rt_write_text({}, ({}).as_str(), ({}).as_str())",
+            emit_borrow(&args[0])?,
+            emit_borrow(&args[1])?,
+            emit_borrow(&args[2])?
         ),
         other => return Err(CodegenError(format!("unknown intrinsic `{other}`"))),
     })

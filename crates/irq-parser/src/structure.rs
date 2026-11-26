@@ -639,7 +639,7 @@ impl<'t> Parser<'_, 't> {
         let errors = self.error_list(&toks[after_ty - 1..], span)?;
 
         self.pos += 1;
-        let (requires, ensures) = self.sections(fn_name, number, span)?;
+        let (requires, ensures, reads_fs, writes_fs) = self.sections(fn_name, number, span)?;
         // `sections` leaves the cursor on the `body:` line.
         let body_span = self.lines[self.pos].span();
         self.pos += 1;
@@ -669,6 +669,8 @@ impl<'t> Parser<'_, 't> {
             errors,
             requires,
             ensures,
+            reads_fs,
+            writes_fs,
             body,
         })
     }
@@ -761,9 +763,10 @@ impl<'t> Parser<'_, 't> {
         fn_name: &str,
         fn_line: usize,
         fn_span: Span,
-    ) -> Result<(Expression, Expression), ParseError> {
+    ) -> Result<(Expression, Expression, bool, bool), ParseError> {
         let mut requires = Expression::Boolean(true);
         let mut ensures = Expression::Boolean(true);
+        let (mut reads_fs, mut writes_fs) = (false, false);
         let mut seen: Vec<&str> = Vec::new();
         loop {
             let Some(line) = self.line() else {
@@ -823,11 +826,23 @@ impl<'t> Parser<'_, 't> {
             let value = &toks[2..];
             match key {
                 "reads" | "writes" => {
-                    if !matches!(value, [Token { kind: TokenKind::Ident(v), .. }] if v == "none") {
-                        return Err(at(
-                            span,
-                            "IRQ 0.1 permits only `none` in reads/writes sections",
-                        ));
+                    let effect = match value {
+                        [
+                            Token {
+                                kind: TokenKind::Ident(v),
+                                ..
+                            },
+                        ] if v == "none" || v == "fs" => v.as_str(),
+                        _ => {
+                            return Err(at(span, "`reads:`/`writes:` accept `none` or `fs`"));
+                        }
+                    };
+                    if effect == "fs" {
+                        if key == "reads" {
+                            reads_fs = true;
+                        } else {
+                            writes_fs = true;
+                        }
                     }
                 }
                 "requires" | "ensures" => {
@@ -842,7 +857,7 @@ impl<'t> Parser<'_, 't> {
                     if !value.is_empty() {
                         return Err(at(span, "`body:` section header must be empty"));
                     }
-                    return Ok((requires, ensures));
+                    return Ok((requires, ensures, reads_fs, writes_fs));
                 }
             }
             self.pos += 1;
@@ -1147,6 +1162,22 @@ impl<'t> Parser<'_, 't> {
                         value: self.expression(value, toks[eq].span)?,
                     });
                 }
+            }
+        }
+        // `f(...)` or `try f(...)` on its own line, called for its effect.
+        let call_start = usize::from(head == "try" && toks.len() > 1);
+        let is_call = matches!(
+            toks.get(call_start).map(|t| &t.kind),
+            Some(TokenKind::Ident(_))
+        ) && matches!(toks.last().map(|t| &t.kind), Some(TokenKind::RParen))
+            && toks.iter().any(|t| matches!(t.kind, TokenKind::LParen));
+        if is_call && let Ok(expr) = self.expression(toks, span) {
+            let call = match &expr {
+                Expression::Try(inner) => inner.as_ref(),
+                other => other,
+            };
+            if matches!(call, Expression::Call { .. }) {
+                return Ok(Statement::Expr(expr));
             }
         }
         Err(at(span, "unsupported statement in current parser subset"))

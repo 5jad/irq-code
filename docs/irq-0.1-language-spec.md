@@ -205,6 +205,8 @@ fn use_add() -> i32
 
 ## 9. الآثار والقدرات
 
+> **تحديث 0.7:** نُفذ هذا القسم. `reads/writes` تقبل `fs` وتُفرض ساكناً، والقدرة `Dir` يمنحها المضيف. التفاصيل في [`irq-0.2-changes.md`](irq-0.2-changes.md) §12 و[`threat-model.md`](threat-model.md).
+
 - IRQ 0.1 core pure: لا filesystem/network/process/environment/time/random IO من البرنامج. معيارياً قيمة كل من `reads:` و`writes:` هي `none` فقط.
 - النص `reads/writes` وحده ليس capability ولا sandbox. compiler الحالي لا يحلل هذه الحقول دلالياً؛ لا تنسب إليه منع أثر جانبي.
 - قرار معماري للإصدار الذي يضيف IO: capability صريحة محدودة يمررها host للبرنامج، مع فحص آثار ساكن عابر للدوال للكشف عن التصريحات غير المتسقة، وفرض فعلي عند runtime/OS. لا توجد ambient capabilities. يجب أن تتضمن اختبارات الإنفاذ traversal/symlink/TOCTOU وحدود الموارد قبل ادعاء العزل.

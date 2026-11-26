@@ -782,13 +782,22 @@ mod tests {
 
     #[test]
     fn rejects_unsupported_body_statement() {
+        // A bare call parses as a call statement (the checker then requires `()`).
         let source = VALID.replace("    return 0", "    print(0)");
-        assert!(
-            parse(&source)
-                .unwrap_err()
-                .message
-                .contains("unsupported statement")
-        );
+        assert!(matches!(
+            kinds(&parse(&source).unwrap().functions[0].body).as_slice(),
+            [Statement::Expr(_)]
+        ));
+        for statement in ["    x + 1", "    42", "    try", "    (f)(1)"] {
+            let source = VALID.replace("    return 0", statement);
+            assert!(
+                parse(&source)
+                    .unwrap_err()
+                    .message
+                    .contains("unsupported statement"),
+                "{statement}"
+            );
+        }
     }
 
     #[test]
@@ -948,7 +957,10 @@ mod differential {
 
     fn compare(source: &str) -> Option<String> {
         // `use` and qualified names (phase G) postdate the line parser.
-        if source.lines().any(|l| l.starts_with("use ")) {
+        if source
+            .lines()
+            .any(|l| l.starts_with("use ") || l.trim_end().ends_with(": fs"))
+        {
             return None;
         }
         let old = legacy::parse_inner(source);
@@ -961,8 +973,31 @@ mod differential {
             // the token parser rejects them while parsing. Both reject the program.
             (Ok(a), Err(_)) if irq_check::check(&a).is_err() => None,
             (Ok(_), Err(e)) => Some(format!("new parser rejects: {}", e.message)),
+            // Call statements postdate the line parser.
+            (Err(_), Ok(b)) if contains_call_statement(&b) => None,
+            // Both reject the program, at different stages.
+            (Err(_), Ok(b)) if irq_check::check(&b).is_err() => None,
             (Err(e), Ok(_)) => Some(format!("new parser accepts; old said: {}", e.message)),
         }
+    }
+
+    fn contains_call_statement(module: &Module) -> bool {
+        fn walk(body: &[Stmt]) -> bool {
+            body.iter().any(|s| match &s.kind {
+                Statement::Expr(_) => true,
+                Statement::If {
+                    then_body,
+                    else_body,
+                    ..
+                } => walk(then_body) || walk(else_body),
+                Statement::While { body, .. } | Statement::For { body, .. } => walk(body),
+                Statement::Match {
+                    ok_body, err_body, ..
+                } => walk(ok_body) || walk(err_body),
+                _ => false,
+            })
+        }
+        module.functions.iter().any(|f| walk(&f.body))
     }
 
     #[test]
