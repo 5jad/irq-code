@@ -8,3 +8,6 @@ license.workspace = true
 irq-ast = { path = "../irq-ast" }
 irq-lexer = { path = "../irq-lexer" }
 irq-diagnostics = { path = "../irq-diagnostics" }
+
+[dev-dependencies]
+irq-check = { path = "../irq-check" }

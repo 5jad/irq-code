@@ -1,0 +1,1170 @@
+//! Token-based structural parser.
+//!
+//! The source is lexed once; tokens are grouped into logical lines (blank and
+//! comment-only lines vanish in the lexer), and indentation is read from the
+//! source text so tabs can be rejected. Each line is then parsed from its tokens.
+//! Whitespace rules follow the language spec: where a separator is required the
+//! gap between two tokens is checked in the original text.
+//!
+//! Errors are collected with recovery: a malformed statement is reported and
+//! skipped together with its nested block, so one run reports independent errors.
+
+use crate::{ExprParser, MAX_BLOCK_DEPTH, ParseError, error, valid_ident};
+use irq_ast::{Expression, Function, Module, Parameter, Statement, Stmt, StructDef};
+use irq_diagnostics::codes;
+use irq_lexer::{Span, Token, TokenKind};
+
+/// Parses a module, returning the first error (in source order) if any.
+pub(crate) fn parse(source: &str) -> Result<Module, ParseError> {
+    parse_all(source).map_err(|mut errors| errors.remove(0))
+}
+
+/// Parses a module, returning every independent error found.
+pub(crate) fn parse_all(source: &str) -> Result<Module, Vec<ParseError>> {
+    let tokens = irq_lexer::lex(source).map_err(|e| {
+        vec![ParseError {
+            code: e.code,
+            line: e.span.line,
+            message: e.message,
+            span: Some(e.span),
+        }]
+    })?;
+    // Tabs are rejected in the indentation of every line, comments included.
+    for (index, raw) in source.lines().enumerate() {
+        let indentation: String = raw
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .collect();
+        if indentation.contains('\t') {
+            return Err(vec![at_line(
+                index + 1,
+                "tabs are not allowed in indentation",
+                source,
+            )]);
+        }
+    }
+    let lines = split_lines(source, &tokens).map_err(|e| vec![e])?;
+    let mut parser = Parser {
+        src: source,
+        lines,
+        pos: 0,
+        errors: Vec::new(),
+    };
+    let module = parser.module();
+    let mut errors = parser.errors;
+    match module {
+        Some(module) if errors.is_empty() => Ok(module),
+        _ => {
+            if errors.is_empty() {
+                errors.push(error(1, "file is empty; expected `mod name`"));
+            }
+            errors.sort_by_key(|e| e.span.map_or(usize::MAX, |s| s.start));
+            Err(errors)
+        }
+    }
+}
+
+/// One non-empty source line: its tokens (without the newline) and indentation.
+struct Line<'t> {
+    number: usize,
+    indent: usize,
+    tokens: &'t [Token],
+}
+
+impl Line<'_> {
+    fn span(&self) -> Span {
+        let first = self.tokens[0].span;
+        let last = self.tokens[self.tokens.len() - 1].span;
+        Span {
+            start: first.start,
+            end: last.end,
+            line: first.line,
+            column: first.column,
+        }
+    }
+}
+
+fn split_lines<'t>(source: &str, tokens: &'t [Token]) -> Result<Vec<Line<'t>>, ParseError> {
+    let mut lines = Vec::new();
+    let mut line_start_byte = 0;
+    let mut first = 0;
+    for (index, token) in tokens.iter().enumerate() {
+        if !matches!(token.kind, TokenKind::Newline | TokenKind::Eof) {
+            continue;
+        }
+        if index > first {
+            let head = tokens[first].span;
+            let prefix = &source[line_start_byte..head.start];
+            if prefix.contains('\t') {
+                return Err(at_line(
+                    head.line,
+                    "tabs are not allowed in indentation",
+                    source,
+                ));
+            }
+            lines.push(Line {
+                number: head.line,
+                indent: prefix.chars().count(),
+                tokens: &tokens[first..index],
+            });
+        }
+        line_start_byte = token.span.end;
+        first = index + 1;
+    }
+    Ok(lines)
+}
+
+fn at_line(line: usize, message: &str, source: &str) -> ParseError {
+    let mut e = error(line, message);
+    e.span = Some(crate::line_span(source, line));
+    e
+}
+
+/// Marks a statement as failed because of errors already recorded inside it.
+fn suppressed() -> ParseError {
+    ParseError {
+        code: "",
+        line: 0,
+        message: String::new(),
+        span: None,
+    }
+}
+
+fn at(span: Span, message: &str) -> ParseError {
+    ParseError {
+        code: codes::PARSE_ERROR,
+        line: span.line,
+        message: message.to_owned(),
+        span: Some(span),
+    }
+}
+
+struct Parser<'s, 't> {
+    src: &'s str,
+    lines: Vec<Line<'t>>,
+    pos: usize,
+    errors: Vec<ParseError>,
+}
+
+impl<'t> Parser<'_, 't> {
+    fn line(&self) -> Option<&Line<'t>> {
+        self.lines.get(self.pos)
+    }
+
+    /// The text between two tokens on the same line.
+    fn gap(&self, a: &Token, b: &Token) -> &str {
+        self.src.get(a.span.end..b.span.start).unwrap_or("")
+    }
+
+    fn adjacent(&self, a: &Token, b: &Token) -> bool {
+        a.span.end == b.span.start
+    }
+
+    /// A separator: starts with a space; further spaces or tabs are tolerated.
+    fn spaced(&self, a: &Token, b: &Token) -> bool {
+        let gap = self.gap(a, b);
+        gap.starts_with(' ') && gap.chars().all(|c| c == ' ' || c == '\t')
+    }
+
+    /// Parses a nested block; an empty block is an error unless the block already
+    /// reported its own errors (then the statement is dropped silently, so one
+    /// mistake does not also produce "empty block").
+    fn nonempty_block(
+        &mut self,
+        indent: usize,
+        span: Span,
+        message: &str,
+    ) -> Result<Vec<Stmt>, ParseError> {
+        let before = self.errors.len();
+        let body = self.block(indent)?;
+        if body.is_empty() {
+            return Err(if self.errors.len() > before {
+                suppressed()
+            } else {
+                at(span, message)
+            });
+        }
+        Ok(body)
+    }
+
+    fn one_space(&self, a: &Token, b: &Token) -> bool {
+        self.gap(a, b) == " "
+    }
+
+    /// Parses an expression from a token slice; it must use every token.
+    fn expression(&self, tokens: &[Token], context: Span) -> Result<Expression, ParseError> {
+        let eof_at = tokens.last().map_or(context, |t| t.span);
+        if tokens.is_empty() {
+            return Err(ParseError {
+                code: codes::EXPRESSION_ERROR,
+                line: context.line,
+                message: "expected expression".into(),
+                span: Some(Span {
+                    start: context.end,
+                    end: context.end,
+                    line: context.line,
+                    column: context.column,
+                }),
+            });
+        }
+        let mut owned = tokens.to_vec();
+        owned.push(Token {
+            kind: TokenKind::Eof,
+            span: Span {
+                start: eof_at.end,
+                end: eof_at.end,
+                line: eof_at.line,
+                column: eof_at.column,
+            },
+        });
+        let mut parser = ExprParser {
+            source: self.src,
+            tokens: owned,
+            pos: 0,
+            depth: 0,
+        };
+        let expr = parser.expression(0)?;
+        if !matches!(parser.peek(), TokenKind::Eof) {
+            return Err(parser.err("unexpected token after expression"));
+        }
+        Ok(expr)
+    }
+
+    // ------------------------------------------------------------ module level
+
+    fn module(&mut self) -> Option<Module> {
+        let Some(first) = self.line() else {
+            self.errors
+                .push(error(1, "file is empty; expected `mod name`"));
+            return None;
+        };
+        let (number, indent, toks) = (first.number, first.indent, first.tokens);
+        let span = first.span();
+        if indent != 0 {
+            self.errors
+                .push(at(span, "module declaration must not be indented"));
+            return None;
+        }
+        let name = match toks {
+            [
+                Token {
+                    kind: TokenKind::Ident(kw),
+                    ..
+                },
+                rest @ ..,
+            ] if kw == "mod" => match rest {
+                [name_tok] if self.spaced(&toks[0], name_tok) => match &name_tok.kind {
+                    TokenKind::Ident(name) if valid_ident(name) => name.clone(),
+                    _ => {
+                        self.errors.push(at(span, "invalid module declaration"));
+                        return None;
+                    }
+                },
+                _ => {
+                    self.errors.push(at(span, "invalid module declaration"));
+                    return None;
+                }
+            },
+            _ => {
+                let _ = number;
+                self.errors
+                    .push(at(span, "file must start with `mod name`"));
+                return None;
+            }
+        };
+        self.pos += 1;
+
+        let mut functions = Vec::new();
+        let mut structs = Vec::new();
+        while let Some(line) = self.line() {
+            let span = line.span();
+            if line.indent != 0 {
+                self.errors
+                    .push(at(span, "function declaration must not be indented"));
+                self.skip_to_item();
+                continue;
+            }
+            let head = &line.tokens[0].kind;
+            let item_start = self.pos;
+            let result = if matches!(head, TokenKind::Ident(k) if k == "struct") {
+                self.struct_decl().map(|s| structs.push(s))
+            } else if matches!(head, TokenKind::Ident(k) if k == "fn" || k == "pub") {
+                self.function().map(|f| functions.push(f))
+            } else {
+                Err(at(span, "expected `fn name(...) -> Type` or `struct Name`"))
+            };
+            if let Err(e) = result {
+                if !e.code.is_empty() {
+                    self.errors.push(e);
+                }
+                // Resume after the failed item, however far parsing got into it.
+                self.pos = item_start;
+                self.skip_to_item();
+            }
+        }
+        if functions.is_empty() && self.errors.is_empty() {
+            self.errors.push(at_line(
+                number,
+                "module must contain at least one function",
+                self.src,
+            ));
+        }
+        Some(Module {
+            name,
+            structs,
+            functions,
+        })
+    }
+
+    /// Skips the current line and everything up to the next top-level item.
+    fn skip_to_item(&mut self) {
+        self.pos += 1;
+        while let Some(line) = self.line() {
+            let is_item = line.indent == 0
+                && matches!(&line.tokens[0].kind, TokenKind::Ident(k) if k == "fn" || k == "pub" || k == "struct");
+            if is_item {
+                break;
+            }
+            self.pos += 1;
+        }
+    }
+
+    fn struct_decl(&mut self) -> Result<StructDef, ParseError> {
+        let line = &self.lines[self.pos];
+        let span = line.span();
+        let name = match line.tokens {
+            [kw, name_tok] if self.spaced(kw, name_tok) => match &name_tok.kind {
+                TokenKind::Ident(name) if valid_ident(name) => name.clone(),
+                _ => return Err(at(span, "invalid struct name")),
+            },
+            _ => return Err(at(span, "invalid struct name")),
+        };
+        let number = line.number;
+        self.pos += 1;
+        let mut fields: Vec<Parameter> = Vec::new();
+        while let Some(field_line) = self.line() {
+            if field_line.indent == 0 {
+                break;
+            }
+            let field_span = field_line.span();
+            if field_line.indent != 2 {
+                return Err(at(
+                    field_span,
+                    "struct fields use exactly two leading spaces",
+                ));
+            }
+            let toks = field_line.tokens;
+            let shape_error = || at(field_span, "each field is written `name: Type`");
+            let (field_name, ty) = match toks {
+                [name_tok, colon, ty @ ..]
+                    if matches!(colon.kind, TokenKind::Colon)
+                        && self.adjacent(name_tok, colon)
+                        && !ty.is_empty()
+                        && self.spaced(colon, &ty[0]) =>
+                {
+                    let TokenKind::Ident(field_name) = &name_tok.kind else {
+                        return Err(shape_error());
+                    };
+                    if !valid_ident(field_name) {
+                        return Err(shape_error());
+                    }
+                    (field_name.clone(), self.whole_type(ty, field_span)?)
+                }
+                _ => return Err(shape_error()),
+            };
+            if fields.iter().any(|f| f.name == field_name) {
+                return Err(at(field_span, &format!("duplicate field `{field_name}`")));
+            }
+            fields.push(Parameter {
+                name: field_name,
+                ty,
+            });
+            self.pos += 1;
+        }
+        if fields.is_empty() {
+            return Err(at(span, "a struct needs at least one field"));
+        }
+        Ok(StructDef {
+            name,
+            line: number,
+            fields,
+        })
+    }
+
+    // ------------------------------------------------------------------ types
+
+    /// Parses one type starting at `tokens[i]`; tokens of a type are adjacent.
+    fn parse_type(&self, tokens: &[Token], i: usize) -> Option<(String, usize)> {
+        let tok = tokens.get(i)?;
+        match &tok.kind {
+            TokenKind::LParen => {
+                let close = tokens.get(i + 1)?;
+                (matches!(close.kind, TokenKind::RParen) && self.adjacent(tok, close))
+                    .then(|| ("()".to_owned(), i + 2))
+            }
+            TokenKind::Ident(name) if name == "list" => {
+                let open = tokens.get(i + 1)?;
+                if !matches!(open.kind, TokenKind::Lt) || !self.adjacent(tok, open) {
+                    return Some((name.clone(), i + 1));
+                }
+                if !self.adjacent(open, tokens.get(i + 2)?) {
+                    return None;
+                }
+                let (inner, next) = self.parse_type(tokens, i + 2)?;
+                let close = tokens.get(next)?;
+                (matches!(close.kind, TokenKind::Gt) && self.adjacent(&tokens[next - 1], close))
+                    .then(|| (format!("list<{inner}>"), next + 1))
+            }
+            TokenKind::Ident(name) => Some((name.clone(), i + 1)),
+            _ => None,
+        }
+    }
+
+    /// A type that must use every token in `tokens`.
+    fn whole_type(&self, tokens: &[Token], span: Span) -> Result<String, ParseError> {
+        match self.parse_type(tokens, 0) {
+            Some((ty, end)) if end == tokens.len() => Ok(ty),
+            _ => Err(at(span, "invalid type")),
+        }
+    }
+
+    // --------------------------------------------------------------- functions
+
+    fn function(&mut self) -> Result<Function, ParseError> {
+        let line = &self.lines[self.pos];
+        let span = line.span();
+        let number = line.number;
+        let toks = line.tokens;
+        let header_error = || at(span, "expected function declaration `fn name(...) -> Type`");
+
+        let mut i = 0;
+        let mut public = false;
+        if matches!(&toks[0].kind, TokenKind::Ident(k) if k == "pub") {
+            public = true;
+            let fn_tok = toks.get(1).ok_or_else(header_error)?;
+            if !matches!(&fn_tok.kind, TokenKind::Ident(k) if k == "fn")
+                || !self.one_space(&toks[0], fn_tok)
+            {
+                return Err(header_error());
+            }
+            i = 1;
+        }
+        let name_tok = toks.get(i + 1).ok_or_else(header_error)?;
+        if !self.one_space(&toks[i], name_tok) {
+            return Err(header_error());
+        }
+        let TokenKind::Ident(fn_name) = &name_tok.kind else {
+            return Err(at(span, "invalid function name"));
+        };
+        if !valid_ident(fn_name) {
+            return Err(at(span, "invalid function name"));
+        }
+        let open = toks
+            .get(i + 2)
+            .filter(|t| matches!(t.kind, TokenKind::LParen) && self.adjacent(name_tok, t))
+            .ok_or_else(|| at(span, "expected `(` after function name"))?;
+        let _ = open;
+        let mut j = i + 3;
+
+        // Parameters: `name: Type` separated by `, `; no spaces around names.
+        let mut parameters: Vec<Parameter> = Vec::new();
+        let param_error = |m: &str| at(span, m);
+        let empty_params = toks
+            .get(i + 3)
+            .is_some_and(|t| matches!(t.kind, TokenKind::RParen));
+        if !empty_params
+            && let Some(close) = toks.iter().position(|t| matches!(t.kind, TokenKind::Arrow))
+            && self.src[toks[i + 2].span.end..toks[close].span.start].contains('\t')
+        {
+            return Err(param_error("tabs are not allowed in parameter separators"));
+        }
+        if toks
+            .get(j)
+            .is_some_and(|t| matches!(t.kind, TokenKind::RParen))
+        {
+            j += 1;
+        } else {
+            loop {
+                let name_tok = toks
+                    .get(j)
+                    .ok_or_else(|| param_error("expected `)` in function signature"))?;
+                if !self.adjacent(&toks[j - 1], name_tok) && j == i + 3 {
+                    return Err(param_error(
+                        "parameter name must not contain surrounding spaces",
+                    ));
+                }
+                let TokenKind::Ident(param_name) = &name_tok.kind else {
+                    return Err(param_error(
+                        "invalid parameter name or missing parameter type",
+                    ));
+                };
+                let colon = toks
+                    .get(j + 1)
+                    .filter(|t| matches!(t.kind, TokenKind::Colon))
+                    .ok_or_else(|| param_error("each parameter requires `name: Type`"))?;
+                if !self.adjacent(name_tok, colon) {
+                    return Err(param_error(
+                        "parameter name must not contain surrounding spaces",
+                    ));
+                }
+                let ty_start = toks.get(j + 2).ok_or_else(|| {
+                    param_error("invalid parameter name or missing parameter type")
+                })?;
+                if !self.spaced(colon, ty_start) {
+                    return Err(param_error(
+                        "parameter type requires a space after `:` and none before `,`",
+                    ));
+                }
+                let (ty, next) = self.parse_type(toks, j + 2).ok_or_else(|| {
+                    param_error("invalid parameter name or missing parameter type")
+                })?;
+                if !valid_ident(param_name) {
+                    return Err(param_error(
+                        "invalid parameter name or missing parameter type",
+                    ));
+                }
+                if parameters.iter().any(|p| p.name == *param_name) {
+                    return Err(param_error("duplicate parameter name"));
+                }
+                parameters.push(Parameter {
+                    name: param_name.clone(),
+                    ty,
+                });
+                let after = toks
+                    .get(next)
+                    .ok_or_else(|| param_error("expected `)` in function signature"))?;
+                if !self.adjacent(&toks[next - 1], after) {
+                    return Err(param_error(
+                        "parameter type requires a space after `:` and none before `,`",
+                    ));
+                }
+                match after.kind {
+                    TokenKind::Comma => {
+                        let following = toks
+                            .get(next + 1)
+                            .ok_or_else(|| param_error("expected `)` in function signature"))?;
+                        if !self.spaced(after, following) {
+                            return Err(param_error("parameters after `,` require a space"));
+                        }
+                        j = next + 1;
+                    }
+                    TokenKind::RParen => {
+                        j = next + 1;
+                        break;
+                    }
+                    _ => return Err(param_error("expected `)` in function signature")),
+                }
+            }
+        }
+
+        // `) -> T` or `) -> T | err(A, B)`
+        let arrow = toks
+            .get(j)
+            .filter(|t| {
+                let gap = self.gap(&toks[j - 1], t);
+                matches!(t.kind, TokenKind::Arrow)
+                    && !gap.is_empty()
+                    && gap.chars().all(|c| c == ' ')
+            })
+            .ok_or_else(|| at(span, "function signature must use `) -> ReturnType`"))?;
+        let ty_tok = toks
+            .get(j + 1)
+            .ok_or_else(|| at(span, "return type is missing"))?;
+        if !self.spaced(arrow, ty_tok) {
+            return Err(at(span, "function signature must use `) -> ReturnType`"));
+        }
+        let (return_type, after_ty) = self
+            .parse_type(toks, j + 1)
+            .ok_or_else(|| at(span, "return type is missing"))?;
+        let errors = self.error_list(&toks[after_ty - 1..], span)?;
+
+        self.pos += 1;
+        let (requires, ensures) = self.sections(fn_name, number, span)?;
+        // `sections` leaves the cursor on the `body:` line.
+        let body_span = self.lines[self.pos].span();
+        self.pos += 1;
+        let body = self.nonempty_block(
+            4,
+            body_span,
+            "function body must contain at least one supported statement",
+        )?;
+        if let Some(next) = self.line() {
+            let is_item = next.indent == 0
+                && matches!(&next.tokens[0].kind, TokenKind::Ident(k) if k == "fn" || k == "pub" || k == "struct");
+            if !is_item {
+                return Err(at(
+                    next.span(),
+                    "unexpected content outside a function body",
+                ));
+            }
+        }
+        let signature = self.src[span.start..span.end].to_owned();
+        Ok(Function {
+            name: fn_name.clone(),
+            public,
+            signature,
+            line: number,
+            parameters,
+            return_type,
+            errors,
+            requires,
+            ensures,
+            body,
+        })
+    }
+
+    /// `tokens[0]` is the last token of the return type; the rest is an optional
+    /// ` | err(A, B)`.
+    fn error_list(&self, tokens: &[Token], span: Span) -> Result<Vec<String>, ParseError> {
+        let shape = || {
+            at(
+                span,
+                "fallible return type must be written `T | err(ErrorA, ErrorB)`",
+            )
+        };
+        let rest = &tokens[1..];
+        if rest.is_empty() {
+            return Ok(Vec::new());
+        }
+        let [pipe, err_kw, open, inner @ .., close] = rest else {
+            return Err(if matches!(rest[0].kind, TokenKind::Pipe) {
+                shape()
+            } else {
+                at(
+                    span,
+                    "unexpected text after return type; fallible returns use `T | err(ErrorA)`",
+                )
+            });
+        };
+        if !matches!(pipe.kind, TokenKind::Pipe) {
+            return Err(at(
+                span,
+                "unexpected text after return type; fallible returns use `T | err(ErrorA)`",
+            ));
+        }
+        let before_pipe = self.gap(&tokens[0], pipe);
+        if !before_pipe.ends_with(' ')
+            || !before_pipe.chars().all(|c| c == ' ' || c == '\t')
+            || !self.spaced(pipe, err_kw)
+            || !matches!(&err_kw.kind, TokenKind::Ident(k) if k == "err")
+            || !matches!(open.kind, TokenKind::LParen)
+            || !self.adjacent(err_kw, open)
+            || !matches!(close.kind, TokenKind::RParen)
+        {
+            return Err(shape());
+        }
+        let mut names: Vec<String> = Vec::new();
+        let mut expect_name = true;
+        for (index, tok) in inner.iter().enumerate() {
+            match &tok.kind {
+                TokenKind::Ident(name) if expect_name => {
+                    if !valid_ident(name) {
+                        return Err(at(span, &format!("invalid error name `{name}`")));
+                    }
+                    if irq_ast::TRAPS.contains(&name.as_str()) {
+                        return Err(at(
+                            span,
+                            &format!(
+                                "`{name}` is a runtime trap and cannot be declared as an error"
+                            ),
+                        ));
+                    }
+                    if names.contains(name) {
+                        return Err(at(span, &format!("duplicate error name `{name}`")));
+                    }
+                    names.push(name.clone());
+                    expect_name = false;
+                }
+                TokenKind::Comma if !expect_name => {
+                    let next = inner.get(index + 1).unwrap_or(close);
+                    if !self.spaced(tok, next) {
+                        return Err(at(span, "error names after `,` require a space"));
+                    }
+                    expect_name = true;
+                }
+                TokenKind::Ident(name) => {
+                    return Err(at(span, &format!("invalid error name `{name}`")));
+                }
+                _ => return Err(at(span, "invalid error name ``")),
+            }
+        }
+        if expect_name {
+            return Err(at(span, "invalid error name ``"));
+        }
+        Ok(names)
+    }
+
+    /// Optional `reads/writes/requires/ensures` lines in order, then `body:`.
+    /// Leaves the cursor on the `body:` line.
+    fn sections(
+        &mut self,
+        fn_name: &str,
+        fn_line: usize,
+        fn_span: Span,
+    ) -> Result<(Expression, Expression), ParseError> {
+        let mut requires = Expression::Boolean(true);
+        let mut ensures = Expression::Boolean(true);
+        let mut seen: Vec<&str> = Vec::new();
+        loop {
+            let Some(line) = self.line() else {
+                return Err(at(
+                    fn_span,
+                    &format!("function `{fn_name}` is missing `body:` section"),
+                ));
+            };
+            let span = line.span();
+            let toks = line.tokens;
+            let key = match (&toks[0].kind, toks.get(1)) {
+                (TokenKind::Ident(k), Some(colon))
+                    if matches!(colon.kind, TokenKind::Colon)
+                        && self.adjacent(&toks[0], colon)
+                        && matches!(
+                            k.as_str(),
+                            "reads" | "writes" | "requires" | "ensures" | "body"
+                        ) =>
+                {
+                    Some(k.as_str())
+                }
+                _ => None,
+            };
+            if line.indent == 0 {
+                let _ = fn_line;
+                return Err(at(
+                    fn_span,
+                    &format!("function `{fn_name}` is missing `body:` section"),
+                ));
+            }
+            let Some(key) = key else {
+                return Err(at(
+                    span,
+                    "expected a signature section (`reads:`, `writes:`, `requires:`, `ensures:`) or `body:`",
+                ));
+            };
+            if line.indent != 2 {
+                return Err(at(
+                    span,
+                    "function signature sections must use exactly two leading spaces",
+                ));
+            }
+            if seen.contains(&key) {
+                return Err(at(span, &format!("duplicate `{key}:` section")));
+            }
+            let rank = |k: &str| match k {
+                "reads" => 1,
+                "writes" => 2,
+                "requires" => 3,
+                "ensures" => 4,
+                _ => 5,
+            };
+            if seen.last().is_some_and(|last| rank(last) > rank(key)) {
+                return Err(at(span, "function sections are out of order"));
+            }
+            seen.push(key);
+            let value = &toks[2..];
+            match key {
+                "reads" | "writes" => {
+                    if !matches!(value, [Token { kind: TokenKind::Ident(v), .. }] if v == "none") {
+                        return Err(at(
+                            span,
+                            "IRQ 0.1 permits only `none` in reads/writes sections",
+                        ));
+                    }
+                }
+                "requires" | "ensures" => {
+                    let parsed = self.expression(value, toks[1].span)?;
+                    if key == "requires" {
+                        requires = parsed;
+                    } else {
+                        ensures = parsed;
+                    }
+                }
+                _ => {
+                    if !value.is_empty() {
+                        return Err(at(span, "`body:` section header must be empty"));
+                    }
+                    return Ok((requires, ensures));
+                }
+            }
+            self.pos += 1;
+        }
+    }
+
+    // ------------------------------------------------------------------ blocks
+
+    /// Parses statements at exactly `indent` spaces until a shallower line.
+    /// Malformed statements are recorded and skipped with their nested lines.
+    fn block(&mut self, indent: usize) -> Result<Vec<Stmt>, ParseError> {
+        if indent > 4 + MAX_BLOCK_DEPTH * 2 {
+            let line = self.line().map_or(1, |l| l.number);
+            return Err(ParseError {
+                code: codes::NESTING_LIMIT,
+                line,
+                message: format!("block nesting exceeds the {MAX_BLOCK_DEPTH} level limit"),
+                span: Some(crate::line_span(self.src, line)),
+            });
+        }
+        let mut statements = Vec::new();
+        while let Some(line) = self.line() {
+            if line.indent < indent {
+                break;
+            }
+            let span = line.span();
+            if line.indent > indent {
+                self.errors.push(at(span, "unexpected indentation level"));
+                self.skip_nested(indent);
+                continue;
+            }
+            let statement_start = self.pos;
+            match self.statement(indent) {
+                Ok(stmt) => statements.push(stmt),
+                Err(e) => {
+                    // Resume after the failed statement and its nested lines.
+                    self.pos = statement_start;
+                    if e.code == codes::NESTING_LIMIT {
+                        return Err(e);
+                    }
+                    if !e.code.is_empty() {
+                        self.errors.push(e);
+                    }
+                    // Skip the statement, its block, and any else/arm lines of it.
+                    self.skip_nested(indent);
+                    while let Some(next) = self.line() {
+                        let continues = next.indent == indent
+                            && matches!(&next.tokens[0].kind, TokenKind::Ident(k) if k == "else");
+                        if !continues {
+                            break;
+                        }
+                        self.skip_nested(indent);
+                    }
+                }
+            }
+        }
+        Ok(statements)
+    }
+
+    /// Skips the current line and every following line deeper than `indent`.
+    fn skip_nested(&mut self, indent: usize) {
+        self.pos += 1;
+        while self.line().is_some_and(|l| l.indent > indent) {
+            self.pos += 1;
+        }
+    }
+
+    fn statement(&mut self, indent: usize) -> Result<Stmt, ParseError> {
+        let line = &self.lines[self.pos];
+        let span = line.span();
+        let number = line.number;
+        let toks = line.tokens;
+        let head = match &toks[0].kind {
+            TokenKind::Ident(k) => k.as_str(),
+            _ => "",
+        };
+        let ends_with_colon = matches!(toks[toks.len() - 1].kind, TokenKind::Colon);
+        let header = |k: &str| head == k && toks.len() > 1 && self.spaced(&toks[0], &toks[1]);
+        let kind = if head == "else" {
+            return Err(at(
+                span,
+                "`else` without a matching `if` at the same indentation",
+            ));
+        } else if header("if") && ends_with_colon {
+            self.if_statement(indent)?
+        } else if header("while") && ends_with_colon {
+            let condition = self.expression(&toks[1..toks.len() - 1], toks[0].span)?;
+            self.pos += 1;
+            let body = self.nonempty_block(indent + 2, span, "while body must not be empty")?;
+            Statement::While { condition, body }
+        } else if header("for") && ends_with_colon {
+            self.for_statement(indent)?
+        } else if header("match") && ends_with_colon {
+            self.match_statement(indent)?
+        } else if matches!(head, "if" | "while" | "for" | "match") && !ends_with_colon {
+            return Err(at(
+                span,
+                &format!("expected `:` at the end of the `{head}` line"),
+            ));
+        } else {
+            self.pos += 1;
+            self.simple(toks, span)?
+        };
+        Ok(Stmt {
+            line: number,
+            span: (span.start, span.end),
+            kind,
+        })
+    }
+
+    fn if_statement(&mut self, indent: usize) -> Result<Statement, ParseError> {
+        let line = &self.lines[self.pos];
+        let toks = line.tokens;
+        let span = line.span();
+        // `if` or the `if` of `else if`.
+        let start = if matches!(&toks[0].kind, TokenKind::Ident(k) if k == "else") {
+            2
+        } else {
+            1
+        };
+        let condition = self.expression(&toks[start..toks.len() - 1], toks[start - 1].span)?;
+        self.pos += 1;
+        let then_body = self.nonempty_block(indent + 2, span, "if branch must not be empty")?;
+        let mut else_body = Vec::new();
+        if let Some(next) = self.line()
+            && next.indent == indent
+            && matches!(&next.tokens[0].kind, TokenKind::Ident(k) if k == "else")
+        {
+            let else_span = next.span();
+            let else_line = next.number;
+            let nt = next.tokens;
+            if nt.len() == 2
+                && matches!(nt[1].kind, TokenKind::Colon)
+                && self.adjacent(&nt[0], &nt[1])
+            {
+                self.pos += 1;
+                else_body =
+                    self.nonempty_block(indent + 2, else_span, "else branch must not be empty")?;
+            } else if nt.len() > 3
+                && matches!(&nt[1].kind, TokenKind::Ident(k) if k == "if")
+                && self.one_space(&nt[0], &nt[1])
+                && self.spaced(&nt[1], &nt[2])
+                && matches!(nt[nt.len() - 1].kind, TokenKind::Colon)
+            {
+                let nested = self.if_statement(indent)?;
+                else_body.push(Stmt {
+                    line: else_line,
+                    span: (else_span.start, else_span.end),
+                    kind: nested,
+                });
+            }
+        }
+        Ok(Statement::If {
+            condition,
+            then_body,
+            else_body,
+        })
+    }
+
+    fn for_statement(&mut self, indent: usize) -> Result<Statement, ParseError> {
+        let line = &self.lines[self.pos];
+        let toks = line.tokens;
+        let span = line.span();
+        let shape = || at(span, "a for loop is written `for name in list:`");
+        let binding = match &toks[1].kind {
+            TokenKind::Ident(name) => name.clone(),
+            _ => return Err(shape()),
+        };
+        let in_kw = toks.get(2).ok_or_else(shape)?;
+        let before_in = self.gap(&toks[1], in_kw);
+        if !matches!(&in_kw.kind, TokenKind::Ident(k) if k == "in")
+            || !before_in.ends_with(' ')
+            || !before_in.chars().all(|c| c == ' ' || c == '\t')
+        {
+            return Err(shape());
+        }
+        if !valid_ident(&binding) {
+            return Err(at(span, "invalid loop variable name"));
+        }
+        if toks.len() < 5 || !self.spaced(in_kw, &toks[3]) {
+            return Err(shape());
+        }
+        let iterable = self.expression(&toks[3..toks.len() - 1], in_kw.span)?;
+        self.pos += 1;
+        let body = self.nonempty_block(indent + 2, span, "for body must not be empty")?;
+        Ok(Statement::For {
+            binding,
+            iterable,
+            body,
+        })
+    }
+
+    fn match_statement(&mut self, indent: usize) -> Result<Statement, ParseError> {
+        let line = &self.lines[self.pos];
+        let toks = line.tokens;
+        let span = line.span();
+        let scrutinee = self.expression(&toks[1..toks.len() - 1], toks[0].span)?;
+        self.pos += 1;
+        let ok_binding = self.arm_header(indent + 2, "ok", span)?;
+        self.pos += 1;
+        let ok_body = self.nonempty_block(indent + 4, span, "`ok(...)` arm must not be empty")?;
+        let err_binding = self.arm_header(indent + 2, "err", span)?;
+        let err_span = self.lines[self.pos].span();
+        self.pos += 1;
+        let err_body =
+            self.nonempty_block(indent + 4, err_span, "`err(...)` arm must not be empty")?;
+        Ok(Statement::Match {
+            scrutinee,
+            ok_binding,
+            ok_body,
+            err_binding,
+            err_body,
+        })
+    }
+
+    /// `ok(name):` / `err(name):`, written without spaces.
+    fn arm_header(&self, indent: usize, arm: &str, match_span: Span) -> Result<String, ParseError> {
+        let Some(line) = self.line() else {
+            return Err(at(
+                match_span,
+                &format!("match requires an `{arm}(name):` arm"),
+            ));
+        };
+        let span = line.span();
+        let t = line.tokens;
+        let shaped = t.len() == 5
+            && matches!(&t[0].kind, TokenKind::Ident(k) if k == arm)
+            && matches!(t[1].kind, TokenKind::LParen)
+            && matches!(t[3].kind, TokenKind::RParen)
+            && matches!(t[4].kind, TokenKind::Colon)
+            && t.windows(2).all(|w| self.adjacent(&w[0], &w[1]));
+        match (&t.get(2).map(|x| &x.kind), shaped) {
+            (Some(TokenKind::Ident(name)), true) if line.indent == indent && valid_ident(name) => {
+                Ok(name.clone())
+            }
+            (_, true) if line.indent != indent => Err(at(
+                span,
+                &format!("`{arm}(name):` arm must be indented {indent} spaces"),
+            )),
+            _ => Err(at(
+                span,
+                &format!("match requires an `{arm}(name):` arm here (ok first, then err)"),
+            )),
+        }
+    }
+
+    // --------------------------------------------------------- simple statements
+
+    fn simple(&self, toks: &[Token], span: Span) -> Result<Statement, ParseError> {
+        let head = match &toks[0].kind {
+            TokenKind::Ident(k) => k.as_str(),
+            _ => "",
+        };
+        if toks.len() == 1 && head == "break" {
+            return Ok(Statement::Break);
+        }
+        if toks.len() == 1 && head == "continue" {
+            return Ok(Statement::Continue);
+        }
+        if head == "return" && toks.len() > 1 && self.spaced(&toks[0], &toks[1]) {
+            return Ok(Statement::Return(
+                self.expression(&toks[1..], toks[0].span)?,
+            ));
+        }
+        if head == "let" && toks.len() > 1 && self.spaced(&toks[0], &toks[1]) {
+            return self.let_statement(toks, span);
+        }
+        let eq = toks.iter().position(|t| matches!(t.kind, TokenKind::Eq));
+        if let Some(eq) = eq {
+            let target = &toks[..eq];
+            let value = &toks[eq + 1..];
+            // `name = value`
+            if let [
+                Token {
+                    kind: TokenKind::Ident(name),
+                    ..
+                },
+            ] = target
+                && valid_ident(name)
+            {
+                return Ok(Statement::Assign {
+                    name: name.clone(),
+                    value: self.expression(value, toks[eq].span)?,
+                });
+            }
+            // `name.field.field = value`
+            if target.len() >= 3 && target.len() % 2 == 1 {
+                let mut names = Vec::new();
+                let mut well_formed = true;
+                for (index, tok) in target.iter().enumerate() {
+                    match (&tok.kind, index % 2) {
+                        (TokenKind::Ident(n), 0) if valid_ident(n) => names.push(n.clone()),
+                        (TokenKind::Dot, 1) => {}
+                        _ => well_formed = false,
+                    }
+                }
+                if well_formed {
+                    let name = names.remove(0);
+                    return Ok(Statement::SetField {
+                        name,
+                        path: names,
+                        value: self.expression(value, toks[eq].span)?,
+                    });
+                }
+            }
+        }
+        Err(at(span, "unsupported statement in current parser subset"))
+    }
+
+    fn let_statement(&self, toks: &[Token], span: Span) -> Result<Statement, ParseError> {
+        let mut i = 1;
+        let mut mutable = false;
+        if matches!(&toks[1].kind, TokenKind::Ident(k) if k == "mut")
+            && toks.len() > 2
+            && self.spaced(&toks[1], &toks[2])
+        {
+            mutable = true;
+            i = 2;
+        }
+        // `list<i64>= []` lexes its `>=` as one token: split it back into `>` `=`.
+        let mut split_ge: Vec<Token>;
+        let mut toks = toks;
+        if let Some(ge) = toks.iter().position(|t| matches!(t.kind, TokenKind::Ge))
+            && !toks[..ge].iter().any(|t| matches!(t.kind, TokenKind::Eq))
+        {
+            let ge_span = toks[ge].span;
+            split_ge = toks.to_vec();
+            split_ge[ge] = Token {
+                kind: TokenKind::Gt,
+                span: Span {
+                    end: ge_span.start + 1,
+                    ..ge_span
+                },
+            };
+            split_ge.insert(
+                ge + 1,
+                Token {
+                    kind: TokenKind::Eq,
+                    span: Span {
+                        start: ge_span.start + 1,
+                        column: ge_span.column + 1,
+                        ..ge_span
+                    },
+                },
+            );
+            toks = &split_ge;
+        }
+        let Some(eq) = toks.iter().position(|t| matches!(t.kind, TokenKind::Eq)) else {
+            return Err(at(span, "expected `=` in let declaration"));
+        };
+        let target = &toks[i..eq];
+        let Some(colon) = target
+            .iter()
+            .position(|t| matches!(t.kind, TokenKind::Colon))
+        else {
+            return Err(at(span, "let declaration requires an explicit type"));
+        };
+        let name = match &target[..colon] {
+            [
+                Token {
+                    kind: TokenKind::Ident(name),
+                    ..
+                },
+            ] if valid_ident(name) => name.clone(),
+            _ => return Err(at(span, "invalid let name or missing type")),
+        };
+        let ty_tokens = &target[colon + 1..];
+        if ty_tokens.is_empty() {
+            return Err(at(span, "invalid let name or missing type"));
+        }
+        let ty = match self.parse_type(ty_tokens, 0) {
+            Some((ty, end)) if end == ty_tokens.len() => ty,
+            // Unknown spellings are reported by the type checker, as before.
+            _ => self.src[ty_tokens[0].span.start..ty_tokens[ty_tokens.len() - 1].span.end]
+                .to_owned(),
+        };
+        let value = self.expression(&toks[eq + 1..], toks[eq].span)?;
+        Ok(Statement::Let {
+            name,
+            mutable,
+            ty,
+            value,
+        })
+    }
+}

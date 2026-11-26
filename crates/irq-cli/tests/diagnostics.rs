@@ -365,3 +365,62 @@ fn fixes_are_reported_and_irq_fix_applies_them_until_the_program_checks() {
     assert!(irq_check::check(&module).is_ok());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn reports_independent_parse_errors_together_without_cascades() {
+    let dir = std::env::temp_dir().join(format!("irq_multi_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("multi.irq");
+    std::fs::write(
+        &path,
+        "mod multi\n\nfn a() -> i32\n  body:\n    let x: i32 = (1 +\n\nfn b() -> i32\n  body:\n    if true\n      return 2\n    return 3\n\nfn c() -> i32\n  body:\n    return 3\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .arg("check")
+        .arg(&path)
+        .output()
+        .unwrap();
+    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let diagnostics = response["diagnostics"].as_array().unwrap();
+    let summary: Vec<(u64, &str)> = diagnostics
+        .iter()
+        .map(|d| {
+            (
+                d["labels"][0]["line"].as_u64().unwrap(),
+                d["message"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    // Two independent errors; fn a's now-empty body is not reported as a third.
+    assert_eq!(
+        summary,
+        vec![
+            (5, "expected expression"),
+            (9, "expected `:` at the end of the `if` line"),
+        ]
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn type_error_label_covers_exactly_the_statement() {
+    let dir = std::env::temp_dir().join(format!("irq_stmt_span_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("span.irq");
+    let source =
+        "mod span\nfn f(x: i32) -> i32\n  body:\n    let y: i32 = x\n    y = 4\n    return y\n";
+    std::fs::write(&path, source).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .arg("check")
+        .arg(&path)
+        .output()
+        .unwrap();
+    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let label = &response["diagnostics"][0]["labels"][0];
+    let start = source.find("y = 4").unwrap();
+    assert_eq!(label["start"], start);
+    assert_eq!(label["end"], start + "y = 4".len());
+    assert_eq!(label["column"], 5);
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -45,11 +45,22 @@ pub struct Parameter {
     pub ty: String,
 }
 
-/// A statement with the 1-based source line it starts on (used for diagnostics).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A statement with its source position (used for diagnostics).
+#[derive(Debug, Clone, Eq)]
 pub struct Stmt {
+    /// 1-based line the statement starts on.
     pub line: usize,
+    /// UTF-8 byte range of the statement's first line (its header for compound
+    /// statements); `(0, 0)` when unknown.
+    pub span: (usize, usize),
     pub kind: Statement,
+}
+
+/// Statements compare by meaning and line; the byte span is position metadata.
+impl PartialEq for Stmt {
+    fn eq(&self, other: &Self) -> bool {
+        self.line == other.line && self.kind == other.kind
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -82,22 +82,27 @@ fn main() -> ExitCode {
         return apply_fixes(&source);
     }
 
-    let module = match irq_parser::parse(&source) {
+    let module = match irq_parser::parse_all(&source) {
         Ok(module) => module,
-        Err(error) => {
-            let diagnostic = Diagnostic::error(error.code, "parse_error", error.message);
-            let diagnostic = match error.span {
-                Some(span) => diagnostic.with_label(Label::primary(
-                    file_id,
-                    ByteSpan {
-                        start: span.start,
-                        end: span.end,
-                    },
-                    "here",
-                )),
-                None => add_line_label(diagnostic, &sources, file_id, error.line),
-            };
-            emit_error(&[diagnostic], &sources);
+        Err(errors) => {
+            let diagnostics: Vec<_> = errors
+                .into_iter()
+                .map(|error| {
+                    let diagnostic = Diagnostic::error(error.code, "parse_error", error.message);
+                    match error.span {
+                        Some(span) => diagnostic.with_label(Label::primary(
+                            file_id,
+                            ByteSpan {
+                                start: span.start,
+                                end: span.end,
+                            },
+                            "here",
+                        )),
+                        None => add_line_label(diagnostic, &sources, file_id, error.line),
+                    }
+                })
+                .collect();
+            emit_error(&diagnostics, &sources);
             return ExitCode::FAILURE;
         }
     };
@@ -118,9 +123,14 @@ fn main() -> ExitCode {
                     .iter()
                     .find(|f| f.name == error.function)
                     .map(|f| f.line);
-                match error.line.or(function_line) {
-                    Some(line) => add_line_label(diagnostic, &sources, file_id, line),
-                    None => diagnostic,
+                match (error.span, error.line.or(function_line)) {
+                    (Some((start, end)), _) => diagnostic.with_label(Label::primary(
+                        file_id,
+                        ByteSpan { start, end },
+                        "here",
+                    )),
+                    (None, Some(line)) => add_line_label(diagnostic, &sources, file_id, line),
+                    (None, None) => diagnostic,
                 }
             })
             .collect();
@@ -251,9 +261,14 @@ fn check_project(root: &str) -> ExitCode {
                         .iter()
                         .find(|f| f.name == error.function)
                         .map(|f| f.line);
-                    match error.line.or(function_line) {
-                        Some(line) => add_line_label(diagnostic, &sources, file_id, line),
-                        None => diagnostic,
+                    match (error.span, error.line.or(function_line)) {
+                        (Some((start, end)), _) => diagnostic.with_label(Label::primary(
+                            file_id,
+                            ByteSpan { start, end },
+                            "here",
+                        )),
+                        (None, Some(line)) => add_line_label(diagnostic, &sources, file_id, line),
+                        (None, None) => diagnostic,
                     }
                 }));
             }

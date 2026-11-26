@@ -15,6 +15,8 @@ pub struct CheckError {
     pub message: String,
     /// 1-based line of the offending statement; `None` for signature-level errors.
     pub line: Option<usize>,
+    /// UTF-8 byte range of the offending statement, when known.
+    pub span: Option<(usize, usize)>,
     /// A safe, mechanical edit that resolves this error, when one is obvious.
     pub fix: Option<CheckFix>,
 }
@@ -310,6 +312,7 @@ fn struct_error(name: &str, line: usize, code: &'static str, message: String) ->
         function: name.to_owned(),
         message,
         line: Some(line),
+        span: None,
         fix: None,
     }
 }
@@ -446,7 +449,12 @@ fn check_block(
         kill_facts(ctx, std::slice::from_ref(stmt));
         // Nested blocks label their own errors first; the rest belong to this statement.
         for error in &mut errors[first_new_error..] {
-            error.line.get_or_insert(stmt.line);
+            if error.line.is_none() {
+                error.line = Some(stmt.line);
+                if stmt.span != (0, 0) {
+                    error.span = Some(stmt.span);
+                }
+            }
         }
         if returns {
             return true;
@@ -1110,6 +1118,7 @@ fn err(code: &'static str, f: &Function, message: String) -> CheckError {
         function: f.name.clone(),
         message,
         line: None,
+        span: None,
         fix: None,
     }
 }

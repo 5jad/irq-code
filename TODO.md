@@ -67,10 +67,12 @@
 
 ## المرحلة E — Parser مبني على tokens
 
-- [ ] استبدال الـparser السطري (قص نصوص) بـrecursive descent على tokens، مع الإبقاء على اختبارات التوافق الحالية.
-- [ ] spans لكل عقدة AST.
-- [ ] استرداد من الأخطاء وعرض عدة أخطاء مستقلة في الدورة الواحدة.
-- [ ] fuzz مستمر (cargo-fuzz) بدل smoke الحتمي.
+- [x] parser مبني على tokens (`crates/irq-parser/src/structure.rs`) بدل قص النصوص. كل الاختبارات السابقة تنجح دون تعديل.
+- [x] **اختبار تفاضلي** مع الـparser القديم (محفوظ في `legacy.rs` كـoracle للاختبارات فقط): ASTs متطابقة على كل البرامج، و0 اختلاف في القبول/الرفض على 6,000 mutant في CI. وفي تشغيلات عميقة: 220,000 mutant بسبع seeds مختلفة. الاختلاف الوحيد المقصود أن أسماء الأنواع المشوهة تُرفض الآن عند التحليل بدل الفاحص.
+- [x] استرداد من الأخطاء: أخطاء مستقلة متعددة في الدورة الواحدة، دون أخطاء متسلسلة مثل «جسم فارغ» بسبب خطأ داخله.
+- [x] spans للجمل: كل خطأ فاحص يحمل نطاق بايتات الجملة بالضبط (العمود والبداية والنهاية).
+- [ ] spans لكل عقدة تعبير، كي يشير الخطأ إلى جزء التعبير المسبب. التعابير ما زالت بلا مواقع داخل الـAST.
+- [ ] fuzz مستمر بـcargo-fuzz. يحتاج Rust nightly، وهو غير متاح في MSRV الحالي. الموجود fuzz حتمي وتفاضلي.
 
 ## المرحلة F — بيئة العمل (مشروطة بالبوابة C)
 
@@ -132,6 +134,7 @@
 | 2026-11-21 | دعم unit `()` | workspace test/clippy/fmt | parameter/local/return end-to-end |
 | 2026-11-21 | lexer/parser conformance وCRLF وspans وfuzz-smoke | `ebnf_conformance`، اختبارات lexer/parser | لا يغلق parser المعياري |
 | 2026-11-23 | **IRQ 0.2:** نتائج صريحة، عقود وقت تشغيل، backend من HIR، `run`/`prompt` | `cargo test --workspace` (كل الاختبارات)، clippy `-D warnings`، `tests/end_to_end.rs`، `tests/results_and_contracts.rs` | إصلاح خطأ تصادم أسماء في backend |
+| 2026-11-26 | **المرحلة E:** parser على tokens، استرداد أخطاء متعددة، spans للجمل | `differential::*` (ASTs متطابقة، 0 اختلاف)، اختبارات CLI للأخطاء المتعددة والنطاق الدقيق، 135 اختباراً | أُصلح خطأ في الاسترداد كان يتخطى رأس الدالة التالية |
 | 2026-11-25 | **IRQ 0.5 + المرحلة D:** structs، `continue`، قوائم متداخلة، إثبات الحدود؛ GBNF مختبرة؛ `fixes` و`irq fix`؛ few-shot و`--autofix` | 131 اختباراً، `tools/test_grammar.py` (48 صالحاً، 11 خاطئاً، 0 فشل)، benchmark 260/260 بثلاث لغات | المرحلة C محجوبة بإعداد المفتاح |
 | 2026-11-24 | **IRQ 0.4:** `list<T>`، `for`، دوال القوائم والنصوص، `+` للنصوص، تعديل في المكان | end-to-end `lists_and_strings_run_end_to_end` و`for_loops_iterate_a_snapshot_and_support_break`، اختبارات الفاحص، benchmark 35 مهمة 260/260 بثلاث لغات | إصلاح: استنتاج نوع literal القائمة في المقارنات، وهروب Unicode في الـharness |
 | 2026-11-24 | **IRQ 0.3:** `else if`، `else` اختياري، `break`، تحويلات صريحة، سطر الخطأ الدقيق | `tests/control_and_conversions.rs`، end-to-end `else_if_optional_else_break_and_conversions_run_end_to_end`، الحلول المرجعية 203/203 بلا جمل حشو | الـbenchmark الحقيقي ما زال مؤجلاً |

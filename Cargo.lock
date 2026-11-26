@@ -68,6 +68,7 @@ name = "irq-parser"
 version = "0.1.0"
 dependencies = [
  "irq-ast",
+ "irq-check",
  "irq-diagnostics",
  "irq-lexer",
 ]
