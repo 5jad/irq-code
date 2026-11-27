@@ -1,0 +1,45 @@
+mod verified
+
+# `irq verify examples/verified.irq` proves these contracts for every input.
+# Calls are verified against the callee's contract, so `span_of_clamp` needs
+# `width` to promise `result == high - low` (not just `result >= 0`).
+
+pub fn clamp(x: i64, low: i64, high: i64) -> i64
+  requires: low <= high
+  ensures: result >= low and result <= high
+  body:
+    if x < low:
+      return low
+    else if x > high:
+      return high
+    return x
+
+pub fn abs_diff(a: i32, b: i32) -> i64
+  ensures: result >= 0
+  body:
+    let d: i64 = to_i64(a) - to_i64(b)
+    if d < 0:
+      return -d
+    return d
+
+pub fn midpoint(a: u32, b: u32) -> u32
+  requires: a <= b
+  ensures: result >= a and result <= b
+  body:
+    return a + (b - a) / 2
+
+pub fn safe_ratio(a: i64, b: i64) -> i64 | err(DivisionByZero, Overflow)
+  ensures: result * b <= a or b < 0 or a < 0
+  body:
+    return ok(try checked_div(a, b))
+
+pub fn width(low: i64, high: i64) -> i64
+  requires: low <= high
+  ensures: result == high - low
+  body:
+    return high - low
+
+pub fn span_of_clamp(x: i64) -> i64
+  ensures: result >= 0 and result <= 10
+  body:
+    return width(0, clamp(x, 0, 10))

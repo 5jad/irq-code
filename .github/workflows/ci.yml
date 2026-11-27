@@ -24,6 +24,9 @@ jobs:
           components: clippy, rustfmt
       - name: Check formatting
         run: cargo fmt --all -- --check
+      - name: Install the Z3 SMT solver (for irq verify tests)
+        if: runner.os == 'Linux'
+        run: python3 -m pip install --quiet z3-solver
       - name: Test workspace and compile-pass/fail fixtures
         run: cargo test --locked --workspace
       - name: Lint workspace

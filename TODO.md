@@ -112,9 +112,16 @@
 
 ## المرحلة I — التحقق الساكن من العقود
 
-- [ ] منطق عقود مدعوم ومعرّف، ونتيجة ثلاثية `proven`/`refuted`/`unknown`.
-- [ ] تكامل SMT (Z3/CVC5) للحساب الصحيح المحدود، مع `old(x)`.
-- [ ] المقارنة مع Dafny/Verus على مهام مشتركة. Dafny تصل إلى ~82% في vericoding، فهذا هو المعيار.
+- [x] `irq verify` (crate `irq-verify`) بنتيجة ثلاثية: `proven`، و`refuted` مع مثال مضاد، و`unknown` مع السبب. ودالة بلا عقود تظهر `no_contracts`.
+- [x] تكامل SMT عبر Z3 بنص SMT-LIB، بلا تبعيات Rust. حساب صحيح دقيق، وقسمة تقرّب نحو الصفر كما تعرّفها IRQ. التحقق modular: الاستدعاء يُستبدل بعقد المستدعى، و`requires` المستدعى يصبح التزاماً على المستدعي.
+- [x] **الصدق في النتيجة:**
+  - المعنى «صحة جزئية بالنسبة للـtraps»: المسار الذي يتوقف بـtrap لا يُطالب بشيء.
+  - إن فشل الإثبات على مسار يمر باستدعاء مجرّد بعقده، فالنتيجة `unknown` («عقد المستدعى ضعيف») لا `refuted`.
+  - الـshort-circuit لا يخفي حالة. وكل مثال مضاد يُعاد إنتاجه بتشغيل البرنامج فعلاً (اختبار `verify_counterexamples_reproduce_at_runtime`).
+- [x] `old(x)` غير مطلوب: المعاملات غير قابلة للتغيير، فـ`old(x)` هو `x`.
+- [ ] الحلقات: invariants مكتوبة (`invariant:`) وإثباتها. حالياً `unknown`.
+- [ ] str/list/struct/الملفات/`match`/الاستدعاء بين الوحدات في الإثبات. حالياً `unknown`.
+- [ ] المقارنة مع Dafny/Verus على مهام مشتركة. تحتاج تثبيتهما وتشغيل المرحلة C.
 
 ## المرحلة J — أدوات المطور
 
@@ -142,6 +149,7 @@
 | 2026-11-21 | دعم unit `()` | workspace test/clippy/fmt | parameter/local/return end-to-end |
 | 2026-11-21 | lexer/parser conformance وCRLF وspans وfuzz-smoke | `ebnf_conformance`، اختبارات lexer/parser | لا يغلق parser المعياري |
 | 2026-11-23 | **IRQ 0.2:** نتائج صريحة، عقود وقت تشغيل، backend من HIR، `run`/`prompt` | `cargo test --workspace` (كل الاختبارات)، clippy `-D warnings`، `tests/end_to_end.rs`، `tests/results_and_contracts.rs` | إصلاح خطأ تصادم أسماء في backend |
+| 2026-11-27 | **المرحلة I:** `irq verify` بـZ3 (proven/refuted/unknown) | `crates/irq-verify/tests/verify.rs` (القسمة، الـtraps، الـshort-circuit، العقود الضعيفة)، إعادة إنتاج الأمثلة المضادة وقت التشغيل، 152 اختباراً | الحلقات unknown |
 | 2026-11-26 | **المرحلة H (IRQ 0.7):** قدرة `Dir`، آثار مفروضة، جمل استدعاء، حد زمني، threat model | `dir_capability_cannot_reach_outside_its_root` (هجمات `..`/مطلق/روابط/كتابة عبر رابط)، اختبارات الآثار والقدرات والمهلة، 145 اختباراً | فجوات TOCTOU والذاكرة موثقة |
 | 2026-11-26 | **المرحلة G (IRQ 0.6):** `use`، أسماء مؤهلة، `pub struct`، خصوصية، كشف الدورات، ترجمة وتشغيل المشاريع | 5 اختبارات CLI للمشاريع، `examples/project`، الـgrammar (51 برنامجاً صالحاً) | — |
 | 2026-11-26 | **المرحلة E:** parser على tokens، استرداد أخطاء متعددة، spans للجمل | `differential::*` (ASTs متطابقة، 0 اختلاف)، اختبارات CLI للأخطاء المتعددة والنطاق الدقيق، 135 اختباراً | أُصلح خطأ في الاسترداد كان يتخطى رأس الدالة التالية |

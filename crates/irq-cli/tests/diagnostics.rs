@@ -655,3 +655,62 @@ fn runaway_programs_are_stopped_by_the_time_limit() {
     assert_eq!(output.status.code(), Some(4));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Every counterexample `irq verify` reports must make the program actually
+/// violate its contract when run.
+#[test]
+fn verify_counterexamples_reproduce_at_runtime() {
+    let has_z3 = Command::new("z3")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !has_z3 {
+        eprintln!("z3 not installed; skipping");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("irq_verify_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("wrong.irq");
+    std::fs::write(
+        &path,
+        "mod wrong\n\npub fn bad_abs(x: i32) -> i32\n  ensures: result > 0\n  body:\n    if x < 0:\n      return -x\n    return x\n\npub fn bad_call(x: i64) -> i64\n  body:\n    return width(x, 0)\n\nfn width(low: i64, high: i64) -> i64\n  requires: low <= high\n  ensures: result >= 0\n  body:\n    return high - low\n\npub fn off_by_one(a: u32, b: u32) -> u32\n  requires: a < b\n  ensures: result < b\n  body:\n    return b - a + a\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .arg("verify")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let mut refuted = 0;
+    for function in response["functions"].as_array().unwrap() {
+        if function["verdict"] != "refuted" {
+            continue;
+        }
+        refuted += 1;
+        let name = function["function"].as_str().unwrap();
+        let example = function["counterexample"].as_object().unwrap();
+        // Parameters in declaration order (all here are named a, b or x).
+        let mut args: Vec<String> = Vec::new();
+        for param in ["x", "a", "b"] {
+            if let Some(value) = example.get(param) {
+                args.push(value.as_str().unwrap().to_owned());
+            }
+        }
+        let run = Command::new(env!("CARGO_BIN_EXE_irq"))
+            .arg("run")
+            .arg(&path)
+            .arg(name)
+            .args(&args)
+            .output()
+            .unwrap();
+        let outcome: Value = serde_json::from_slice(&run.stdout).unwrap();
+        assert_eq!(
+            outcome["trap"], "ContractViolation",
+            "{name} {args:?}: {outcome}"
+        );
+    }
+    assert_eq!(refuted, 3, "{response}");
+    let _ = std::fs::remove_dir_all(dir);
+}

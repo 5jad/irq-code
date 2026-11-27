@@ -18,6 +18,7 @@ irq-codegen-rust = { path = "../irq-codegen-rust" }
 irq-ast = { path = "../irq-ast" }
 irq-diagnostics = { path = "../irq-diagnostics" }
 irq-project = { path = "../irq-project" }
+irq-verify = { path = "../irq-verify" }
 
 [dev-dependencies]
 serde_json.workspace = true

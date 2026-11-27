@@ -15,9 +15,8 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let valid_args = match command {
-        "check" | "check-project" | "emit-rust" | "fmt" | "fix" | "emit-rust-project" => {
-            args.len() == 3
-        }
+        "check" | "check-project" | "emit-rust" | "fmt" | "fix" | "emit-rust-project"
+        | "verify" => args.len() == 3,
         "run-project" => args.len() >= 5,
         "build" => args.len() == 4,
         "run" => args.len() >= 4,
@@ -28,7 +27,7 @@ fn main() -> ExitCode {
             &[Diagnostic::error(
                 codes::INVALID_USAGE,
                 "usage_error",
-                "usage: irq <check|check-project|emit-rust|fmt|fix> <file.irq|project-dir> | irq build <file.irq> <output.rlib> | irq run <file.irq> <function> [args...] | irq emit-rust-project <dir> | irq run-project <dir> <module> <function> [args...] | irq prompt",
+                "usage: irq <check|check-project|emit-rust|fmt|fix|verify> <file.irq|project-dir> | irq build <file.irq> <output.rlib> | irq run <file.irq> <function> [args...] | irq emit-rust-project <dir> | irq run-project <dir> <module> <function> [args...] | irq prompt",
             )],
             &SourceMap::default(),
         );
@@ -214,6 +213,7 @@ fn main() -> ExitCode {
             }
         },
         "build" => build_rust(&hir, &args[3], &sources),
+        "verify" => verify_contracts(&hir),
         "run" => run_function(&hir, &args[3], &args[4..], &sources),
         _ => {
             println!(
@@ -633,6 +633,57 @@ fn compile_and_run(generated: String, args: &[String], sources: &SourceMap) -> E
             emit_error(&[Diagnostic::error(code, kind, message)], sources);
             ExitCode::FAILURE
         }
+    }
+}
+
+/// `irq verify`: proves or refutes contracts with an SMT solver; prints one JSON
+/// object. Exit code 1 when a contract is refuted.
+fn verify_contracts(module: &irq_hir::Module) -> ExitCode {
+    let solver = irq_verify::Solver::discover();
+    let reports = irq_verify::verify(module, &solver);
+    let mut refuted = false;
+    let functions: Vec<String> = reports
+        .iter()
+        .map(|r| {
+            let detail = match &r.verdict {
+                irq_verify::Verdict::Proven if r.obligations == 0 => {
+                    "\"verdict\":\"no_contracts\"".to_owned()
+                }
+                irq_verify::Verdict::Proven => "\"verdict\":\"proven\"".to_owned(),
+                irq_verify::Verdict::Refuted {
+                    obligation,
+                    counterexample,
+                } => {
+                    refuted = true;
+                    let values: Vec<String> = counterexample
+                        .iter()
+                        .map(|(name, value)| format!("{name:?}:{value:?}"))
+                        .collect();
+                    format!(
+                        "\"verdict\":\"refuted\",\"obligation\":{obligation:?},\"counterexample\":{{{}}}",
+                        values.join(",")
+                    )
+                }
+                irq_verify::Verdict::Unknown(reason) => {
+                    format!("\"verdict\":\"unknown\",\"reason\":{reason:?}")
+                }
+            };
+            format!(
+                "{{\"function\":{:?},\"obligations\":{},{detail}}}",
+                r.name, r.obligations
+            )
+        })
+        .collect();
+    println!(
+        "{{\"status\":\"{}\",\"kind\":\"verify\",\"solver\":{},\"functions\":[{}]}}",
+        if refuted { "refuted" } else { "ok" },
+        solver.available(),
+        functions.join(",")
+    );
+    if refuted {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
     }
 }
 
