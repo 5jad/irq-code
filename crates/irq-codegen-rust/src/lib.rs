@@ -14,6 +14,8 @@
 //! `__tmp_*`, contract bodies `__body_*`, and runner helpers `__rt_*`/`__Rt*`, so no
 //! IRQ identifier can collide with generated code.
 
+#![forbid(unsafe_code)]
+
 use irq_ast::{BinaryOp, UnaryOp};
 use irq_hir::{ErrorValue, Expression, ExpressionKind, Function, Module, Statement, Type};
 use std::collections::BTreeSet;

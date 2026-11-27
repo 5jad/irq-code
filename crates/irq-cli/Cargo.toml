@@ -19,6 +19,7 @@ irq-ast = { path = "../irq-ast" }
 irq-diagnostics = { path = "../irq-diagnostics" }
 irq-project = { path = "../irq-project" }
 irq-verify = { path = "../irq-verify" }
+irq-interp = { path = "../irq-interp" }
 
 [dev-dependencies]
 serde_json.workspace = true

@@ -1,6 +1,8 @@
 //! Structural parser for the first IRQ subset.
 //! Expression parsing is provided for the MVP expression subset.
 
+#![forbid(unsafe_code)]
+
 use irq_ast::{BinaryOp, Expression, Module, UnaryOp};
 #[cfg(test)]
 use irq_ast::{Statement, Stmt};

@@ -11,6 +11,7 @@ dependencies = [
  "irq-codegen-rust",
  "irq-diagnostics",
  "irq-hir",
+ "irq-interp",
  "irq-lexer",
  "irq-parser",
  "irq-project",
@@ -55,6 +56,18 @@ dependencies = [
  "irq-ast",
  "irq-check",
  "irq-parser",
+]
+
+[[package]]
+name = "irq-interp"
+version = "0.1.0"
+dependencies = [
+ "irq-ast",
+ "irq-check",
+ "irq-codegen-rust",
+ "irq-hir",
+ "irq-parser",
+ "serde_json",
 ]
 
 [[package]]

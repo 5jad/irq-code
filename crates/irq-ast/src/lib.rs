@@ -1,5 +1,7 @@
 //! Backend-independent abstract syntax tree for the IRQ language.
 
+#![forbid(unsafe_code)]
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Module {
     pub name: String,

@@ -1,5 +1,7 @@
 //! Lexer for the IRQ 0.1 starter syntax.
 
+#![forbid(unsafe_code)]
+
 use irq_diagnostics::codes;
 
 pub const MAX_SOURCE_BYTES: usize = 1_048_576;

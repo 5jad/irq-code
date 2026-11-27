@@ -131,9 +131,13 @@
 
 ## المرحلة K — الأمن والجودة قبل الإنتاج
 
-- [ ] static analysis على المترجم والـbackend، ومراجعة تبعيات.
-- [ ] اختبارات adversarial للـbackend: لا يُنتج كود Rust ينحرف عن دلالة IRQ.
-- [ ] سياسة إصدار وأمان وإبلاغ عن الثغرات.
+- [x] **مفسّر مرجعي مستقل** (`crates/irq-interp`) يعرّف الدلالة مباشرة من HIR، دون Rust. يطابق القيم المتوقعة لكل اختبارات الـbenchmark الـ260، و`irq interpret` يشغّل البرامج بلا `rustc`.
+- [x] **اختبار تفاضلي للـbackend:** الكود المولّد والمفسّر متفقان على 2,848 مدخلاً عشوائياً، متحيزاً للحدود (MIN، MAX، 0، ±1)، لكل دوال الحلول المرجعية والأمثلة: القيم، والأخطاء المعلنة، ونوع الـtrap.
+- [x] `#![forbid(unsafe_code)]` في كل crates المترجم. clippy بـ`-D warnings` في CI.
+- [x] مراجعة التبعيات: صفر تبعيات وقت تشغيل للمترجم، و`serde_json` للاختبارات فقط. الأدوات الخارجية `rustc` و`z3` تُستدعى كعمليات منفصلة.
+- [x] سياسة أمان والإبلاغ عن الثغرات: [`SECURITY.md`](SECURITY.md).
+- [ ] fuzz مستمر لكل المراحل (cargo-fuzz يحتاج nightly). الموجود fuzz حتمي وتفاضلي للـparser والـgrammar والـbackend.
+- [ ] توليد برامج IRQ عشوائية كاملة (لا مدخلات عشوائية فقط) لاختبار الـbackend.
 
 ## المرحلة L — إصدار 1.0
 
@@ -149,6 +153,7 @@
 | 2026-11-21 | دعم unit `()` | workspace test/clippy/fmt | parameter/local/return end-to-end |
 | 2026-11-21 | lexer/parser conformance وCRLF وspans وfuzz-smoke | `ebnf_conformance`، اختبارات lexer/parser | لا يغلق parser المعياري |
 | 2026-11-23 | **IRQ 0.2:** نتائج صريحة، عقود وقت تشغيل، backend من HIR، `run`/`prompt` | `cargo test --workspace` (كل الاختبارات)، clippy `-D warnings`، `tests/end_to_end.rs`، `tests/results_and_contracts.rs` | إصلاح خطأ تصادم أسماء في backend |
+| 2026-11-27 | **المرحلة K:** مفسّر مرجعي، `irq interpret`، اختبار تفاضلي backend↔مفسّر، `forbid(unsafe_code)`، SECURITY.md | `interpreter_matches_the_benchmark_oracle` (260)، `backend_agrees_with_the_interpreter_on_random_inputs` (2,848)، 155 اختباراً | المفسّر أسرع 19 مرة بعد التعديل في المكان |
 | 2026-11-27 | **المرحلة I:** `irq verify` بـZ3 (proven/refuted/unknown) | `crates/irq-verify/tests/verify.rs` (القسمة، الـtraps، الـshort-circuit، العقود الضعيفة)، إعادة إنتاج الأمثلة المضادة وقت التشغيل، 152 اختباراً | الحلقات unknown |
 | 2026-11-26 | **المرحلة H (IRQ 0.7):** قدرة `Dir`، آثار مفروضة، جمل استدعاء، حد زمني، threat model | `dir_capability_cannot_reach_outside_its_root` (هجمات `..`/مطلق/روابط/كتابة عبر رابط)، اختبارات الآثار والقدرات والمهلة، 145 اختباراً | فجوات TOCTOU والذاكرة موثقة |
 | 2026-11-26 | **المرحلة G (IRQ 0.6):** `use`، أسماء مؤهلة، `pub struct`، خصوصية، كشف الدورات، ترجمة وتشغيل المشاريع | 5 اختبارات CLI للمشاريع، `examples/project`، الـgrammar (51 برنامجاً صالحاً) | — |

@@ -4,6 +4,8 @@
 //! `[package]` table with `name` and `sources` keys. Unknown syntax is rejected,
 //! never ignored. The parser is not a general-purpose TOML implementation.
 
+#![forbid(unsafe_code)]
+
 use std::{
     collections::HashSet,
     fmt, fs,

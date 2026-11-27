@@ -16,6 +16,8 @@
 //! callee's contract, so a proof is only as good as the callees' contracts (which
 //! are verified separately). Function parameters are immutable, so `old(x)` is `x`.
 
+#![forbid(unsafe_code)]
+
 use irq_ast::{BinaryOp, UnaryOp};
 use irq_hir::{ErrorValue, Expression, ExpressionKind, Function, Module, Statement, Type};
 use std::collections::HashMap;

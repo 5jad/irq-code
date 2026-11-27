@@ -1,5 +1,7 @@
 //! Stable diagnostics, source locations, and JSON rendering for IRQ tools.
 
+#![forbid(unsafe_code)]
+
 pub const SCHEMA_VERSION: &str = "1.1.0";
 
 /// Stable diagnostic identifiers. Never recycle a code for a different meaning.

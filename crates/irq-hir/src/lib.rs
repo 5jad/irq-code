@@ -3,6 +3,8 @@
 //! This initial HIR deliberately models values and control flow without references.
 //! It is a compiler boundary, not yet an ownership proof or a memory-safety claim.
 
+#![forbid(unsafe_code)]
+
 use irq_ast::{self as ast, BinaryOp, UnaryOp};
 use std::collections::HashMap;
 

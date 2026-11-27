@@ -11,3 +11,10 @@
 ## بوابة التحديث
 
 قبل merge: `cargo fmt --all -- --check`, `cargo test --locked --workspace`, و`cargo clippy --locked --workspace --all-targets -- -D warnings` على مصفوفة الأنظمة. أدوات fuzz ذات dependencies إضافية، إن أضيفت، توضع في workspace منفصل ولا تدخل build المنتج.
+
+## تحديث 2026-11-27
+
+- المترجم (كل crates `irq-*`) بلا تبعيات وقت تشغيل، و`#![forbid(unsafe_code)]` في كل crate.
+- `serde_json` تبعية تطوير للاختبارات فقط.
+- أدوات خارجية تُستدعى كعمليات منفصلة ولا تُربط: `rustc` (backend)، و`z3` (`irq verify`، اختيارية: غيابها يعطي `unknown`)، و`lark` في Python (اختبار الـgrammar فقط).
+- الكود المولّد يستخدم `std` فقط. لذلك ما زال TOCTOU في IO فجوة معلنة (`docs/threat-model.md`).

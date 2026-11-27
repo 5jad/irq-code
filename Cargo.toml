@@ -10,6 +10,7 @@ members = [
   "crates/irq-codegen-rust",
   "crates/irq-project",
   "crates/irq-verify",
+  "crates/irq-interp",
   "crates/irq-cli",
 ]
 
@@ -21,3 +22,7 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 serde_json = "1"
+
+# The reference interpreter runs large test workloads; optimize it in test builds.
+[profile.dev.package.irq-interp]
+opt-level = 3

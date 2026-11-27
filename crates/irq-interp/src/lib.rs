@@ -1,0 +1,697 @@
+//! Reference interpreter for checked IRQ programs, written directly from the
+//! language definition and independent of the Rust backend.
+//!
+//! Its purpose is to be an oracle: the backend's compiled output must produce the
+//! same outcome (value, declared error, or trap) as this interpreter on every
+//! input. Differential tests in `tests/` compare the two. It also lets programs
+//! run without `rustc` (`irq interpret`).
+//!
+//! Limits: one module at a time (no qualified calls), no file IO (a `Dir`
+//! operation is reported as `Unsupported`), and a step budget so non-terminating
+//! programs end with `Trap::StepLimit` instead of hanging.
+
+#![forbid(unsafe_code)]
+
+use irq_ast::{BinaryOp, UnaryOp};
+use irq_hir::{ErrorValue, Expression, ExpressionKind, Function, Module, Statement, Type};
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Value {
+    Int(i128),
+    Bool(bool),
+    Str(String),
+    Unit,
+    List(Vec<Value>),
+    /// Fields in declaration order.
+    Struct(Vec<(String, Value)>),
+    /// The value bound by an `err(name)` match arm.
+    Error(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Trap {
+    Overflow,
+    DivisionByZero,
+    ContractViolation,
+    OutOfBounds,
+    /// The interpreter's step budget ran out (likely an endless loop).
+    StepLimit,
+    /// Something this interpreter does not model (file IO, other modules).
+    Unsupported(String),
+}
+
+/// What a call produces: a value, a declared error, or a trap.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    Ok(Value),
+    Err(String),
+    Trap(Trap),
+}
+
+/// Calls `function` in `module` with `args` (already of the right types).
+pub fn call(module: &Module, function: &str, args: Vec<Value>, steps: u64) -> Outcome {
+    let mut machine = Machine {
+        module,
+        steps_left: steps,
+        depth: 0,
+    };
+    match machine.call(function, args) {
+        Ok(Ok(value)) => Outcome::Ok(value),
+        Ok(Err(tag)) => Outcome::Err(tag),
+        Err(trap) => Outcome::Trap(trap),
+    }
+}
+
+/// How evaluation leaves an expression early.
+enum Exit {
+    Trap(Trap),
+    /// `try` propagating a declared error out of the current function.
+    Error(String),
+}
+
+impl From<Trap> for Exit {
+    fn from(trap: Trap) -> Self {
+        Exit::Trap(trap)
+    }
+}
+
+enum Flow {
+    Normal,
+    Break,
+    Continue,
+    Return(Result<Value, String>),
+}
+
+type Env = HashMap<String, Value>;
+
+struct Machine<'m> {
+    module: &'m Module,
+    steps_left: u64,
+    depth: usize,
+}
+
+const MAX_DEPTH: usize = 2_000;
+
+fn range(ty: &Type) -> Option<(i128, i128)> {
+    match ty {
+        Type::I32 => Some((i32::MIN.into(), i32::MAX.into())),
+        Type::I64 => Some((i64::MIN.into(), i64::MAX.into())),
+        Type::U32 => Some((0, u32::MAX.into())),
+        Type::U64 => Some((0, u64::MAX.into())),
+        _ => None,
+    }
+}
+
+fn fits(value: i128, ty: &Type) -> bool {
+    range(ty).is_some_and(|(lo, hi)| lo <= value && value <= hi)
+}
+
+fn int(value: &Value) -> i128 {
+    match value {
+        Value::Int(n) => *n,
+        other => panic!("type checker guarantees an integer, found {other:?}"),
+    }
+}
+
+fn boolean(value: &Value) -> bool {
+    match value {
+        Value::Bool(b) => *b,
+        other => panic!("type checker guarantees a bool, found {other:?}"),
+    }
+}
+
+fn string(value: &Value) -> &str {
+    match value {
+        Value::Str(s) => s,
+        other => panic!("type checker guarantees a str, found {other:?}"),
+    }
+}
+
+/// `xs = push(xs, ..)` or `xs = [try] set(xs, ..)`: returns the operation, its
+/// arguments and whether it is under `try`.
+fn in_place_shape<'e>(
+    name: &str,
+    value: &'e Expression,
+) -> Option<(&'e str, &'e [Expression], bool)> {
+    let (call, under_try) = match &value.kind {
+        ExpressionKind::Try(inner) => (inner.as_ref(), true),
+        _ => (value, false),
+    };
+    let ExpressionKind::Intrinsic { name: op, args, .. } = &call.kind else {
+        return None;
+    };
+    let is_self = matches!(&args.first()?.kind, ExpressionKind::Local(n) if n == name);
+    (is_self && (op == "push" || op == "set")).then_some((op.as_str(), args.as_slice(), under_try))
+}
+
+/// Division truncating toward zero, failing like IRQ's checked operators.
+fn divide(l: i128, r: i128, ty: &Type, remainder: bool) -> Result<i128, Trap> {
+    if r == 0 {
+        return Err(Trap::DivisionByZero);
+    }
+    // `MIN / -1` overflows; so does `MIN % -1` (as in the checked Rust operations).
+    if r == -1 && range(ty).is_some_and(|(lo, _)| lo < 0 && l == lo) {
+        return Err(Trap::Overflow);
+    }
+    let q = l / r; // i128 division truncates toward zero
+    Ok(if remainder { l - q * r } else { q })
+}
+
+impl<'m> Machine<'m> {
+    fn tick(&mut self) -> Result<(), Trap> {
+        if self.steps_left == 0 {
+            return Err(Trap::StepLimit);
+        }
+        self.steps_left -= 1;
+        Ok(())
+    }
+
+    fn function(&self, name: &str) -> Result<&'m Function, Trap> {
+        self.module
+            .functions
+            .iter()
+            .find(|f| f.name == name)
+            .ok_or_else(|| Trap::Unsupported(format!("call to `{name}` outside this module")))
+    }
+
+    /// Runs a function with contract checks; `Ok(Err(tag))` is a declared error.
+    fn call(&mut self, name: &str, args: Vec<Value>) -> Result<Result<Value, String>, Trap> {
+        let module_fn = self.function(name)?;
+        if self.depth >= MAX_DEPTH {
+            return Err(Trap::StepLimit);
+        }
+        self.depth += 1;
+        let mut env: Env = module_fn
+            .parameters
+            .iter()
+            .map(|(n, _)| n.clone())
+            .zip(args)
+            .collect();
+        let params = env.clone();
+        let result = (|| {
+            if let Some(requires) = &module_fn.requires {
+                let mut contract_env = params.clone();
+                if !boolean(&self.expr_trapping(requires, &mut contract_env)?) {
+                    return Err(Trap::ContractViolation);
+                }
+            }
+            let outcome = match self.block(&module_fn.body, &mut env)? {
+                Flow::Return(outcome) => outcome,
+                _ => unreachable!("the checker guarantees every path returns"),
+            };
+            if let (Ok(value), Some(ensures)) = (&outcome, &module_fn.ensures) {
+                let mut contract_env = params.clone();
+                contract_env.insert("result".into(), value.clone());
+                if !boolean(&self.expr_trapping(ensures, &mut contract_env)?) {
+                    return Err(Trap::ContractViolation);
+                }
+            }
+            Ok(outcome)
+        })();
+        self.depth -= 1;
+        result
+    }
+
+    /// Evaluates an expression that cannot propagate a declared error (contracts).
+    fn expr_trapping(&mut self, expr: &Expression, env: &mut Env) -> Result<Value, Trap> {
+        match self.expr(expr, env) {
+            Ok(value) => Ok(value),
+            Err(Exit::Trap(trap)) => Err(trap),
+            Err(Exit::Error(_)) => unreachable!("contracts cannot use `try`"),
+        }
+    }
+
+    fn block(&mut self, body: &[Statement], env: &mut Env) -> Result<Flow, Trap> {
+        // Names declared in this block disappear at its end. The checker forbids
+        // redeclaring a name, so every `let` here introduces a new one.
+        let mut declared: Vec<&str> = Vec::new();
+        let mut flow = Flow::Normal;
+        for stmt in body {
+            self.tick()?;
+            if let Statement::Let { name, .. } = stmt {
+                declared.push(name);
+            }
+            flow = self.statement(stmt, env)?;
+            if !matches!(flow, Flow::Normal) {
+                break;
+            }
+        }
+        for name in declared {
+            env.remove(name);
+        }
+        Ok(flow)
+    }
+
+    fn statement(&mut self, stmt: &Statement, env: &mut Env) -> Result<Flow, Trap> {
+        macro_rules! eval {
+            ($e:expr) => {
+                match self.expr($e, env) {
+                    Ok(value) => value,
+                    Err(Exit::Trap(trap)) => return Err(trap),
+                    Err(Exit::Error(tag)) => return Ok(Flow::Return(Err(tag))),
+                }
+            };
+        }
+        match stmt {
+            Statement::Assign { name, value } if in_place_shape(name, value).is_some() => {
+                let (op, args, under_try) = in_place_shape(name, value).expect("checked above");
+                match self.update_in_place(name, op, args, under_try, env) {
+                    Ok(()) => {}
+                    Err(Exit::Trap(trap)) => return Err(trap),
+                    Err(Exit::Error(tag)) => return Ok(Flow::Return(Err(tag))),
+                }
+            }
+            Statement::Let { name, value, .. } | Statement::Assign { name, value } => {
+                let v = eval!(value);
+                env.insert(name.clone(), v);
+            }
+            Statement::SetField { name, path, value } => {
+                let v = eval!(value);
+                let mut target = env.get_mut(name).expect("checked local");
+                for field in path {
+                    let Value::Struct(fields) = target else {
+                        unreachable!("checked struct")
+                    };
+                    target = &mut fields
+                        .iter_mut()
+                        .find(|(n, _)| n == field)
+                        .expect("checked field")
+                        .1;
+                }
+                *target = v;
+            }
+            Statement::Return(value) | Statement::ReturnOk(value) => {
+                return Ok(Flow::Return(Ok(eval!(value))));
+            }
+            Statement::ReturnErr(ErrorValue::Tag(tag)) => {
+                return Ok(Flow::Return(Err(tag.clone())));
+            }
+            Statement::ReturnErr(ErrorValue::Binding(name)) => {
+                let Some(Value::Error(tag)) = env.get(name) else {
+                    unreachable!("checked error binding")
+                };
+                return Ok(Flow::Return(Err(tag.clone())));
+            }
+            Statement::If {
+                condition,
+                then_body,
+                else_body,
+            } => {
+                let branch = if boolean(&eval!(condition)) {
+                    then_body
+                } else {
+                    else_body
+                };
+                return self.block(branch, env);
+            }
+            Statement::While { condition, body } => loop {
+                self.tick()?;
+                if !boolean(&eval!(condition)) {
+                    break;
+                }
+                match self.block(body, env)? {
+                    Flow::Break => break,
+                    Flow::Return(r) => return Ok(Flow::Return(r)),
+                    Flow::Normal | Flow::Continue => {}
+                }
+            },
+            Statement::For {
+                binding,
+                iterable,
+                body,
+            } => {
+                let Value::List(items) = eval!(iterable) else {
+                    unreachable!("checked list")
+                };
+                for item in items {
+                    self.tick()?;
+                    env.insert(binding.clone(), item);
+                    let flow = self.block(body, env)?;
+                    env.remove(binding);
+                    match flow {
+                        Flow::Break => break,
+                        Flow::Return(r) => return Ok(Flow::Return(r)),
+                        Flow::Normal | Flow::Continue => {}
+                    }
+                }
+            }
+            Statement::Match {
+                scrutinee,
+                ok_binding,
+                ok_body,
+                err_binding,
+                err_body,
+            } => {
+                let outcome = match self.fallible(scrutinee, env) {
+                    Ok(outcome) => outcome,
+                    Err(Exit::Trap(trap)) => return Err(trap),
+                    Err(Exit::Error(tag)) => return Ok(Flow::Return(Err(tag))),
+                };
+                let (binding, value, body) = match outcome {
+                    Ok(v) => (ok_binding, v, ok_body),
+                    Err(tag) => (err_binding, Value::Error(tag), err_body),
+                };
+                env.insert(binding.clone(), value);
+                let flow = self.block(body, env)?;
+                env.remove(binding);
+                return Ok(flow);
+            }
+            Statement::Expr(value) => {
+                eval!(value);
+            }
+            Statement::Break => return Ok(Flow::Break),
+            Statement::Continue => return Ok(Flow::Continue),
+        }
+        Ok(Flow::Normal)
+    }
+
+    /// Performs `xs = push(xs, v)` / `xs = [try] set(xs, i, v)` without copying
+    /// `xs`, as the backend does: the other arguments are evaluated first.
+    fn update_in_place(
+        &mut self,
+        name: &str,
+        op: &str,
+        args: &[Expression],
+        under_try: bool,
+        env: &mut Env,
+    ) -> Result<(), Exit> {
+        let rest = self.args(&args[1..], env)?;
+        let Some(Value::List(items)) = env.get_mut(name) else {
+            unreachable!("checked list")
+        };
+        if op == "push" {
+            items.push(rest[0].clone());
+            return Ok(());
+        }
+        match usize::try_from(int(&rest[0]))
+            .ok()
+            .filter(|i| *i < items.len())
+        {
+            Some(i) => {
+                items[i] = rest[1].clone();
+                Ok(())
+            }
+            None if under_try => Err(Exit::Error("OutOfBounds".into())),
+            None => Err(Trap::OutOfBounds.into()),
+        }
+    }
+
+    /// Evaluates a fallible call (user function, built-in, conversion or
+    /// intrinsic under `try`/`match`) into its value-or-declared-error.
+    fn fallible(
+        &mut self,
+        expr: &Expression,
+        env: &mut Env,
+    ) -> Result<Result<Value, String>, Exit> {
+        match &expr.kind {
+            ExpressionKind::Call {
+                callee, arguments, ..
+            } => {
+                let args = self.args(arguments, env)?;
+                Ok(self.call(callee, args)?)
+            }
+            ExpressionKind::Builtin { name, left, right } => {
+                let l = int(&self.expr(left, env)?);
+                let r = int(&self.expr(right, env)?);
+                let value = match name.as_str() {
+                    "checked_add" => Ok(l + r),
+                    "checked_sub" => Ok(l - r),
+                    "checked_mul" => Ok(l.checked_mul(r).unwrap_or(i128::MAX)),
+                    "checked_div" => divide(l, r, &expr.ty, false),
+                    "checked_rem" => divide(l, r, &expr.ty, true),
+                    other => return Err(Trap::Unsupported(format!("built-in `{other}`")).into()),
+                };
+                Ok(match value {
+                    Ok(v) if fits(v, &expr.ty) => Ok(Value::Int(v)),
+                    Ok(_) | Err(Trap::Overflow) => Err("Overflow".into()),
+                    Err(Trap::DivisionByZero) => Err("DivisionByZero".into()),
+                    Err(trap) => return Err(trap.into()),
+                })
+            }
+            ExpressionKind::Convert { value, .. } => {
+                let v = int(&self.expr(value, env)?);
+                Ok(if fits(v, &expr.ty) {
+                    Ok(Value::Int(v))
+                } else {
+                    Err("Overflow".into())
+                })
+            }
+            ExpressionKind::Intrinsic { name, args, .. } => self.intrinsic(name, args, env),
+            _ => Err(Trap::Unsupported("`try`/`match` on a non-call".into()).into()),
+        }
+    }
+
+    fn args(&mut self, arguments: &[Expression], env: &mut Env) -> Result<Vec<Value>, Exit> {
+        arguments.iter().map(|a| self.expr(a, env)).collect()
+    }
+
+    fn expr(&mut self, expr: &Expression, env: &mut Env) -> Result<Value, Exit> {
+        self.tick()?;
+        Ok(match &expr.kind {
+            ExpressionKind::Unit => Value::Unit,
+            ExpressionKind::Integer(n) => Value::Int(*n),
+            ExpressionKind::Boolean(b) => Value::Bool(*b),
+            ExpressionKind::String(s) => Value::Str(s.clone()),
+            ExpressionKind::Local(name) => env.get(name).cloned().expect("checked local"),
+            ExpressionKind::Call {
+                callee,
+                arguments,
+                fallible: false,
+            } => {
+                let args = self.args(arguments, env)?;
+                match self.call(callee, args)? {
+                    Ok(value) => value,
+                    Err(_) => unreachable!("an infallible function returned an error"),
+                }
+            }
+            ExpressionKind::Try(inner) => match self.fallible(inner, env)? {
+                Ok(value) => value,
+                Err(tag) => return Err(Exit::Error(tag)),
+            },
+            ExpressionKind::Call { .. } | ExpressionKind::Builtin { .. } => {
+                unreachable!("fallible calls appear only under try/match")
+            }
+            ExpressionKind::Convert {
+                value,
+                fallible: false,
+            } => self.expr(value, env)?,
+            ExpressionKind::Convert { .. } => unreachable!("fallible conversion under try/match"),
+            ExpressionKind::Intrinsic {
+                name,
+                args,
+                fallible,
+            } => match self.intrinsic(name, args, env)? {
+                Ok(value) => value,
+                // A proven `get`/`set` that is out of bounds traps, as in the backend.
+                Err(_) if !fallible => return Err(Trap::OutOfBounds.into()),
+                Err(_) => unreachable!("fallible intrinsic under try/match"),
+            },
+            ExpressionKind::List(items) => Value::List(
+                items
+                    .iter()
+                    .map(|i| self.expr(i, env))
+                    .collect::<Result<_, _>>()?,
+            ),
+            ExpressionKind::Construct { name, fields } => {
+                let declared = self
+                    .module
+                    .structs
+                    .iter()
+                    .find(|s| &s.name == name)
+                    .ok_or_else(|| {
+                        Trap::Unsupported(format!("struct `{name}` from another module"))
+                    })?;
+                let mut given = HashMap::new();
+                for (field, value) in fields {
+                    given.insert(field.clone(), self.expr(value, env)?);
+                }
+                Value::Struct(
+                    declared
+                        .fields
+                        .iter()
+                        .map(|(f, _)| (f.clone(), given.remove(f).expect("checked field")))
+                        .collect(),
+                )
+            }
+            ExpressionKind::Field { value, field } => match self.expr(value, env)? {
+                Value::Struct(fields) => {
+                    fields
+                        .into_iter()
+                        .find(|(n, _)| n == field)
+                        .expect("checked field")
+                        .1
+                }
+                other => unreachable!("field of {other:?}"),
+            },
+            ExpressionKind::Unary {
+                op: UnaryOp::Not,
+                value,
+            } => Value::Bool(!boolean(&self.expr(value, env)?)),
+            ExpressionKind::Unary {
+                op: UnaryOp::Negate,
+                value,
+            } => {
+                let v = -int(&self.expr(value, env)?);
+                if !fits(v, &expr.ty) {
+                    return Err(Trap::Overflow.into());
+                }
+                Value::Int(v)
+            }
+            ExpressionKind::Binary { left, op, right } => {
+                return self.binary(expr, left, *op, right, env);
+            }
+        })
+    }
+
+    fn binary(
+        &mut self,
+        expr: &Expression,
+        left: &Expression,
+        op: BinaryOp,
+        right: &Expression,
+        env: &mut Env,
+    ) -> Result<Value, Exit> {
+        let l = self.expr(left, env)?;
+        match op {
+            BinaryOp::And if !boolean(&l) => return Ok(Value::Bool(false)),
+            BinaryOp::Or if boolean(&l) => return Ok(Value::Bool(true)),
+            _ => {}
+        }
+        let r = self.expr(right, env)?;
+        Ok(match op {
+            BinaryOp::And | BinaryOp::Or => Value::Bool(boolean(&r)),
+            BinaryOp::Equal => Value::Bool(l == r),
+            BinaryOp::NotEqual => Value::Bool(l != r),
+            BinaryOp::Less => Value::Bool(int(&l) < int(&r)),
+            BinaryOp::LessEqual => Value::Bool(int(&l) <= int(&r)),
+            BinaryOp::Greater => Value::Bool(int(&l) > int(&r)),
+            BinaryOp::GreaterEqual => Value::Bool(int(&l) >= int(&r)),
+            BinaryOp::Add if expr.ty == Type::Str => {
+                Value::Str(format!("{}{}", string(&l), string(&r)))
+            }
+            _ => {
+                let (a, b) = (int(&l), int(&r));
+                let v = match op {
+                    BinaryOp::Add => a + b,
+                    BinaryOp::Subtract => a - b,
+                    BinaryOp::Multiply => a.checked_mul(b).unwrap_or(i128::MAX),
+                    BinaryOp::Divide => divide(a, b, &expr.ty, false)?,
+                    BinaryOp::Remainder => divide(a, b, &expr.ty, true)?,
+                    _ => unreachable!(),
+                };
+                if !fits(v, &expr.ty) {
+                    return Err(Trap::Overflow.into());
+                }
+                Value::Int(v)
+            }
+        })
+    }
+
+    /// List, string and file intrinsics; `Ok(Err(tag))` is a declared error.
+    fn intrinsic(
+        &mut self,
+        name: &str,
+        args: &[Expression],
+        env: &mut Env,
+    ) -> Result<Result<Value, String>, Exit> {
+        // `get(xs, i)` and `len(xs)` read a local list without copying it.
+        if let Some(ExpressionKind::Local(list)) = args.first().map(|a| &a.kind)
+            && matches!(name, "get" | "len")
+            && matches!(env.get(list), Some(Value::List(_)))
+        {
+            let index = match args.get(1) {
+                Some(i) => Some(int(&self.expr(i, env)?)),
+                None => None,
+            };
+            let Some(Value::List(items)) = env.get(list) else {
+                unreachable!()
+            };
+            return Ok(match index {
+                None => Ok(Value::Int(items.len() as i128)),
+                Some(i) => match usize::try_from(i).ok().and_then(|i| items.get(i)) {
+                    Some(v) => Ok(v.clone()),
+                    None => Err("OutOfBounds".into()),
+                },
+            });
+        }
+        let values = self.args(args, env)?;
+        let index = |v: &Value| usize::try_from(int(v)).ok();
+        let oob = || Ok(Err("OutOfBounds".to_owned()));
+        Ok(Ok(match name {
+            "len" => Value::Int(match &values[0] {
+                Value::Str(s) => s.chars().count() as i128,
+                Value::List(items) => items.len() as i128,
+                other => unreachable!("len of {other:?}"),
+            }),
+            "push" => {
+                let Value::List(mut items) = values[0].clone() else {
+                    unreachable!()
+                };
+                items.push(values[1].clone());
+                Value::List(items)
+            }
+            "to_str" => Value::Str(match &values[0] {
+                Value::Int(n) => n.to_string(),
+                Value::Bool(b) => b.to_string(),
+                Value::Str(s) => s.clone(),
+                other => unreachable!("to_str of {other:?}"),
+            }),
+            "split" => {
+                let (s, sep) = (string(&values[0]), string(&values[1]));
+                Value::List(if sep.is_empty() {
+                    s.chars().map(|c| Value::Str(c.to_string())).collect()
+                } else {
+                    s.split(sep).map(|p| Value::Str(p.to_owned())).collect()
+                })
+            }
+            "get" => {
+                let Value::List(items) = &values[0] else {
+                    unreachable!()
+                };
+                match index(&values[1]).and_then(|i| items.get(i)) {
+                    Some(v) => v.clone(),
+                    None => return oob(),
+                }
+            }
+            "set" => {
+                let Value::List(mut items) = values[0].clone() else {
+                    unreachable!()
+                };
+                match index(&values[1]).filter(|i| *i < items.len()) {
+                    Some(i) => {
+                        items[i] = values[2].clone();
+                        Value::List(items)
+                    }
+                    None => return oob(),
+                }
+            }
+            "char_at" | "code_at" => {
+                match index(&values[1]).and_then(|i| string(&values[0]).chars().nth(i)) {
+                    Some(c) if name == "char_at" => Value::Str(c.to_string()),
+                    Some(c) => Value::Int(c as i128),
+                    None => return oob(),
+                }
+            }
+            "slice" => {
+                let s = string(&values[0]);
+                let (a, b) = (int(&values[1]), int(&values[2]));
+                let n = s.chars().count() as i128;
+                if !(a <= b && b <= n) {
+                    return oob();
+                }
+                Value::Str(s.chars().skip(a as usize).take((b - a) as usize).collect())
+            }
+            "parse_i64" => match string(&values[0]).parse::<i64>() {
+                Ok(n) => Value::Int(n.into()),
+                Err(_) => return Ok(Err("InvalidNumber".into())),
+            },
+            other => {
+                return Err(Trap::Unsupported(format!(
+                    "`{other}` (the interpreter does no file IO)"
+                ))
+                .into());
+            }
+        }))
+    }
+}

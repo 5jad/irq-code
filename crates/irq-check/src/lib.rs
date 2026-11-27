@@ -1,6 +1,8 @@
 //! Type checker for the executable IRQ subset: scalar types, explicit results
 //! (`T | err(...)`, `ok`, `err`, `try`, exhaustive `match`), and contract typing.
 
+#![forbid(unsafe_code)]
+
 use irq_ast::{
     BinaryOp, Expression, Function, Interface, Module, Statement, Stmt, UnaryOp, builtin_errors,
     conversion_is_lossless, conversion_target, intrinsic_errors, is_builtin, list_element,

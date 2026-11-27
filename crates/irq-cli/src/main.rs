@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use std::{
     env, fs,
     io::Read,
@@ -19,7 +20,7 @@ fn main() -> ExitCode {
         | "verify" => args.len() == 3,
         "run-project" => args.len() >= 5,
         "build" => args.len() == 4,
-        "run" => args.len() >= 4,
+        "run" | "interpret" => args.len() >= 4,
         _ => false,
     };
     if !valid_args {
@@ -27,7 +28,7 @@ fn main() -> ExitCode {
             &[Diagnostic::error(
                 codes::INVALID_USAGE,
                 "usage_error",
-                "usage: irq <check|check-project|emit-rust|fmt|fix|verify> <file.irq|project-dir> | irq build <file.irq> <output.rlib> | irq run <file.irq> <function> [args...] | irq emit-rust-project <dir> | irq run-project <dir> <module> <function> [args...] | irq prompt",
+                "usage: irq <check|check-project|emit-rust|fmt|fix|verify> <file.irq|project-dir> | irq build <file.irq> <output.rlib> | irq run <file.irq> <function> [args...] | irq interpret <file.irq> <function> [args...] | irq emit-rust-project <dir> | irq run-project <dir> <module> <function> [args...] | irq prompt",
             )],
             &SourceMap::default(),
         );
@@ -214,6 +215,7 @@ fn main() -> ExitCode {
         },
         "build" => build_rust(&hir, &args[3], &sources),
         "verify" => verify_contracts(&hir),
+        "interpret" => interpret(&hir, &args[3], &args[4..]),
         "run" => run_function(&hir, &args[3], &args[4..], &sources),
         _ => {
             println!(
@@ -633,6 +635,97 @@ fn compile_and_run(generated: String, args: &[String], sources: &SourceMap) -> E
             emit_error(&[Diagnostic::error(code, kind, message)], sources);
             ExitCode::FAILURE
         }
+    }
+}
+
+/// `irq interpret`: runs a function with the reference interpreter (no `rustc`).
+/// Same JSON and exit codes as `irq run`.
+fn interpret(module: &irq_hir::Module, function: &str, args: &[String]) -> ExitCode {
+    use irq_interp::{Outcome, Trap, Value};
+    let usage = |message: String| {
+        println!("{{\"status\":\"usage_error\",\"message\":{message:?}}}");
+        ExitCode::from(2)
+    };
+    let Some(target) = module.functions.iter().find(|f| f.name == function) else {
+        return usage(format!("unknown function `{function}`"));
+    };
+    if args.len() != target.parameters.len() {
+        return usage(format!("expected {} argument(s)", target.parameters.len()));
+    }
+    let mut values = Vec::new();
+    for ((name, ty), raw) in target.parameters.iter().zip(args) {
+        let value = match ty {
+            irq_hir::Type::I32 | irq_hir::Type::I64 | irq_hir::Type::U32 | irq_hir::Type::U64 => {
+                match raw.parse::<i128>() {
+                    Ok(n) => Value::Int(n),
+                    Err(_) => return usage(format!("argument `{name}` must be an integer")),
+                }
+            }
+            irq_hir::Type::Bool => match raw.as_str() {
+                "true" => Value::Bool(true),
+                "false" => Value::Bool(false),
+                _ => return usage(format!("argument `{name}` must be true or false")),
+            },
+            irq_hir::Type::Str => Value::Str(raw.clone()),
+            _ => {
+                return usage(format!(
+                    "argument `{name}`: only integers, bool and str can be passed"
+                ));
+            }
+        };
+        if let (Value::Int(n), Some((lo, hi))) = (&value, int_range(ty))
+            && !(lo..=hi).contains(n)
+        {
+            return usage(format!("argument `{name}` is out of range"));
+        }
+        values.push(value);
+    }
+    fn json(value: &Value) -> String {
+        match value {
+            Value::Int(n) => n.to_string(),
+            Value::Bool(b) => b.to_string(),
+            Value::Str(s) => format!("{s:?}"),
+            Value::Unit => "null".into(),
+            Value::List(items) => {
+                format!("[{}]", items.iter().map(json).collect::<Vec<_>>().join(","))
+            }
+            Value::Struct(fields) => format!(
+                "{{{}}}",
+                fields
+                    .iter()
+                    .map(|(n, v)| format!("{n:?}:{}", json(v)))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+            Value::Error(tag) => format!("{tag:?}"),
+        }
+    }
+    match irq_interp::call(module, function, values, 100_000_000) {
+        Outcome::Ok(value) => {
+            println!("{{\"status\":\"ok\",\"value\":{}}}", json(&value));
+            ExitCode::SUCCESS
+        }
+        Outcome::Err(tag) => {
+            println!("{{\"status\":\"err\",\"error\":{tag:?}}}");
+            ExitCode::from(1)
+        }
+        Outcome::Trap(Trap::Unsupported(what)) => {
+            usage(format!("not supported by the interpreter: {what}"))
+        }
+        Outcome::Trap(trap) => {
+            println!("{{\"status\":\"trap\",\"trap\":\"{trap:?}\"}}");
+            ExitCode::from(3)
+        }
+    }
+}
+
+fn int_range(ty: &irq_hir::Type) -> Option<(i128, i128)> {
+    match ty {
+        irq_hir::Type::I32 => Some((i32::MIN.into(), i32::MAX.into())),
+        irq_hir::Type::I64 => Some((i64::MIN.into(), i64::MAX.into())),
+        irq_hir::Type::U32 => Some((0, u32::MAX.into())),
+        irq_hir::Type::U64 => Some((0, u64::MAX.into())),
+        _ => None,
     }
 }
 

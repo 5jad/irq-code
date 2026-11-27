@@ -714,3 +714,25 @@ fn verify_counterexamples_reproduce_at_runtime() {
     assert_eq!(refuted, 3, "{response}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn interpret_matches_run_without_rustc() {
+    for args in [
+        vec!["two_digits", "52", "55"],
+        vec!["two_digits", "52", "65"],
+        vec!["safe_mul", "18446744073709551615", "2"],
+        vec!["clamp", "5", "9", "1"],
+    ] {
+        let compiled = run_example(&args);
+        let example = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/results.irq");
+        let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+            .arg("interpret")
+            .arg(example)
+            .args(&args)
+            .output()
+            .unwrap();
+        let interpreted: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(compiled.1, interpreted, "{args:?}");
+        assert_eq!(compiled.0, output.status.code().unwrap(), "{args:?}");
+    }
+}

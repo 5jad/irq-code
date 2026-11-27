@@ -10,7 +10,7 @@ Rust مناسب لبناء compiler لما يقدمه من أنواع وأدوا
 
 `source -> lexer/source map -> parser -> AST -> name/type/flow/result/contract checks -> [effect checks] -> typed HIR -> Rust backend -> runtime/capability boundary`
 
-المنفذ حالياً كل ما سبق، بما فيه فحص آثار الملفات وحد القدرة `Dir` في الـruntime (انظر `threat-model.md`). الـbackend يقرأ HIR فقط. الـparser يعمل على tokens (`structure.rs`)، ويجمع الأخطاء المستقلة كلها.
+المنفذ حالياً كل ما سبق، بما فيه فحص آثار الملفات وحد القدرة `Dir` في الـruntime (انظر `threat-model.md`). الـbackend يقرأ HIR فقط. الـparser يعمل على tokens (`structure.rs`)، ويجمع الأخطاء المستقلة كلها. `irq-interp` مفسّر مرجعي من HIR يعرّف الدلالة ويُقارن به الـbackend، و`irq-verify` يترجم العقود إلى SMT.
 
 المراحل المفقودة لا تُعرض في واجهة CLI كأنها منفذة. parser السطري الحالي انتقال مؤقت إلى grammar المعيارية؛ ويجب أن تتبع أي توسعة قواعد `docs/irq-0.1-language-spec.md` وتحدّث `implemented-subset.ebnf` والاختبارات.
 
