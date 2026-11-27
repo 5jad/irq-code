@@ -288,3 +288,11 @@ fn call_statements_must_return_unit() {
         "the `i32` result of this call is unused",
     );
 }
+
+#[test]
+fn dir_capabilities_cannot_be_compared() {
+    assert_rejects(
+        "mod c\nfn f(a: Dir, b: Dir) -> bool\n  body:\n    return a == b\n",
+        "cannot be compared",
+    );
+}

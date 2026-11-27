@@ -144,7 +144,9 @@
 
 ## المرحلة L — إصدار 1.0
 
-- [ ] مواصفة مجمدة، توافق رجعي، وbenchmark منشور قابل لإعادة الإنتاج.
+- [x] مواصفة موحدة [`docs/spec.md`](docs/spec.md) تحل محل 0.1 والتعديلات كمرجع، وسياسة توافق في [`docs/release-1.0.md`](docs/release-1.0.md).
+- [x] [`CHANGELOG.md`](CHANGELOG.md)، والإصدار 0.8.0.
+- [ ] **إطلاق 1.0: محجوب** بالبوابتين في `release-1.0.md`: تشغيل الـbenchmark (المرحلة C)، ونجاح CI على الأنظمة الثلاثة. لا يُجمَّد ما لم يُثبت أنه يستحق.
 
 ---
 
@@ -156,6 +158,7 @@
 | 2026-11-21 | دعم unit `()` | workspace test/clippy/fmt | parameter/local/return end-to-end |
 | 2026-11-21 | lexer/parser conformance وCRLF وspans وfuzz-smoke | `ebnf_conformance`، اختبارات lexer/parser | لا يغلق parser المعياري |
 | 2026-11-23 | **IRQ 0.2:** نتائج صريحة، عقود وقت تشغيل، backend من HIR، `run`/`prompt` | `cargo test --workspace` (كل الاختبارات)، clippy `-D warnings`، `tests/end_to_end.rs`، `tests/results_and_contracts.rs` | إصلاح خطأ تصادم أسماء في backend |
+| 2026-11-27 | **المرحلة L (تحضير):** مواصفة موحدة، CHANGELOG، سياسة توافق، الإصدار 0.8.0 | — | إطلاق 1.0 محجوب بالمرحلة C والـCI |
 | 2026-11-27 | **المرحلة J:** formatter يحفظ التعليقات، LSP، workflow للإصدار | اختبارات `formatting::*` (المعنى والـidempotence)، جلسة LSP كاملة، 159 اختباراً | release workflow غير مجرَّب |
 | 2026-11-27 | **المرحلة K:** مفسّر مرجعي، `irq interpret`، اختبار تفاضلي backend↔مفسّر، `forbid(unsafe_code)`، SECURITY.md | `interpreter_matches_the_benchmark_oracle` (260)، `backend_agrees_with_the_interpreter_on_random_inputs` (2,848)، 155 اختباراً | المفسّر أسرع 19 مرة بعد التعديل في المكان |
 | 2026-11-27 | **المرحلة I:** `irq verify` بـZ3 (proven/refuted/unknown) | `crates/irq-verify/tests/verify.rs` (القسمة، الـtraps، الـshort-circuit، العقود الضعيفة)، إعادة إنتاج الأمثلة المضادة وقت التشغيل، 152 اختباراً | الحلقات unknown |

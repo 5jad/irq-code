@@ -1,0 +1,50 @@
+# Changelog
+
+Versions before 1.0 may change the language; each entry links the normative change.
+The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
+
+## 0.8.0 — 2026-11-27
+
+- `irq verify`: SMT-based contract verification (proven / refuted with a
+  replayable counterexample / unknown).
+- Reference interpreter (`irq interpret`) and backend differential testing.
+- `irq fmt` canonical formatter that keeps comments; `irq lsp` language server.
+- `#![forbid(unsafe_code)]` in every crate; `SECURITY.md`.
+- Consolidated specification, compatibility policy and 1.0 checklist.
+
+## 0.7.0 — 2026-11-26
+
+- File IO through the host-granted `Dir` capability; `reads: fs` / `writes: fs`
+  enforced across calls; symlinks and escaping paths refused; run time limit.
+- Call statements for `()`-valued calls. Threat model.
+
+## 0.6.0 — 2026-11-26
+
+- Modules: `use`, qualified names, `pub struct`, privacy, import-cycle detection,
+  `check-project` / `run-project` / `emit-rust-project`.
+- Token-based parser with error recovery and statement spans.
+
+## 0.5.0 — 2026-11-25
+
+- `struct`, `continue`, nested lists, bounds proofs for `while i < len(xs)`.
+- GBNF grammar for constrained decoding; machine-applicable `fixes` and `irq fix`.
+
+## 0.4.0 — 2026-11-24
+
+- `list<T>`, `for`, list and string built-ins, `+` on strings.
+
+## 0.3.0 — 2026-11-24
+
+- `else if`, optional `else`, `break`, explicit integer conversions,
+  statement-level diagnostics.
+
+## 0.2.0 — 2026-11-23
+
+- Explicit results (`T | err(...)`, `ok`, `err`, `try`, `match`), runtime
+  contracts, trap model with `checked_*`, optional signature sections,
+  HIR-based backend, `irq run`, `irq prompt`, LLM benchmark harness.
+
+## 0.1.0 — 2026-11-21
+
+- First executable subset: scalar types, `let`, `if/else`, `while`, checked
+  arithmetic, JSON diagnostics, Rust backend.

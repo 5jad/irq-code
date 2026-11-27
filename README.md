@@ -58,6 +58,7 @@ pub fn clamp(value: i32, low: i32, high: i32) -> i32
 
 ## وثائق التصميم والبحث
 
+- **[المواصفة المرجعية الموحدة](docs/spec.md)**، و[CHANGELOG](CHANGELOG.md)، و[الطريق إلى 1.0](docs/release-1.0.md)
 - [خارطة المراحل](TODO.md)
 - [تغييرات IRQ 0.2](docs/irq-0.2-changes.md)، وهي تعدّل [المواصفة المعيارية لـIRQ 0.1](docs/irq-0.1-language-spec.md)
 - [دليل IRQ للنماذج](docs/llm/irq-llm-guide.md)

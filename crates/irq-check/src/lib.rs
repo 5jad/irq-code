@@ -1624,7 +1624,9 @@ fn infer(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, Strin
                     }
                 }
                 BinaryOp::Equal | BinaryOp::NotEqual => {
-                    if l == r {
+                    if l == "Dir" {
+                        Err("`Dir` capabilities cannot be compared".into())
+                    } else if l == r {
                         Ok("bool".into())
                     } else {
                         Err(format!(

@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "irq"
-version = "0.1.0"
+version = "0.8.0"
 dependencies = [
  "irq-ast",
  "irq-check",
@@ -21,11 +21,11 @@ dependencies = [
 
 [[package]]
 name = "irq-ast"
-version = "0.1.0"
+version = "0.8.0"
 
 [[package]]
 name = "irq-check"
-version = "0.1.0"
+version = "0.8.0"
 dependencies = [
  "irq-ast",
  "irq-diagnostics",
@@ -34,7 +34,7 @@ dependencies = [
 
 [[package]]
 name = "irq-codegen-rust"
-version = "0.1.0"
+version = "0.8.0"
 dependencies = [
  "irq-ast",
  "irq-check",
@@ -44,14 +44,14 @@ dependencies = [
 
 [[package]]
 name = "irq-diagnostics"
-version = "0.1.0"
+version = "0.8.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "irq-hir"
-version = "0.1.0"
+version = "0.8.0"
 dependencies = [
  "irq-ast",
  "irq-check",
@@ -60,7 +60,7 @@ dependencies = [
 
 [[package]]
 name = "irq-interp"
-version = "0.1.0"
+version = "0.8.0"
 dependencies = [
  "irq-ast",
  "irq-check",
@@ -72,14 +72,14 @@ dependencies = [
 
 [[package]]
 name = "irq-lexer"
-version = "0.1.0"
+version = "0.8.0"
 dependencies = [
  "irq-diagnostics",
 ]
 
 [[package]]
 name = "irq-parser"
-version = "0.1.0"
+version = "0.8.0"
 dependencies = [
  "irq-ast",
  "irq-check",
@@ -89,7 +89,7 @@ dependencies = [
 
 [[package]]
 name = "irq-project"
-version = "0.1.0"
+version = "0.8.0"
 dependencies = [
  "irq-ast",
  "irq-lexer",
@@ -98,7 +98,7 @@ dependencies = [
 
 [[package]]
 name = "irq-verify"
-version = "0.1.0"
+version = "0.8.0"
 dependencies = [
  "irq-ast",
  "irq-check",
