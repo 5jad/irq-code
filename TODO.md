@@ -125,9 +125,12 @@
 
 ## المرحلة J — أدوات المطور
 
-- [ ] formatter كامل (إعادة صياغة التعابير) مع اختبارات idempotence.
-- [ ] LSP: تشخيصات، تعريف، hover.
-- [ ] توزيع binaries وbackend أصلي (Cranelift) بعد استقرار HIR.
+- [x] formatter كامل (`irq fmt`، `irq_parser::format_source`) يعيد تنسيق المسافات داخل كل سطر ويحفظ التعليقات. اختبارات تثبت أن المعنى لا يتغير وأن التنسيق idempotent، على كل البرامج و4,000 mutant (80,000 في تشغيلات عميقة).
+- [x] LSP (`irq lsp`) بلا تبعيات: تشخيصات أثناء الكتابة بمواقع UTF-16 صحيحة، وتنسيق، وتعريف، وhover. مختبر بجلسة بروتوكول كاملة. إعداد المحررات في [`docs/editors.md`](docs/editors.md).
+- [x] workflow لبناء binaries للأنظمة الثلاثة عند tag (`.github/workflows/release.yml`). **لم يُشغَّل بعد**، لأن runners المستودع لم يثبت عملها.
+- [ ] امتداد VS Code مخصص.
+- [ ] LSP على مستوى المشروع (حل `use` بين الملفات).
+- [ ] backend أصلي (Cranelift). مؤجل: الـbackend الحالي عبر Rust مثبت بالاختبار التفاضلي، وCranelift يضيف تبعيات كبيرة.
 
 ## المرحلة K — الأمن والجودة قبل الإنتاج
 
@@ -153,6 +156,7 @@
 | 2026-11-21 | دعم unit `()` | workspace test/clippy/fmt | parameter/local/return end-to-end |
 | 2026-11-21 | lexer/parser conformance وCRLF وspans وfuzz-smoke | `ebnf_conformance`، اختبارات lexer/parser | لا يغلق parser المعياري |
 | 2026-11-23 | **IRQ 0.2:** نتائج صريحة، عقود وقت تشغيل، backend من HIR، `run`/`prompt` | `cargo test --workspace` (كل الاختبارات)، clippy `-D warnings`، `tests/end_to_end.rs`، `tests/results_and_contracts.rs` | إصلاح خطأ تصادم أسماء في backend |
+| 2026-11-27 | **المرحلة J:** formatter يحفظ التعليقات، LSP، workflow للإصدار | اختبارات `formatting::*` (المعنى والـidempotence)، جلسة LSP كاملة، 159 اختباراً | release workflow غير مجرَّب |
 | 2026-11-27 | **المرحلة K:** مفسّر مرجعي، `irq interpret`، اختبار تفاضلي backend↔مفسّر، `forbid(unsafe_code)`، SECURITY.md | `interpreter_matches_the_benchmark_oracle` (260)، `backend_agrees_with_the_interpreter_on_random_inputs` (2,848)، 155 اختباراً | المفسّر أسرع 19 مرة بعد التعديل في المكان |
 | 2026-11-27 | **المرحلة I:** `irq verify` بـZ3 (proven/refuted/unknown) | `crates/irq-verify/tests/verify.rs` (القسمة، الـtraps، الـshort-circuit، العقود الضعيفة)، إعادة إنتاج الأمثلة المضادة وقت التشغيل، 152 اختباراً | الحلقات unknown |
 | 2026-11-26 | **المرحلة H (IRQ 0.7):** قدرة `Dir`، آثار مفروضة، جمل استدعاء، حد زمني، threat model | `dir_capability_cannot_reach_outside_its_root` (هجمات `..`/مطلق/روابط/كتابة عبر رابط)، اختبارات الآثار والقدرات والمهلة، 145 اختباراً | فجوات TOCTOU والذاكرة موثقة |

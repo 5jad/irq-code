@@ -736,3 +736,113 @@ fn interpret_matches_run_without_rustc() {
         assert_eq!(compiled.0, output.status.code().unwrap(), "{args:?}");
     }
 }
+
+mod lsp_session {
+    use serde_json::{Value, json};
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+
+    fn frame(message: &Value) -> Vec<u8> {
+        let body = message.to_string();
+        format!("Content-Length: {}\r\n\r\n{body}", body.len()).into_bytes()
+    }
+
+    fn read(reader: &mut impl BufRead) -> Value {
+        let mut length = 0;
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let line = line.trim_end();
+            if line.is_empty() {
+                break;
+            }
+            if let Some(v) = line.strip_prefix("Content-Length:") {
+                length = v.trim().parse().unwrap();
+            }
+        }
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).unwrap();
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    #[test]
+    fn lsp_reports_diagnostics_formats_and_navigates() {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_irq"))
+            .arg("lsp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let uri = "file:///demo.irq";
+        let mut send = |m: Value| stdin.write_all(&frame(&m)).unwrap();
+
+        send(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}));
+        let init = read(&mut stdout);
+        assert_eq!(
+            init["result"]["capabilities"]["documentFormattingProvider"],
+            true
+        );
+
+        // An Arabic string before the error checks UTF-16 columns.
+        let broken = "mod demo\nfn f(x: i32) -> i32\n  body:\n    let s: str = \"مرحبا\"\n    let y: i32 = x\n    y = 2\n    return y\n";
+        send(
+            json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"languageId":"irq","version":1,"text":broken}}}),
+        );
+        let published = read(&mut stdout);
+        assert_eq!(published["method"], "textDocument/publishDiagnostics");
+        let diagnostic = &published["params"]["diagnostics"][0];
+        assert_eq!(diagnostic["code"], "E0206");
+        assert_eq!(
+            diagnostic["range"]["start"],
+            json!({"line":5,"character":4})
+        );
+
+        let fixed = "mod demo\nfn helper(x: i32) -> i32\n  body:\n    return x+1\nfn f(x: i32) -> i32\n  body:\n    return helper(x)\n";
+        send(
+            json!({"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":fixed}]}}),
+        );
+        let published = read(&mut stdout);
+        assert_eq!(published["params"]["diagnostics"], json!([]), "{published}");
+
+        // Hover and go-to-definition on `helper` in the last line.
+        send(
+            json!({"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":uri},"position":{"line":6,"character":12}}}),
+        );
+        let hover = read(&mut stdout);
+        assert!(
+            hover["result"]["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .contains("fn helper(x: i32) -> i32"),
+            "{hover}"
+        );
+        send(
+            json!({"jsonrpc":"2.0","id":3,"method":"textDocument/definition","params":{"textDocument":{"uri":uri},"position":{"line":6,"character":12}}}),
+        );
+        let definition = read(&mut stdout);
+        assert_eq!(
+            definition["result"]["range"]["start"],
+            json!({"line":1,"character":0})
+        );
+
+        send(
+            json!({"jsonrpc":"2.0","id":4,"method":"textDocument/formatting","params":{"textDocument":{"uri":uri},"options":{}}}),
+        );
+        let formatting = read(&mut stdout);
+        let new_text = formatting["result"][0]["newText"].as_str().unwrap();
+        assert!(
+            new_text.contains("\nfn helper(x: i32) -> i32\n") && new_text.contains("return x + 1"),
+            "{new_text}"
+        );
+
+        send(json!({"jsonrpc":"2.0","id":5,"method":"workspace/symbol","params":{}}));
+        assert_eq!(read(&mut stdout)["error"]["code"], -32601);
+
+        send(json!({"jsonrpc":"2.0","id":6,"method":"shutdown"}));
+        assert_eq!(read(&mut stdout)["result"], Value::Null);
+        send(json!({"jsonrpc":"2.0","method":"exit"}));
+        assert_eq!(child.wait().unwrap().code(), Some(0));
+    }
+}

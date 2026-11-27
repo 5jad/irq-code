@@ -6,11 +6,18 @@ use std::{
     process::{Command, ExitCode},
 };
 
+mod lsp;
+
 use irq_diagnostics::{ByteSpan, Diagnostic, Label, SourceMap, codes, render_json};
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
     let command = args.get(1).map(String::as_str).unwrap_or("");
+    if command == "lsp" && args.len() == 2 {
+        let stdin = std::io::stdin();
+        let code = lsp::serve(&mut stdin.lock(), &mut std::io::stdout());
+        return ExitCode::from(code as u8);
+    }
     if command == "prompt" && args.len() == 2 {
         print!("{LLM_GUIDE}");
         return ExitCode::SUCCESS;
@@ -28,7 +35,7 @@ fn main() -> ExitCode {
             &[Diagnostic::error(
                 codes::INVALID_USAGE,
                 "usage_error",
-                "usage: irq <check|check-project|emit-rust|fmt|fix|verify> <file.irq|project-dir> | irq build <file.irq> <output.rlib> | irq run <file.irq> <function> [args...] | irq interpret <file.irq> <function> [args...] | irq emit-rust-project <dir> | irq run-project <dir> <module> <function> [args...] | irq prompt",
+                "usage: irq <check|check-project|emit-rust|fmt|fix|verify> <file.irq|project-dir> | irq build <file.irq> <output.rlib> | irq run <file.irq> <function> [args...] | irq interpret <file.irq> <function> [args...] | irq emit-rust-project <dir> | irq run-project <dir> <module> <function> [args...] | irq prompt | irq lsp",
             )],
             &SourceMap::default(),
         );

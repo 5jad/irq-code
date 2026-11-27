@@ -41,6 +41,7 @@ pub fn clamp(value: i32, low: i32, high: i32) -> i32
 ```
 
 - أخطاء صريحة `T | err(...)` مع `ok`، `err`، `try`، و`match` شامل. يرفض المترجم أي نتيجة قابلة للفشل لم تُعالج.
+- أدوات المطور: `irq fmt` يحفظ التعليقات، و`irq lsp` لمحررات VS Code وNeovim وHelix ([`docs/editors.md`](docs/editors.md)).
 - `irq interpret` يشغّل البرامج بمفسّر مرجعي مستقل بلا `rustc`. واختبار تفاضلي يثبت أن الكود المولّد يطابقه على آلاف المدخلات.
 - `irq verify` يثبت العقود رياضياً بـZ3 (`proven`)، أو يعطي مثالاً مضاداً حقيقياً (`refuted`)، أو يقول `unknown` مع السبب. انظر `examples/verified.irq`.
 - ملفات عبر قدرة `Dir` يمنحها المضيف: لا مسارات مطلقة، ولا `..`، ولا روابط رمزية. `reads: fs`/`writes: fs` مفروضة على كل استدعاء. حدود الحماية موثقة في [`docs/threat-model.md`](docs/threat-model.md).
