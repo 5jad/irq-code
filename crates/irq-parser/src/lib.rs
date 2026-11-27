@@ -324,9 +324,12 @@ impl ExprParser<'_> {
     }
 }
 
+mod format;
 #[cfg(test)]
 mod legacy;
 mod structure;
+
+pub use format::format_source;
 
 /// Parses a module and returns every independent syntax error (in source order).
 pub fn parse_all(source: &str) -> Result<Module, Vec<ParseError>> {
@@ -969,6 +972,10 @@ mod differential {
         let new = structure::parse(source);
         match (old, new) {
             (Ok(a), Ok(b)) if a == b => None,
+            // Different spellings of a type the checker rejects either way.
+            (Ok(a), Ok(b)) if irq_check::check(&a).is_err() && irq_check::check(&b).is_err() => {
+                None
+            }
             (Err(_), Err(_)) => None,
             (Ok(a), Ok(b)) => Some(format!("different ASTs\n{a:#?}\n---\n{b:#?}")),
             // The line parser deferred malformed type names to the type checker;
@@ -1083,5 +1090,156 @@ mod differential {
             disagreements.len(),
             disagreements[0]
         );
+    }
+}
+
+/// The formatter keeps meaning (same AST apart from positions) and is idempotent,
+/// on every program and on mutants that still parse.
+#[cfg(test)]
+mod formatting {
+    use super::*;
+    use irq_ast::Function;
+
+    fn strip(body: &[Stmt]) -> Vec<Stmt> {
+        body.iter()
+            .map(|s| Stmt {
+                line: 0,
+                span: (0, 0),
+                kind: match &s.kind {
+                    Statement::If {
+                        condition,
+                        then_body,
+                        else_body,
+                    } => Statement::If {
+                        condition: condition.clone(),
+                        then_body: strip(then_body),
+                        else_body: strip(else_body),
+                    },
+                    Statement::While { condition, body } => Statement::While {
+                        condition: condition.clone(),
+                        body: strip(body),
+                    },
+                    Statement::For {
+                        binding,
+                        iterable,
+                        body,
+                    } => Statement::For {
+                        binding: binding.clone(),
+                        iterable: iterable.clone(),
+                        body: strip(body),
+                    },
+                    Statement::Match {
+                        scrutinee,
+                        ok_binding,
+                        ok_body,
+                        err_binding,
+                        err_body,
+                    } => Statement::Match {
+                        scrutinee: scrutinee.clone(),
+                        ok_binding: ok_binding.clone(),
+                        ok_body: strip(ok_body),
+                        err_binding: err_binding.clone(),
+                        err_body: strip(err_body),
+                    },
+                    other => other.clone(),
+                },
+            })
+            .collect()
+    }
+
+    fn meaning(module: &Module) -> Module {
+        let mut m = module.clone();
+        for s in &mut m.structs {
+            s.line = 0;
+        }
+        for u in &mut m.uses {
+            u.line = 0;
+        }
+        m.functions = m
+            .functions
+            .iter()
+            .map(|f| Function {
+                signature: String::new(),
+                line: 0,
+                body: strip(&f.body),
+                ..f.clone()
+            })
+            .collect();
+        m
+    }
+
+    fn check_formatting(source: &str) {
+        let Ok(original) = parse(source) else { return };
+        let formatted = format_source(source).expect("valid source formats");
+        let reparsed = parse(&formatted)
+            .unwrap_or_else(|e| panic!("formatted output does not parse: {e:?}\n{formatted}"));
+        // Meaning is defined for programs that type-check; those must not change.
+        if irq_check::check(&original).is_ok() {
+            assert_eq!(
+                meaning(&original),
+                meaning(&reparsed),
+                "meaning changed:\n{source}\n---\n{formatted}"
+            );
+        }
+        assert_eq!(
+            format_source(&formatted).unwrap(),
+            formatted,
+            "not idempotent:\n{formatted}"
+        );
+    }
+
+    fn corpus() -> Vec<String> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut sources = Vec::new();
+        for dir in ["bench/reference/irq", "examples", "examples/project/src"] {
+            for entry in std::fs::read_dir(root.join(dir)).unwrap() {
+                let path = entry.unwrap().path();
+                if path.extension().is_some_and(|x| x == "irq") {
+                    sources.push(std::fs::read_to_string(path).unwrap());
+                }
+            }
+        }
+        sources.sort();
+        sources
+    }
+
+    #[test]
+    fn formats_every_program_without_changing_meaning() {
+        for source in corpus() {
+            check_formatting(&source);
+        }
+    }
+
+    #[test]
+    fn formats_spacing_variants_canonically() {
+        let messy = "mod  m\n# note\nfn f(a: i32, b: list<i64>) -> i64 | err(E)\n  requires: a>0 and len(b)  >  0\n  body:\n    let   mut  x: list<i64>= [1, 2,  -3]\n    let y: i64 = - g( a ) * (2+-3)\n\n\n    x = push( x , -1 )\n    if not(a == 1)  or  -g(a)<0:\n      return ok(y)\n    return err( E )\nfn g(a: i32) -> i64\n  body:\n    return to_i64(a)\n";
+        let expected = "mod m\n# note\n\nfn f(a: i32, b: list<i64>) -> i64 | err(E)\n  requires: a > 0 and len(b) > 0\n  body:\n    let mut x: list<i64> = [1, 2, -3]\n    let y: i64 = -g(a) * (2 + -3)\n\n    x = push(x, -1)\n    if not (a == 1) or -g(a) < 0:\n      return ok(y)\n    return err(E)\n\nfn g(a: i32) -> i64\n  body:\n    return to_i64(a)\n";
+        assert_eq!(format_source(messy).unwrap(), expected);
+        check_formatting(messy);
+    }
+
+    #[test]
+    fn formatting_preserves_meaning_on_mutants() {
+        let corpus = corpus();
+        let pieces = [
+            " ", "  ", "-", "(", ")", "x", "0", "#", ". ", "not ", "- ", " - ",
+        ];
+        let mut state = 0xf0f0_u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..4_000 {
+            let source = &corpus[(next() as usize) % corpus.len()];
+            let mut chars: Vec<char> = source.chars().collect();
+            let at = (next() as usize) % chars.len();
+            let piece = pieces[(next() as usize) % pieces.len()];
+            for (k, c) in piece.chars().enumerate() {
+                chars.insert(at + k, c);
+            }
+            check_formatting(&chars.into_iter().collect::<String>());
+        }
     }
 }

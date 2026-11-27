@@ -1246,9 +1246,19 @@ impl<'t> Parser<'_, 't> {
         }
         let ty = match self.parse_type(ty_tokens, 0) {
             Some((ty, end)) if end == ty_tokens.len() => ty,
-            // Unknown spellings are reported by the type checker, as before.
-            _ => self.src[ty_tokens[0].span.start..ty_tokens[ty_tokens.len() - 1].span.end]
-                .to_owned(),
+            // Unknown spellings are reported by the type checker, as before. Each gap
+            // between tokens becomes one space (none if they touched), so the amount
+            // of spacing cannot matter but its presence does (`u 64` is not `u64`).
+            _ => {
+                let mut text = String::new();
+                for (k, t) in ty_tokens.iter().enumerate() {
+                    if k > 0 && !self.adjacent(&ty_tokens[k - 1], t) {
+                        text.push(' ');
+                    }
+                    text.push_str(&self.src[t.span.start..t.span.end]);
+                }
+                text
+            }
         };
         let value = self.expression(&toks[eq + 1..], toks[eq].span)?;
         Ok(Statement::Let {
