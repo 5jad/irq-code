@@ -19,6 +19,7 @@
 
 pub mod dev;
 mod map;
+pub mod scaffold;
 pub use map::{explain_json, map_json};
 #[allow(non_camel_case_types, dead_code, clippy::all)]
 mod http_runtime;
@@ -432,7 +433,8 @@ pub fn load(root: &Path) -> Result<WebApp, Vec<WebDiagnostic>> {
     }
 }
 
-/// `app/shared/` is pure and stands alone; `app/root/` is used by no one.
+/// `app/shared/` is pure and stands alone; every `model.irq` is pure;
+/// `app/root/` is used by no one.
 fn check_shared_and_root(features: &[Feature], problems: &mut Vec<WebDiagnostic>) {
     for f in features {
         for u in &f.module.uses {
@@ -444,7 +446,28 @@ fn check_shared_and_root(features: &[Feature], problems: &mut Vec<WebDiagnostic>
                 ));
             }
         }
+        // model.irq is pure in every feature: rules are data in, data out.
         if f.name != SHARED {
+            let model = Path::new("app").join(&f.name).join("model.irq");
+            for function in &f.module.functions {
+                if f.origins.get(&function.name) != Some(&model) {
+                    continue;
+                }
+                let capability = function
+                    .parameters
+                    .iter()
+                    .any(|p| irq_ast::is_capability(&p.ty));
+                if !function.reads.is_empty() || !function.writes.is_empty() || capability {
+                    problems.push(WebDiagnostic::web(
+                        Some(model.clone()),
+                        Some(function.line),
+                        format!(
+                            "`fn {}`: model.irq holds pure rules (no capabilities, no effects); move it to service.irq",
+                            function.name
+                        ),
+                    ));
+                }
+            }
             continue;
         }
         let file = Path::new("app").join(SHARED).join("model.irq");

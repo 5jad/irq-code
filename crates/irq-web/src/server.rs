@@ -127,7 +127,7 @@ fn emit_handler(index: usize, route: &Route, out: &mut String) {
             Input::Payload(_) => {
                 writeln!(
                     out,
-                    "    if !json_body {{ return __RtResponse::error(415, \"UnsupportedMediaType\", None); }}\n    let __payload: {} = match __rt_json_decode(body) {{ Ok(v) => v, Err(_) => return __RtResponse::error(400, \"InvalidData\", None) }};",
+                    "    if !json_body {{ return __RtResponse::error(415, \"UnsupportedMediaType\", None); }}\n    let __payload: {} = match __rt_json_decode(body) {{ Ok(v) => v, Err(_) => {{ let at = __rt_json_error_path(); return __RtResponse::error(400, \"InvalidData\", if at.is_empty() {{ None }} else {{ Some(&at) }}); }} }};",
                     struct_path(f, &format!("{prefix}_Payload"))
                 )
                 .unwrap();

@@ -172,6 +172,30 @@ fn dev_server_answers_like_the_built_server() {
     let dev = start_dev(&shop());
     shop_answers(dev.port);
     // Byte-for-byte the same responses (status line, headers and body).
+    let quote = |body: &str| {
+        format!(
+            "POST /orders/quote HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    };
+    // Bad bodies: the 400 names the field, the same way on both servers.
+    for body in [
+        r#"{"items":[{"product":{"value":1},"quantity":-1}]}"#,
+        r#"{"items":[{"product":{"value":1},"quantity":1},{"product":{"value":"x"},"quantity":1}]}"#,
+        r#"{"items":[{"product":{"value":1}}]}"#,
+        r#"{"items":[{"product":{"value":1},"quantity":1,"colour":"red"}]}"#,
+        r#"{"items":7}"#,
+        r#"{"itemz":[]}"#,
+        r#"[1,2]"#,
+        r#"{"items":"#,
+    ] {
+        assert_eq!(
+            raw(dev.port, &quote(body)),
+            raw(built.port, &quote(body)),
+            "{body}"
+        );
+    }
     let requests: [&[u8]; 12] = [
         b"GET /health HTTP/1.1\r\n\r\n",
         b"GET /products HTTP/1.1\r\n\r\n",
@@ -282,8 +306,29 @@ fn shop_answers(p: u16) {
     }
     // Strict input: unknown JSON field, unknown or malformed query parameter.
     assert_eq!(
-        request(p, "POST", "/orders/quote", Some(r#"{"items":[],"x":1}"#)).0,
-        400
+        request(p, "POST", "/orders/quote", Some(r#"{"items":[],"x":1}"#)),
+        (
+            400,
+            serde_json::json!({"error": "InvalidData", "field": "x"})
+        )
+    );
+    assert_eq!(
+        request(
+            p,
+            "POST",
+            "/orders/quote",
+            Some(
+                r#"{"items":[{"product":{"value":1},"quantity":1},{"product":{"value":1},"quantity":-3}]}"#
+            )
+        ),
+        (
+            400,
+            serde_json::json!({"error": "InvalidData", "field": "items[1].quantity"})
+        )
+    );
+    assert_eq!(
+        request(p, "POST", "/orders/quote", Some("not json")),
+        (400, serde_json::json!({"error": "InvalidData"}))
     );
     assert_eq!(
         request(p, "GET", "/products?colour=red", None),
@@ -522,6 +567,13 @@ fn shared_is_pure_and_root_is_used_by_no_one() {
         ],
         "no feature can use it",
     );
+    assert_rejects(
+        &[(
+            "app/items/model.irq",
+            "pub fn now(clock: Clock) -> i64\n  reads: clock\n  body:\n    return now_ms(clock)\n",
+        )],
+        "model.irq holds pure rules",
+    );
 }
 
 fn json_of(args: &[&str]) -> (bool, Value) {
@@ -604,4 +656,44 @@ fn explain_answers_which_file_and_every_response() {
     let (ok, wrong) = json_of(&["web", "explain", shop, "DELETE", "/products"]);
     assert!(!ok);
     assert!(wrong.to_string().contains("answers only GET"));
+}
+
+#[test]
+fn new_and_add_create_files_that_pass_check() {
+    let base = temp_dir("scaffold");
+    let app = base.join("my-app");
+    let app_s = app.to_str().unwrap();
+    let run = |args: &[&str]| json_of(args);
+    assert!(run(&["web", "new", app_s]).0);
+    assert!(run(&["web", "add", "feature", app_s, "order_items"]).0);
+    assert!(run(&["web", "add", "feature", app_s, "shared"]).0);
+    for (spec, method) in [
+        ("order_items/[id]", "get"),
+        ("order_items/[id]", "put"),
+        ("order_items/[id]", "delete"),
+        ("order_items/[item_id]/notes/[name]", "post"),
+        ("root/version", "get"),
+    ] {
+        let (ok, made) = run(&["web", "add", "route", app_s, spec, method]);
+        assert!(ok, "{spec} {method}: {made}");
+    }
+    let (ok, checked) = run(&["web", "check", app_s]);
+    assert!(ok, "{checked}");
+    assert_eq!(checked["routes"], 7);
+    assert_eq!(
+        std::fs::read_to_string(app.join("irq.toml")).unwrap(),
+        "[package]\nname = \"my_app\"\n\n[web]\nport = 8080\n"
+    );
+    // Nothing is overwritten, and bad names are refused.
+    for args in [
+        vec!["web", "new", app_s],
+        vec!["web", "add", "feature", app_s, "order_items"],
+        vec!["web", "add", "feature", app_s, "Orders"],
+        vec!["web", "add", "route", app_s, "order_items/[id]", "put"],
+        vec!["web", "add", "route", app_s, "nope/x", "get"],
+        vec!["web", "add", "route", app_s, "order_items/x", "fetch"],
+    ] {
+        assert!(!run(&args).0, "{args:?}");
+    }
+    let _ = std::fs::remove_dir_all(&base);
 }

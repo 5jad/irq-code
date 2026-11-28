@@ -101,6 +101,18 @@ pub fn decode_json(text: &str, ty: &Type, modules: &[Module], index: usize) -> O
     json::decode(text, ty, &modules[index], modules)
 }
 
+/// Like [`decode_json`], but a failure names the field it stopped at
+/// (`items[0].quantity`); `""` when the text is not JSON or the top-level value
+/// has the wrong shape.
+pub fn decode_json_at(
+    text: &str,
+    ty: &Type,
+    modules: &[Module],
+    index: usize,
+) -> Result<Value, String> {
+    json::decode_at(text, ty, &modules[index], modules)
+}
+
 /// How evaluation leaves an expression early.
 enum Exit {
     Trap(Trap),

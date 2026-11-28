@@ -1,10 +1,11 @@
 # irq-web: building HTTP APIs in IRQ
 
-> **Status:** phase W2.1 of [the framework study](framework/00-README.md).
-> - **Works today:** features, routes from files, typed inputs, JSON, error statuses, and a
->   native server.
-> - **Not yet:** a database, authentication, `irq web dev` on the interpreter, `shared/`,
->   OpenAPI, and `irq web map`. These arrive in W2.2–W4.
+> **Status:** phase W2 of [the framework study](framework/00-README.md).
+> - **Works today:** features, `shared/`, routes from files, typed inputs, JSON, error
+>   statuses, a native server, `dev` on the interpreter, and `new`, `add`, `map` and
+>   `explain`.
+> - **Not yet:** a database, authentication, HTTP tests as data, and OpenAPI. These arrive
+>   in W3–W4.
 
 An app is a folder. Its structure *is* its routing: you never register a route.
 
@@ -20,6 +21,7 @@ shop/
     │       ├── index.irq         /products
     │       └── [id].irq          /products/:id
     ├── orders/  ...              uses products: `use products`
+    ├── shared/model.irq          pure types and rules any feature may use
     └── root/routes/health.irq    /health   (`root` routes sit at "/")
 ```
 
@@ -29,14 +31,55 @@ The full example is [`examples/web/shop`](../examples/web/shop).
 
 | Command | What it does |
 | --- | --- |
+| `irq web new <dir>` | A new app: `irq.toml`, `.gitignore` and a `/health` route |
+| `irq web add feature <app> <name>` | A feature: `model.irq`, `service.irq` and `routes/index.irq` (`shared` gets only `model.irq`) |
+| `irq web add route <app> <feature/path> [method]` | A route file, such as `orders/[id]/cancel post`, or one more method in an existing file |
 | `irq web check <app>` | Check the whole app: framework rules and types; JSON diagnostics with file and line |
-| `irq web routes <app>` | Print the route table as JSON: method, path, file, inputs, output, errors |
+| `irq web map <app> [feature]` | The app as JSON: features, what they use, their public functions and types, and routes with real error statuses, effects and calls |
+| `irq web explain <app> <METHOD> <url>` | What one request does: the file, inputs, path values, calls, and every possible response |
+| `irq web routes <app>` | The route table as JSON: method, path, file, inputs, output, errors |
+| `irq web dev <app> [--port N]` | Serve the app with the interpreter, without `rustc`; reloads when a file changes |
 | `irq web build <app> <out>` | Compile the app into one native server executable |
 | `irq web serve <app> [--port N]` | Build and run it |
 
-The server listens on `127.0.0.1` at the port from `irq.toml`. Override it with
+Every server listens on `127.0.0.1` at the port from `irq.toml`. Override it with
 `--port N`, where `0` picks a free port, and `--host ADDRESS`. Its first stderr line is
 `listening on http://...`, followed by one JSON log line per request.
+
+The scaffolding commands never overwrite a file, and what they generate passes
+`irq web check` as it is. Start an app with them, then edit:
+
+```console
+$ irq web new shop
+$ irq web add feature shop orders
+$ irq web add route shop 'orders/[id]/cancel' post
+$ irq web dev shop
+```
+
+### `dev` and `build` answer the same way
+
+`irq web dev` runs the app in the reference interpreter. Its HTTP layer is the same Rust
+code the built server uses, and the tests send the same requests to both servers and
+compare the responses byte for byte.
+
+`dev` checks the files before each request. When one has changed, it loads and checks the
+app again. If the app has errors, `dev` prints them as JSON diagnostics on stdout, and
+every request gets `500 {"error":"AppHasErrors"}` until they are fixed. It is for
+development: the interpreter is much slower than the built server.
+
+### Reading an app before changing it
+
+Read `irq web map` first, then `irq web explain` for the request you are changing. In
+the map, error statuses are computed by running each feature's own `status` function,
+not guessed:
+
+```console
+$ irq web explain shop POST /orders/quote
+{"route":{"file":"app/orders/routes/quote.irq", ...},
+ "calls":["orders.quote","orders.quantity","products.find_product", ...],
+ "responses":{"200":["Quote"],"400":["the body is not a valid Payload{items: list<OrderItem>}","err(InvalidQuantity)"],
+              "404":["err(NotFound)"],"409":["err(OutOfStock)"],"415":[...],"500":[...]}}
+```
 
 ## A feature is one namespace
 
@@ -47,12 +90,17 @@ Another feature is used with `use products`, then `products.find_product(...)` a
 
 | File | Holds |
 | --- | --- |
-| `model.irq` | structs, enums, ID types and pure functions (rules) |
+| `model.irq` | structs, enums, ID types and **pure** functions (rules): no capabilities, no effects |
 | `service.irq` | operations that combine rules (and, from W3, the database) |
 | `errors.irq` | only `pub fn status(error: Error) -> u32` |
 | `routes/**/*.irq` | only `pub fn get/post/put/patch/delete` and their `Path`, `Query`, `Payload` structs |
 
 Anything else in a feature folder is an error.
+
+**`app/shared/`** holds only `model.irq`: types and rules that several features need, such
+as `Money` or a validation rule. Its code is pure, and it uses no feature. Any feature may
+write `use shared`, then call `shared.within(...)`. **`app/root/`** holds the app's own
+routes, such as `/health`. No feature can use it.
 
 ## Routes
 
@@ -75,7 +123,7 @@ A route's parameters must use these names and types, in this order:
 | --- | --- | --- |
 | `path: Path` | `[name]` URL segments; each field is `str` or an integer type, one per segment | `404` (the URL does not match) |
 | `query: Query` | `?a=1&b=x`; fields are `str`, `bool`, integers or `opt` of one (missing = `none`) | `400` with `"field"`; unknown and repeated keys are rejected |
-| `payload: Payload` | the JSON body, decoded strictly ([guide §13](guide.md#13-strings-and-json)) | `415` without `Content-Type: application/json`, `400` otherwise |
+| `payload: Payload` | the JSON body, decoded strictly ([guide §13](guide.md#13-strings-and-json)) | `415` without `Content-Type: application/json`; `400` with the `"field"` where decoding stopped, such as `items[1].quantity` |
 | `clock: Clock`, `env: Env` | granted by the server | — |
 
 (`body` is reserved by the language for the `body:` section, hence `payload`.)
@@ -126,7 +174,5 @@ A status outside 400–599 becomes 500.
 | --- | --- |
 | `auth:` and `CurrentUser` | W4 |
 | `Db`, SQL and migrations, plus table ownership | W3 |
-| `shared/`, `irq web new/add/map/explain`, and `dev` on the interpreter | W2.2 |
-| field paths in 400 errors | W2.2 |
 | HTTP tests as data (`tests.http.toml`) | W3 |
 | keep-alive, TLS, HTTP/2 | after 1.0 (use a reverse proxy) |

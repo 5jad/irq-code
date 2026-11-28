@@ -195,7 +195,12 @@ impl<T: IrqJson> IrqJson for Vec<T> {
         out.push(']');
     }
     fn irq_from_json(v: &IrqJsonValue) -> Option<Self> {
-        match v { IrqJsonValue::Arr(items) => items.iter().map(T::irq_from_json).collect(), _ => None }
+        let IrqJsonValue::Arr(items) = v else { return None };
+        let mut out = Vec::with_capacity(items.len());
+        for (i, item) in items.iter().enumerate() {
+            match T::irq_from_json(item) { Some(x) => out.push(x), None => { __rt_json_crumb(format!("[{}]", i)); return None; } }
+        }
+        Some(out)
     }
 }
 impl<T: IrqJson> IrqJson for Option<T> {
@@ -218,7 +223,13 @@ impl<K: IrqJsonKey, V: IrqJson> IrqJson for ::std::collections::BTreeMap<K, V> {
     fn irq_from_json(v: &IrqJsonValue) -> Option<Self> {
         let IrqJsonValue::Obj(entries) = v else { return None };
         let mut map = ::std::collections::BTreeMap::new();
-        for (k, v) in entries { map.insert(K::irq_from_key(k)?, V::irq_from_json(v)?); }
+        for (k, v) in entries {
+            // The key first: a bad key stops before the value is read.
+            match K::irq_from_key(k).and_then(|key| V::irq_from_json(v).map(|value| (key, value))) {
+                Some((key, value)) => { map.insert(key, value); }
+                None => { __rt_json_crumb(format!("[{}]", k)); return None; }
+            }
+        }
         Some(map)
     }
 }
@@ -226,15 +237,34 @@ impl<K: IrqJsonKey, V: IrqJson> IrqJson for ::std::collections::BTreeMap<K, V> {
 /// A struct field from a JSON object: missing is allowed only for `opt` fields.
 #[allow(dead_code)]
 fn __rt_json_field<T: IrqJson>(entries: &[(String, IrqJsonValue)], name: &str) -> Option<T> {
-    match entries.iter().find(|(k, _)| k == name) {
+    let value = match entries.iter().find(|(k, _)| k == name) {
         Some((_, v)) => T::irq_from_json(v),
         // Only `Option<_>` decodes `null`, so only `opt` fields may be missing.
         None => T::irq_from_json(&IrqJsonValue::Null),
-    }
+    };
+    if value.is_none() { __rt_json_crumb(format!(".{}", name)); }
+    value
+}
+
+thread_local! {
+    /// Where decoding failed, innermost first: `.quantity`, `[0]`, `.items`.
+    static __RT_JSON_PATH: ::std::cell::RefCell<Vec<String>> = ::std::cell::RefCell::new(Vec::new());
+}
+
+#[allow(dead_code)]
+fn __rt_json_crumb(step: String) { __RT_JSON_PATH.with(|p| p.borrow_mut().push(step)); }
+
+/// The field the last failed decode on this thread stopped at (`items[0].quantity`);
+/// empty when the text was not JSON or the top-level value had the wrong shape.
+#[allow(dead_code)]
+fn __rt_json_error_path() -> String {
+    let path: String = __RT_JSON_PATH.with(|p| p.borrow().iter().rev().cloned().collect());
+    path.trim_start_matches('.').to_string()
 }
 
 #[allow(dead_code)]
 fn __rt_json_decode<T: IrqJson>(text: &str) -> Result<T, IrqError> {
+    __RT_JSON_PATH.with(|p| p.borrow_mut().clear());
     let chars: Vec<char> = text.chars().collect();
     let mut p = __RtJsonParser { chars, pos: 0 };
     p.ws();
@@ -393,7 +423,7 @@ fn emit_struct_json(path: &str, fields: &[(String, Type)], out: &mut String) {
         .collect();
     writeln!(
         out,
-        "impl IrqJson for {path} {{\n    fn irq_json(&self, out: &mut String) {{ {encode} }}\n    fn irq_from_json(v: &IrqJsonValue) -> Option<Self> {{\n        let IrqJsonValue::Obj(entries) = v else {{ return None }};\n        if entries.iter().any(|(k, _)| !matches!(k.as_str(), {})) {{ return None; }}\n        Some(Self {{ {} }})\n    }}\n}}\n",
+        "impl IrqJson for {path} {{\n    fn irq_json(&self, out: &mut String) {{ {encode} }}\n    fn irq_from_json(v: &IrqJsonValue) -> Option<Self> {{\n        let IrqJsonValue::Obj(entries) = v else {{ return None }};\n        if let Some((k, _)) = entries.iter().find(|(k, _)| !matches!(k.as_str(), {})) {{ __rt_json_crumb(format!(\".{{}}\", k)); return None; }}\n        Some(Self {{ {} }})\n    }}\n}}\n",
         names.join(" | "),
         decoded.join(", ")
     )
@@ -420,7 +450,7 @@ fn emit_enum_json(def: &irq_hir::EnumDef, out: &mut String) {
                     "Self::__irqv_{variant}(p) => {{ out.push('{{'); __rt_json_str(\"{variant}\", out); out.push(':'); p.irq_json(out); out.push('}}'); }}"
                 ));
                 payload.push(format!(
-                    "\"{variant}\" => Some(Self::__irqv_{variant}(<{ty} as IrqJson>::irq_from_json(inner)?))"
+                    "\"{variant}\" => match <{ty} as IrqJson>::irq_from_json(inner) {{ Some(p) => Some(Self::__irqv_{variant}(p)), None => {{ __rt_json_crumb(\".{variant}\".to_string()); None }} }}"
                 ));
             }
         }

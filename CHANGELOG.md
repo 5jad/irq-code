@@ -5,6 +5,21 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **irq-web W2.2.**
+  - **`app/shared/`:** pure types and rules any feature can use. Every `model.irq` is pure
+    too, and no feature can use `root`.
+  - **`irq web dev`:** serves the app with the interpreter and reloads when files change.
+    The HTTP layer is one shared Rust file (`http_runtime.rs`), and tests compare `dev`
+    and `build` responses byte for byte.
+  - **`irq web map [feature]` and `irq web explain METHOD URL`:** interfaces, routes,
+    calls, effects and every response. Error statuses are computed by the feature's
+    `status` function.
+  - **`irq web new` and `irq web add feature|route`:** templates that pass `check`, and
+    nothing is overwritten.
+  - **Field paths:** a 400 for a bad body names the field, such as `items[1].quantity`.
+- The interpreter runs several modules together (`irq_interp::call_in`), resolving
+  qualified calls, types and JSON decoding.
+- `irq_hir::callees` lists the functions a function calls.
 - **irq-web, first server** (framework phase W2.1). Commands: `irq web check`, `routes`,
   `build` and `serve`.
   - **Features:** an app is `app/<feature>/` folders, and each feature is one namespace

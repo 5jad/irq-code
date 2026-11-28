@@ -969,7 +969,7 @@ fn web_command(args: &[String]) -> ExitCode {
             &[Diagnostic::error(
                 codes::INVALID_USAGE,
                 "usage_error",
-                "usage: irq web check <app> | irq web routes <app> | irq web build <app> <output> | irq web serve <app> [--port N] [--host ADDRESS] | irq web dev <app> [--port N] [--host ADDRESS] | irq web map <app> [feature] | irq web explain <app> <METHOD> <url>",
+                "usage: irq web check <app> | irq web routes <app> | irq web build <app> <output> | irq web serve <app> [--port N] [--host ADDRESS] | irq web dev <app> [--port N] [--host ADDRESS] | irq web map <app> [feature] | irq web explain <app> <METHOD> <url> | irq web new <dir> | irq web add feature <app> <name> | irq web add route <app> <feature/path> [method]",
             )],
             &SourceMap::default(),
         );
@@ -978,6 +978,47 @@ fn web_command(args: &[String]) -> ExitCode {
     let (Some(sub), Some(root)) = (args.get(2), args.get(3)) else {
         return usage();
     };
+    // Scaffolding: no app to load first.
+    let made = match (sub.as_str(), args.len()) {
+        ("new", 4) => Some(irq_web::scaffold::new_app(Path::new(root))),
+        ("add", 6) if root == "feature" => Some(irq_web::scaffold::add_feature(
+            Path::new(&args[4]),
+            &args[5],
+        )),
+        ("add", 6 | 7) if root == "route" => Some(irq_web::scaffold::add_route(
+            Path::new(&args[4]),
+            &args[5],
+            args.get(6).map_or("get", String::as_str),
+        )),
+        ("new" | "add", _) => return usage(),
+        _ => None,
+    };
+    if let Some(made) = made {
+        return match made {
+            Ok(files) => {
+                let files: Vec<String> = files
+                    .iter()
+                    .map(|f| format!("{:?}", f.to_string_lossy().replace('\\', "/")))
+                    .collect();
+                println!(
+                    "{{\"status\":\"ok\",\"kind\":\"web_scaffold\",\"files\":[{}]}}",
+                    files.join(",")
+                );
+                ExitCode::SUCCESS
+            }
+            Err(message) => {
+                emit_error(
+                    &[Diagnostic::error(
+                        codes::INVALID_USAGE,
+                        "web_error",
+                        message,
+                    )],
+                    &SourceMap::default(),
+                );
+                ExitCode::FAILURE
+            }
+        };
+    }
     let valid = match sub.as_str() {
         "check" | "routes" => args.len() == 4,
         "build" => args.len() == 5,

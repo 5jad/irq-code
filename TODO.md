@@ -186,7 +186,8 @@
 - [x] W0: `enum`، و`opt`، و`map`، وJSON (`bytes` مؤجل).
 - [x] W1: برامج سطر الأوامر.
 - [x] W2.1: أول خادم: ميزات، وroutes من الملفات، و`Path`/`Query`/`Payload`، وJSON، و`errors.irq`، و`irq web check/routes/build/serve` ([`docs/web.md`](docs/web.md)).
-- [ ] W2.2: `shared/`، و`irq web new/add/map/explain`، و`dev` بالمفسّر، ومسار الحقل في أخطاء 400.
+- [x] W2.2: `shared/`، ونقاء `model.irq`، و`irq web new/add/map/explain`، و`dev` بالمفسّر (نفس الردود بايت ببايت)، ومسار الحقل في أخطاء 400.
+- [ ] تنبيه `_id: i64` (يحتاج نظام تنبيهات في اللغة).
 - [ ] W3: قاعدة البيانات (`Db`، وSQL حرفي، وملكية الجداول، وmigrations، واختبارات HTTP كبيانات).
 - [ ] W4: `auth:`، والأمان، والأدوات المتقدمة.
 - [ ] W5: تطبيقات مرجعية وbenchmark الإطار.

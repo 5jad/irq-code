@@ -236,9 +236,12 @@ fn handle(
                     return __RtResponse::error(415, "UnsupportedMediaType", None);
                 }
                 let ty = Type::Struct(format!("{prefix}_Payload"));
-                match irq_interp::decode_json(body, &ty, &loaded.modules, index) {
-                    Some(v) => args.push(v),
-                    None => return __RtResponse::error(400, "InvalidData", None),
+                match irq_interp::decode_json_at(body, &ty, &loaded.modules, index) {
+                    Ok(v) => args.push(v),
+                    Err(at) => {
+                        let field = (!at.is_empty()).then_some(at.as_str());
+                        return __RtResponse::error(400, "InvalidData", field);
+                    }
                 }
             }
             Input::Capability(cap) => args.push(Value::Cap(cap.clone())),

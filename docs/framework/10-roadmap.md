@@ -52,7 +52,9 @@
 | ✅ `Stdin`، و`Stdout`، و`Stderr`، و`Env`، و`Clock`، و`args: list<str>` (L6) | الآثار معلنة ومفروضة عبر الاستدعاءات، باختبارات رفض (`crates/irq-check/tests/capabilities.rs`) |
 | ✅ نقطة دخول `main` و`irq build --bin` | 3 أدوات CLI مثال (`examples/cli/`: wc، وgreet، وtally بـJSON) يبنيها ويشغّلها اختبار على 3 أنظمة في CI |
 
-### W2 · خادم MVP · ⏳ W2.1 منفذة ([`../web.md`](../web.md))
+### W2 · خادم MVP · ✅ منفذة ([`../web.md`](../web.md))
+
+> **ملاحظة تنفيذ:** الـruntime ملف Rust واحد (`crates/irq-web/src/http_runtime.rs`) بدل crate منفصل. يُلصق في الخادم المبني، ويُترجم داخل `irq web dev`. تنبيه `_id: i64` مؤجل حتى يصير عند اللغة نظام تنبيهات.
 
 | المخرجات | شرط الإنهاء |
 | --- | --- |
