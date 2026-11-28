@@ -231,6 +231,7 @@ IRQ is **pre-1.0 (0.8)**. The language may still change; changes are recorded in
 | [Threat model](docs/threat-model.md) | What the file capability does and does not guarantee |
 | [Design decisions](docs/decisions.md) · [Architecture](docs/architecture.md) | Why things are the way they are |
 | [Research](docs/ai-code-risk-research.md) | The AI-code failure modes IRQ targets |
+| [Framework study](docs/framework/00-README.md) | Proposed plan for `irq-web`: platform choice, architecture, layout, roadmap (Arabic) |
 
 ## Contributing
 

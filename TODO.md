@@ -175,3 +175,7 @@
 1. حدّث البنود التي تغيّرت فعلياً فقط، مع اختبار pass/fail لكل ميزة.
 2. شغّل `cargo test --workspace` و`cargo clippy --workspace --all-targets -- -D warnings` و`cargo fmt --all -- --check` و`python3 bench/run.py --lang irq --solutions bench/reference/irq`.
 3. أضف سطراً لسجل الدفعات مع الدليل.
+
+## إطار العمل `irq-web` — مقترح، مشروط ببوابة المرحلة C
+
+الدراسة الكاملة في [`docs/framework/`](docs/framework/00-README.md). عند إقرارها تُنقل مراحلها W0–W5 إلى هنا.
