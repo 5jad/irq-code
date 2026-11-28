@@ -241,6 +241,8 @@ fn sort(ty: &Type) -> Result<&'static str, Unsupported> {
         Type::Str => unsupported("uses `str`; only integer and bool code is verified"),
         Type::List(_) => unsupported("uses lists; only integer and bool code is verified"),
         Type::Struct(_) => unsupported("uses structs; only integer and bool code is verified"),
+        Type::Enum(_) => unsupported("uses enums; only integer and bool code is verified"),
+        Type::Opt(_) => unsupported("uses `opt`; only integer and bool code is verified"),
         Type::Dir => unsupported("uses files; only integer and bool code is verified"),
         Type::Unit | Type::Error => unsupported("uses `()`/error values"),
     }
@@ -386,7 +388,9 @@ impl Cx<'_> {
             Statement::While { .. } | Statement::For { .. } => {
                 unsupported("contains a loop; loop invariants are not supported yet")
             }
-            Statement::Match { .. } => unsupported("contains `match`"),
+            Statement::Match { .. } | Statement::MatchEnum { .. } => {
+                unsupported("contains `match`")
+            }
             Statement::SetField { .. } => unsupported("uses structs"),
             Statement::Break | Statement::Continue => unsupported("contains a loop"),
         }
@@ -478,8 +482,11 @@ impl Cx<'_> {
             ExpressionKind::List(_) | ExpressionKind::Intrinsic { .. } => {
                 unsupported("uses lists, strings or files; only integer and bool code is verified")
             }
-            ExpressionKind::Construct { .. } | ExpressionKind::Field { .. } => {
-                unsupported("uses structs")
+            ExpressionKind::Construct { .. }
+            | ExpressionKind::Field { .. }
+            | ExpressionKind::Variant { .. } => unsupported("uses structs or enums"),
+            ExpressionKind::Some(_) | ExpressionKind::None => {
+                unsupported("uses `opt`; only integer and bool code is verified")
             }
         }
     }

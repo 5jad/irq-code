@@ -223,6 +223,36 @@ fn emit_items(module: &Module, out: &mut String) -> Result<(), CodegenError> {
         )
         .unwrap();
     }
+    for def in &module.enums {
+        let mut variants = Vec::new();
+        for (variant, fields) in &def.variants {
+            match fields {
+                None => variants.push(format!("__irqv_{variant}")),
+                Some(fields) => {
+                    let payload = irq_ast::payload_type(&def.name, variant);
+                    let rust_fields: Vec<String> = fields
+                        .iter()
+                        .map(|(name, ty)| format!("pub __irq_{name}: {}", rust_type(ty)))
+                        .collect();
+                    writeln!(
+                        out,
+                        "#[derive(Debug, Clone, PartialEq, Eq)]\n#[allow(non_camel_case_types)]\npub struct {} {{ {} }}\n",
+                        struct_path(&payload),
+                        rust_fields.join(", ")
+                    )
+                    .unwrap();
+                    variants.push(format!("__irqv_{variant}({})", struct_path(&payload)));
+                }
+            }
+        }
+        writeln!(
+            out,
+            "#[derive(Debug, Clone, PartialEq, Eq)]\n#[allow(non_camel_case_types)]\npub enum {} {{ {} }}\n",
+            enum_path(&def.name),
+            variants.join(", ")
+        )
+        .unwrap();
+    }
     for function in &module.functions {
         emit_function(function, out)?;
         out.push('\n');
@@ -319,6 +349,48 @@ fn runner(
             )
             .unwrap();
         }
+        // Enums: a variant without fields is `"Name"`, one with fields `{"Name":{...}}`.
+        for def in &module.enums {
+            let mut arms = Vec::new();
+            for (variant, fields) in &def.variants {
+                let Some(fields) = fields else {
+                    arms.push(format!(
+                        "{path}{}::__irqv_{variant} => \"\\\"{variant}\\\"\".to_string()",
+                        enum_path(&def.name)
+                    ));
+                    continue;
+                };
+                let payload = format!(
+                    "{path}{}",
+                    struct_path(&irq_ast::payload_type(&def.name, variant))
+                );
+                let parts: Vec<String> = fields
+                    .iter()
+                    .map(|(name, _)| {
+                        format!(
+                            "format!(\"\\\"{name}\\\":{{}}\", __RtJson::json(&self.__irq_{name}))"
+                        )
+                    })
+                    .collect();
+                writeln!(
+                    out,
+                    "impl __RtJson for {payload} {{ fn json(&self) -> String {{ format!(\"{{{{{{}}}}}}\", [{}].join(\",\")) }} }}",
+                    parts.join(", ")
+                )
+                .unwrap();
+                arms.push(format!(
+                    "{path}{}::__irqv_{variant}(p) => format!(\"{{{{\\\"{variant}\\\":{{}}}}}}\", __RtJson::json(p))",
+                    enum_path(&def.name)
+                ));
+            }
+            writeln!(
+                out,
+                "impl __RtJson for {path}{} {{ fn json(&self) -> String {{ match self {{ {} }} }} }}",
+                enum_path(&def.name),
+                arms.join(", ")
+            )
+            .unwrap();
+        }
     }
     out.push_str("fn main() {\n    let args: Vec<String> = std::env::args().skip(1).collect();\n");
     writeln!(
@@ -347,7 +419,7 @@ fn runner(
             Type::Dir => format!(
                 "IrqDir::grant(&args[{index}]).unwrap_or_else(|m| __rt_usage(&format!(\"argument `{name}`: {{m}}\")))"
             ),
-            Type::Error | Type::List(_) | Type::Struct(_) => {
+            Type::Error | Type::List(_) | Type::Struct(_) | Type::Enum(_) | Type::Opt(_) => {
                 return Err(CodegenError(format!(
                     "`irq run` cannot pass a `{}` argument; call this function from another IRQ function",
                     irq_type(ty)
@@ -384,11 +456,23 @@ fn fn_path(callee: &str) -> String {
     }
 }
 
-/// Rust path of an IRQ struct, `S` or `module.S`.
+/// Rust path of an IRQ struct, `S` or `module.S`; a variant payload `E::V`
+/// becomes the struct `__irqs_E__V`.
 fn struct_path(name: &str) -> String {
     match name.split_once('.') {
-        Some((module, name)) => format!("super::__irqm_{module}::__irqs_{name}"),
-        None => format!("__irqs_{name}"),
+        Some((module, name)) => format!(
+            "super::__irqm_{module}::__irqs_{}",
+            name.replace("::", "__")
+        ),
+        None => format!("__irqs_{}", name.replace("::", "__")),
+    }
+}
+
+/// Rust path of an IRQ enum, `E` or `module.E`.
+fn enum_path(name: &str) -> String {
+    match name.split_once('.') {
+        Some((module, name)) => format!("super::__irqm_{module}::__irqe_{name}"),
+        None => format!("__irqe_{name}"),
     }
 }
 
@@ -405,6 +489,9 @@ impl __RtJson for u32 { fn json(&self) -> String { self.to_string() } }
 impl __RtJson for u64 { fn json(&self) -> String { self.to_string() } }
 impl __RtJson for bool { fn json(&self) -> String { self.to_string() } }
 impl __RtJson for () { fn json(&self) -> String { "null".to_string() } }
+impl<T: __RtJson> __RtJson for Option<T> {
+    fn json(&self) -> String { match self { Some(v) => v.json(), None => "null".to_string() } }
+}
 impl<T: __RtJson> __RtJson for Vec<T> {
     fn json(&self) -> String { format!("[{}]", self.iter().map(|v| v.json()).collect::<Vec<_>>().join(",")) }
 }
@@ -592,6 +679,40 @@ fn emit_block(body: &[Statement], depth: usize, out: &mut String) -> Result<(), 
                 emit_block(body, depth + 1, out)?;
                 writeln!(out, "{pad}}}").unwrap();
             }
+            Statement::MatchEnum { scrutinee, arms } if matches!(scrutinee.ty, Type::Opt(_)) => {
+                writeln!(out, "{pad}match {} {{", emit_expr(scrutinee)?).unwrap();
+                for arm in arms {
+                    match &arm.binding {
+                        Some(binding) => writeln!(out, "{pad}    Some(__irq_{binding}) => {{"),
+                        None => writeln!(out, "{pad}    None => {{"),
+                    }
+                    .unwrap();
+                    emit_block(&arm.body, depth + 2, out)?;
+                    writeln!(out, "{pad}    }}").unwrap();
+                }
+                writeln!(out, "{pad}}}").unwrap();
+            }
+            Statement::MatchEnum { scrutinee, arms } => {
+                let Type::Enum(enum_name) = &scrutinee.ty else {
+                    return Err(CodegenError("`match` on a non-enum value".into()));
+                };
+                let path = enum_path(enum_name);
+                writeln!(out, "{pad}match {} {{", emit_expr(scrutinee)?).unwrap();
+                for arm in arms {
+                    match &arm.binding {
+                        Some(binding) => writeln!(
+                            out,
+                            "{pad}    {path}::__irqv_{}(__irq_{binding}) => {{",
+                            arm.variant
+                        ),
+                        None => writeln!(out, "{pad}    {path}::__irqv_{} => {{", arm.variant),
+                    }
+                    .unwrap();
+                    emit_block(&arm.body, depth + 2, out)?;
+                    writeln!(out, "{pad}    }}").unwrap();
+                }
+                writeln!(out, "{pad}}}").unwrap();
+            }
             Statement::Match {
                 scrutinee,
                 ok_binding,
@@ -675,6 +796,34 @@ fn emit_expr(expr: &Expression) -> Result<String, CodegenError> {
         ExpressionKind::Integer(n) => Ok(format!("{n}{}", rust_type(&expr.ty))),
         ExpressionKind::Boolean(v) => Ok(v.to_string()),
         ExpressionKind::String(v) => Ok(format!("String::from({v:?})")),
+        ExpressionKind::Some(value) => Ok(format!("Some({})", emit_expr(value)?)),
+        ExpressionKind::None => Ok(format!(
+            "None::<{}>",
+            match &expr.ty {
+                Type::Opt(inner) => rust_type(inner),
+                _ => return Err(CodegenError("`none` of a non-optional type".into())),
+            }
+        )),
+        ExpressionKind::Variant { variant, fields } => {
+            let Type::Enum(enum_name) = &expr.ty else {
+                return Err(CodegenError("variant of a non-enum type".into()));
+            };
+            let path = enum_path(enum_name);
+            Ok(match fields {
+                None => format!("{path}::__irqv_{variant}"),
+                Some(fields) => {
+                    let fields = fields
+                        .iter()
+                        .map(|(field, value)| Ok(format!("__irq_{field}: {}", emit_expr(value)?)))
+                        .collect::<Result<Vec<_>, CodegenError>>()?;
+                    format!(
+                        "{path}::__irqv_{variant}({} {{ {} }})",
+                        struct_path(&irq_ast::payload_type(enum_name, variant)),
+                        fields.join(", ")
+                    )
+                }
+            })
+        }
         ExpressionKind::Construct { name, fields } => {
             let fields = fields
                 .iter()
@@ -816,7 +965,8 @@ fn emit_binary(
 fn irq_type(ty: &Type) -> String {
     match ty {
         Type::List(elem) => format!("list<{}>", irq_type(elem)),
-        Type::Struct(name) => name.clone(),
+        Type::Struct(name) | Type::Enum(name) => name.clone(),
+        Type::Opt(inner) => format!("opt<{}>", irq_type(inner)),
         Type::Dir => "Dir".into(),
         Type::Str => "str".into(),
         Type::Error => "error".into(),
@@ -836,6 +986,8 @@ fn rust_type(ty: &Type) -> String {
         Type::Error => "IrqError".into(),
         Type::List(elem) => format!("Vec<{}>", rust_type(elem)),
         Type::Struct(name) => struct_path(name),
+        Type::Enum(name) => enum_path(name),
+        Type::Opt(inner) => format!("Option<{}>", rust_type(inner)),
         Type::Dir => "IrqDir".into(),
     }
 }

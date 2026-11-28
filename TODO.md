@@ -86,7 +86,8 @@
 - [x] إثبات الحدود ساكناً لـ`get`/`set` داخل `while i < len(xs)`، بتحليل محافظ مع 6 اختبارات لحالات يجب أن يسقط فيها الإثبات (IRQ 0.5).
 - [x] `continue`، وقوائم متداخلة `list<list<T>>`، و`list<Struct>` (IRQ 0.5).
 - [x] `struct` بدلالة القيمة: بناء بأسماء الحقول، قراءة وكتابة متداخلة، مساواة، رفض الاحتواء الذاتي المباشر (IRQ 0.5).
-- [ ] `enum` مع `match` شامل. مؤجل: لم تظهر حاجة في المهام الحالية.
+- [x] `enum` بقيم مرفقة مع `match` شامل بترتيب التعريف وبلا `_` (W0-L1، [`docs/spec.md` §13](docs/spec.md)).
+- [x] `opt<T>` بـ`some(v)`/`none` يُقرأ بـ`match` فقط (W0-L3، [`docs/spec.md` §14](docs/spec.md)).
 - [ ] `map<K,V>`. مؤجل: `list` من struct تكفي حالياً.
 - [ ] `Result<T,E>` كنوع محلي، إذا أثبت الـbenchmark الحاجة إليه.
 
@@ -175,3 +176,7 @@
 1. حدّث البنود التي تغيّرت فعلياً فقط، مع اختبار pass/fail لكل ميزة.
 2. شغّل `cargo test --workspace` و`cargo clippy --workspace --all-targets -- -D warnings` و`cargo fmt --all -- --check` و`python3 bench/run.py --lang irq --solutions bench/reference/irq`.
 3. أضف سطراً لسجل الدفعات مع الدليل.
+
+## إطار العمل `irq-web` — مقترح، مشروط ببوابة المرحلة C
+
+الدراسة الكاملة في [`docs/framework/`](docs/framework/00-README.md). عند إقرارها تُنقل مراحلها W0–W5 إلى هنا.

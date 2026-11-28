@@ -1,0 +1,75 @@
+mod enums
+
+# An enum is one of several variants. A variant may carry named fields.
+
+pub enum Shape
+  Circle(radius: i64)
+  Rect(width: i64, height: i64)
+  Empty
+
+pub enum Light
+  Red
+  Yellow
+  Green
+
+# `match` lists every variant, in declaration order; no catch-all arm.
+
+pub fn area(s: Shape) -> i64
+  body:
+    match s:
+      Circle(c):
+        return 3 * c.radius * c.radius
+      Rect(r):
+        return r.width * r.height
+      Empty:
+        return 0
+
+pub fn shape_of(kind: i32, size: i64) -> Shape
+  body:
+    if kind == 0:
+      return Circle(radius: size)
+    else if kind == 1:
+      return Rect(width: size, height: size + 1)
+    return Empty
+
+pub fn area_of(kind: i32, size: i32) -> i64
+  body:
+    return area(shape_of(kind, to_i64(size) % 1000))
+
+pub fn next(l: Light) -> Light
+  body:
+    match l:
+      Red:
+        return Green
+      Yellow:
+        return Red
+      Green:
+        return Yellow
+
+pub fn cycle(steps: u32) -> i32
+  requires: steps <= 1000
+  body:
+    let mut l: Light = Red
+    let mut i: u32 = 0
+    while i < steps:
+      l = next(l)
+      i = i + 1
+    match l:
+      Red:
+        return 0
+      Yellow:
+        return 1
+      Green:
+        return 2
+
+pub fn total(n: i32) -> i64
+  body:
+    let shapes: list<Shape> = [Circle(radius: 2), Rect(width: 2, height: 3), Empty, shape_of(n % 3, 4)]
+    let mut sum: i64 = 0
+    for s in shapes:
+      sum = sum + area(s)
+    return sum
+
+pub fn same(a: i32, b: i32) -> bool
+  body:
+    return shape_of(a % 3, 5) == shape_of(b % 3, 5)

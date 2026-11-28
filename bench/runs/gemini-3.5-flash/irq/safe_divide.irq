@@ -1,0 +1,6 @@
+mod safe_divide
+
+pub fn safe_divide(a: i32, b: i32) -> i32 | err(DivisionByZero, Overflow)
+  body:
+    let res: i32 = try checked_div(a, b)
+    return ok(res)

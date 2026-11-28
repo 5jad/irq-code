@@ -44,7 +44,7 @@ pub fn format_source(source: &str) -> Result<String, ParseError> {
         let text = format_line(&source, tokens);
         // A blank line before each top-level item.
         let top_level = indent.is_empty()
-            && ["fn ", "pub ", "struct "]
+            && ["fn ", "pub ", "struct ", "enum "]
                 .iter()
                 .any(|k| text.starts_with(k));
         if top_level && !previous_blank && !out.is_empty() {
@@ -66,7 +66,7 @@ pub fn format_source(source: &str) -> Result<String, ParseError> {
 /// Words that are followed by a space even before `(`.
 const SPACED_KEYWORDS: &[&str] = &[
     "if", "while", "for", "in", "match", "return", "not", "try", "and", "or", "let", "mut", "else",
-    "mod", "use", "fn", "pub", "struct",
+    "mod", "use", "fn", "pub", "struct", "enum",
 ];
 
 fn ident(token: &Token) -> Option<&str> {
@@ -138,7 +138,7 @@ fn type_tokens(tokens: &[Token]) -> Vec<bool> {
     let mut marks = vec![false; tokens.len()];
     let mut i = 0;
     while i < tokens.len() {
-        let starts_type = ident(&tokens[i]) == Some("list")
+        let starts_type = matches!(ident(&tokens[i]), Some("list" | "opt"))
             && matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokenKind::Lt))
             && matches!(
                 tokens.get(i + 2).map(|t| &t.kind),

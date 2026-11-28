@@ -8,6 +8,7 @@ pub struct Module {
     /// `use other` declarations, in source order.
     pub uses: Vec<Use>,
     pub structs: Vec<StructDef>,
+    pub enums: Vec<EnumDef>,
     pub functions: Vec<Function>,
 }
 
@@ -25,6 +26,19 @@ pub struct Interface {
     pub module: String,
     pub functions: Vec<InterfaceFn>,
     pub structs: Vec<InterfaceStruct>,
+    pub enums: Vec<InterfaceEnum>,
+}
+
+/// `(field, type)` pairs in declaration order.
+pub type FieldTypes = Vec<(String, String)>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InterfaceEnum {
+    pub name: String,
+    /// Variants in declaration order; `None` for a variant without fields,
+    /// otherwise its `(field, type)` list with qualified types.
+    pub variants: Vec<(String, Option<FieldTypes>)>,
+    pub public: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,7 +65,7 @@ pub fn qualify_type(ty: &str, module: &Module) -> String {
     if let Some(elem) = list_element(ty) {
         return format!("list<{}>", qualify_type(elem, module));
     }
-    if module.structs.iter().any(|s| s.name == ty) {
+    if module.structs.iter().any(|s| s.name == ty) || module.enums.iter().any(|e| e.name == ty) {
         format!("{}.{ty}", module.name)
     } else {
         ty.to_owned()
@@ -93,6 +107,29 @@ pub fn interface(module: &Module) -> Interface {
                 public: s.public,
             })
             .collect(),
+        enums: module
+            .enums
+            .iter()
+            .map(|e| InterfaceEnum {
+                name: e.name.clone(),
+                variants: e
+                    .variants
+                    .iter()
+                    .map(|v| {
+                        (
+                            v.name.clone(),
+                            v.fields.as_ref().map(|fields| {
+                                fields
+                                    .iter()
+                                    .map(|p| (p.name.clone(), qualify_type(&p.ty, module)))
+                                    .collect()
+                            }),
+                        )
+                    })
+                    .collect(),
+                public: e.public,
+            })
+            .collect(),
     }
 }
 
@@ -104,6 +141,30 @@ pub struct StructDef {
     pub public: bool,
     pub line: usize,
     pub fields: Vec<Parameter>,
+}
+
+/// `enum Name` followed by one variant per line: `  Name` or `  Name(field: Type, ...)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnumDef {
+    pub name: String,
+    pub public: bool,
+    pub line: usize,
+    pub variants: Vec<Variant>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Variant {
+    pub name: String,
+    pub line: usize,
+    /// `None` for `Name`; `Some(fields)` for `Name(field: Type, ...)` (at least one field).
+    pub fields: Option<Vec<Parameter>>,
+}
+
+/// The internal struct type that holds the fields of `variant` of enum `enum_ty`
+/// (`Shape::Circle`). `::` cannot be written in source, so users cannot name it;
+/// it is only the type of a `match` arm binding.
+pub fn payload_type(enum_ty: &str, variant: &str) -> String {
+    format!("{enum_ty}::{variant}")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -206,6 +267,20 @@ pub enum Statement {
         err_binding: String,
         err_body: Vec<Stmt>,
     },
+    /// Exhaustive match on an enum value: one arm per variant, in declaration order.
+    MatchEnum {
+        scrutinee: Expression,
+        arms: Vec<EnumArm>,
+    },
+}
+
+/// `Variant:` or `Variant(binding):` (the binding holds the variant's fields).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnumArm {
+    pub variant: String,
+    pub binding: Option<String>,
+    pub line: usize,
+    pub body: Vec<Stmt>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -234,6 +309,10 @@ pub enum Expression {
     Err(String),
     /// `try call(...)`: unwraps a fallible call or propagates its error.
     Try(Box<Expression>),
+    /// `some(value)`: an `opt<T>` that holds a value.
+    Some(Box<Expression>),
+    /// `none`: an `opt<T>` without a value; `T` comes from context.
+    None,
     /// `[a, b, c]`: a list literal. `[]` needs its type from context.
     List(Vec<Expression>),
     /// `Point(x: 1, y: 2)`: a struct value with every field named exactly once.
@@ -350,6 +429,12 @@ pub fn intrinsic_effects(name: &str) -> (bool, bool) {
         "write_text" => (false, true),
         _ => (false, false),
     }
+}
+
+/// The value type of `opt<T>`, if `ty` is an optional type.
+pub fn opt_element(ty: &str) -> Option<&str> {
+    ty.strip_prefix("opt<")
+        .and_then(|rest| rest.strip_suffix('>'))
 }
 
 /// The element type of `list<T>`, if `ty` is a list type.

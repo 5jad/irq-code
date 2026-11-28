@@ -5,6 +5,22 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **Language: `opt<T>`** (W0-L3). A value that may be missing is `some(v)` or `none`; there is
+  no null. It cannot be used as a `T`: it is read only through `match` with `some(v):` then
+  `none:`. `none` takes its type from context. Optionals work in fields, in lists and with
+  `==`. `irq run` prints `null` for `none`. `some` is now a reserved word.
+- **Language: `enum`** (framework phase W0-L1). Variants with or without named fields,
+  built as `Pending` or `Paid(amount: 5, receipt: "R")`. An exhaustive `match` has one arm
+  per variant in declaration order, and no catch-all `_`. `Variant(p):` binds the fields as
+  `p.field`. Enums also support:
+  - equality;
+  - use in lists and structs;
+  - `pub enum` across modules, with `m.Variant`;
+  - JSON output (`"V"` or `{"V":{...}}`).
+
+  Supported by the checker, interpreter, Rust backend, formatter, GBNF grammar and docs.
+  `irq verify` reports `unknown` for enum code. See `docs/spec.md` §13 and
+  `docs/guide.md` §14.
 - Documentation: a complete language guide for programmers and AI models
   (`docs/guide.md`), a rewritten English `README.md` and an Arabic `README.ar.md`.
   Every complete IRQ program in them is compiled by the test suite.

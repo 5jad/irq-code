@@ -1,0 +1,45 @@
+mod parse_csv_sum
+
+fn parse_number(field: str) -> i64 | err(InvalidNumber, Overflow)
+  body:
+    let n: u64 = len(field)
+    if n == 0:
+      return err(InvalidNumber)
+    let mut is_neg: bool = false
+    let mut start_idx: u64 = 0
+    match code_at(field, 0):
+      ok(code):
+        if code == 45:
+          is_neg = true
+          start_idx = 1
+      err(e):
+        return err(InvalidNumber)
+    if is_neg and (n == 1):
+      return err(InvalidNumber)
+    let mut acc: i64 = 0
+    let mut i: u64 = start_idx
+    while i < n:
+      match code_at(field, i):
+        ok(code):
+          if (code < 48) or (code > 57):
+            return err(InvalidNumber)
+          let digit: i64 = to_i64(code - 48)
+          if is_neg:
+            acc = try checked_mul(acc, 10)
+            acc = try checked_sub(acc, digit)
+          else:
+            acc = try checked_mul(acc, 10)
+            acc = try checked_add(acc, digit)
+        err(e):
+          return err(InvalidNumber)
+      i = i + 1
+    return ok(acc)
+
+pub fn parse_csv_sum(s: str) -> i64 | err(InvalidNumber, Overflow)
+  body:
+    let fields: list<str> = split(s, ",")
+    let mut sum: i64 = 0
+    for field in fields:
+      let val: i64 = try parse_number(field)
+      sum = try checked_add(sum, val)
+    return ok(sum)

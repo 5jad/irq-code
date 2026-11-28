@@ -25,6 +25,13 @@ pub enum Value {
     List(Vec<Value>),
     /// Fields in declaration order.
     Struct(Vec<(String, Value)>),
+    /// An `opt<T>` value.
+    Opt(Option<Box<Value>>),
+    /// An enum value: the variant and, if it has fields, its payload (a `Struct`).
+    Enum {
+        variant: String,
+        payload: Option<Box<Value>>,
+    },
     /// The value bound by an `err(name)` match arm.
     Error(String),
 }
@@ -357,6 +364,26 @@ impl<'m> Machine<'m> {
                 env.remove(binding);
                 return Ok(flow);
             }
+            Statement::MatchEnum { scrutinee, arms } => {
+                let (variant, payload) = match eval!(scrutinee) {
+                    Value::Enum { variant, payload } => (variant, payload),
+                    Value::Opt(Some(value)) => ("some".to_owned(), Some(value)),
+                    Value::Opt(None) => ("none".to_owned(), None),
+                    other => unreachable!("checked: match on {other:?}"),
+                };
+                let arm = arms
+                    .iter()
+                    .find(|arm| arm.variant == variant)
+                    .expect("checked: exhaustive match");
+                if let (Some(binding), Some(payload)) = (&arm.binding, payload) {
+                    env.insert(binding.clone(), *payload);
+                }
+                let flow = self.block(&arm.body, env)?;
+                if let Some(binding) = &arm.binding {
+                    env.remove(binding);
+                }
+                return Ok(flow);
+            }
             Statement::Expr(value) => {
                 eval!(value);
             }
@@ -493,6 +520,42 @@ impl<'m> Machine<'m> {
                     .map(|i| self.expr(i, env))
                     .collect::<Result<_, _>>()?,
             ),
+            ExpressionKind::Some(value) => Value::Opt(Some(Box::new(self.expr(value, env)?))),
+            ExpressionKind::None => Value::Opt(None),
+            ExpressionKind::Variant { variant, fields } => {
+                let payload = match fields {
+                    None => None,
+                    Some(fields) => {
+                        let Type::Enum(enum_name) = &expr.ty else {
+                            unreachable!("checked: variant of an enum")
+                        };
+                        let declared = self
+                            .module
+                            .enums
+                            .iter()
+                            .find(|e| &e.name == enum_name)
+                            .and_then(|e| e.variants.iter().find(|(v, _)| v == variant))
+                            .and_then(|(_, f)| f.as_ref())
+                            .ok_or_else(|| {
+                                Trap::Unsupported(format!("enum `{enum_name}` from another module"))
+                            })?;
+                        let mut given = HashMap::new();
+                        for (field, value) in fields {
+                            given.insert(field.clone(), self.expr(value, env)?);
+                        }
+                        Some(Box::new(Value::Struct(
+                            declared
+                                .iter()
+                                .map(|(f, _)| (f.clone(), given.remove(f).expect("checked field")))
+                                .collect(),
+                        )))
+                    }
+                };
+                Value::Enum {
+                    variant: variant.clone(),
+                    payload,
+                }
+            }
             ExpressionKind::Construct { name, fields } => {
                 let declared = self
                     .module

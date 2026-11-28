@@ -107,6 +107,15 @@ impl ExprParser<'_> {
                 }
                 Expression::Ok(Box::new(value))
             }
+            TokenKind::Ident(ref n) if n == "some" && matches!(self.peek(), TokenKind::LParen) => {
+                self.take();
+                let value = self.expression(0)?;
+                if !matches!(self.take(), TokenKind::RParen) {
+                    return Err(self.err("expected `)` after `some(value`"));
+                }
+                Expression::Some(Box::new(value))
+            }
+            TokenKind::Ident(ref n) if n == "none" => Expression::None,
             TokenKind::Ident(ref n) if n == "err" && matches!(self.peek(), TokenKind::LParen) => {
                 self.take();
                 let tag = match self.take() {
@@ -431,6 +440,7 @@ pub(crate) fn is_reserved(s: &str) -> bool {
             | "old"
             | "null"
             | "opt"
+            | "some"
             | "match"
             | "try"
             | "ok"
@@ -725,7 +735,8 @@ mod tests {
             "mod", "pub", "fn", "reads", "writes", "requires", "ensures", "body", "none", "let",
             "mut", "if", "else", "while", "return", "or", "and", "not", "true", "false", "i32",
             "u32", "i64", "u64", "bool", "str", "Result", "use", "const", "struct", "enum",
-            "errdef", "test", "for", "break", "old", "null", "opt", "match", "try", "ok", "err",
+            "errdef", "test", "for", "break", "old", "null", "opt", "some", "match", "try", "ok",
+            "err",
         ];
         for word in reserved {
             let source = VALID.replace("fn main()", &format!("fn {word}()"));
@@ -961,11 +972,16 @@ mod differential {
     }
 
     fn compare(source: &str) -> Option<String> {
-        // `use` and qualified names (phase G) postdate the line parser.
-        if source
-            .lines()
-            .any(|l| l.starts_with("use ") || l.trim_end().ends_with(": fs"))
-        {
+        // `use` and qualified names (phase G) and enums (W0) postdate the line parser.
+        if source.lines().any(|l| {
+            l.starts_with("use ")
+                || l.trim_end().ends_with(": fs")
+                || l.starts_with("enum ")
+                || l.starts_with("pub enum ")
+                || l.contains("opt<")
+                || l.contains("some(")
+                || l.contains("none")
+        }) {
             return None;
         }
         let old = legacy::parse_inner(source);

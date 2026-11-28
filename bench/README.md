@@ -10,7 +10,7 @@
 | `tasks.json` | المهام، و260 اختباراً تركز على الحالات الحدّية (الصفر، حدود الأنواع، الفيضان) |
 | `reference/{irq,python,rust}/` | حلول مرجعية مستقلة. كل لغة 260/260، وهذا يثبت صحة المهام والمقيّم |
 | `run.py` | يقيّم مجلد حلول. stdlib فقط، وكل اختبار في عملية مستقلة مع timeout |
-| `generate.py` | يولّد الحلول بـClaude مع حلقة إصلاح تعتمد على المترجم، ثم يقيّمها ويكتب تقريراً |
+| `generate.py` | يولّد الحلول بـClaude أو Gemini مع حلقة إصلاح تعتمد على المترجم، ثم يقيّمها ويكتب تقريراً |
 
 ## التشغيل
 
@@ -27,6 +27,11 @@ python3 bench/generate.py --mock            # كل المسار بدون API
 pip install anthropic
 python3 bench/generate.py --model claude-opus-5-5 --effort medium --run-id opus-medium
 python3 bench/generate.py --model claude-haiku-5-5 --effort low --run-id haiku-low
+
+# مجاناً بـGoogle Gemini (مفتاح مجاني من Google AI Studio، بدون SDK)
+# الخطة المجانية لها حد بالدقيقة وباليوم: السكربت يعيد المحاولة عند 429،
+# وما لم يُجب بسبب الحد يُعلَّم في التقرير ويُستبعد من المقارنة.
+GEMINI_API_KEY=... python3 bench/generate.py --model gemini-flash-latest --workers 2 --run-id gemini-flash
 
 # أثر المساعدات الخاصة بـIRQ (قارنها بنفس التشغيل بدونها)
 python3 bench/generate.py --langs irq --few-shot 3 --run-id opus-fewshot

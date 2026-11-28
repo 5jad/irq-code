@@ -1,0 +1,12 @@
+mod reverse_digits
+
+pub fn reverse_digits(n: u64) -> u64 | err(Overflow)
+  body:
+    let mut rem: u64 = n
+    let mut acc: u64 = 0
+    while rem > 0:
+      let digit: u64 = rem % 10
+      rem = rem / 10
+      acc = try checked_mul(acc, 10)
+      acc = try checked_add(acc, digit)
+    return ok(acc)

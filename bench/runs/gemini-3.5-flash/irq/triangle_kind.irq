@@ -1,0 +1,33 @@
+mod triangle_kind
+
+pub fn triangle_kind(a: u64, b: u64, c: u64) -> str | err(NotATriangle)
+  body:
+    if a == 0 or b == 0 or c == 0:
+      return err(NotATriangle)
+
+    let mut x: u64 = a
+    let mut y: u64 = b
+    let mut z: u64 = c
+
+    if x > y:
+      let t1: u64 = x
+      x = y
+      y = t1
+    if y > z:
+      let t2: u64 = y
+      y = z
+      z = t2
+    if x > y:
+      let t3: u64 = x
+      x = y
+      y = t3
+
+    if z - y >= x:
+      return err(NotATriangle)
+
+    if x == z:
+      return ok("equilateral")
+    else if x == y or y == z:
+      return ok("isosceles")
+    else:
+      return ok("scalene")

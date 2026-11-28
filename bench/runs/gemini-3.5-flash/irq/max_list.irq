@@ -1,0 +1,15 @@
+mod max_list
+
+pub fn max_list(xs: list<i32>) -> i32 | err(EmptyList)
+  body:
+    if len(xs) == 0:
+      return err(EmptyList)
+    let mut max_val: i32 = 0
+    let mut first: bool = true
+    for x in xs:
+      if first:
+        max_val = x
+        first = false
+      else if x > max_val:
+        max_val = x
+    return ok(max_val)
