@@ -25,3 +25,20 @@ pub fn quantity(n: u32) -> Quantity | err(InvalidQuantity)
 pub fn line_total(price: u64, q: Quantity) -> u64
   body:
     return price * to_u64(q.value)
+
+test "a quantity is 1 to 100"
+  body:
+    match quantity(0):
+      ok(q):
+        assert(false)
+      err(e):
+        assert(true)
+    match quantity(100):
+      ok(q):
+        assert(q.value == 100)
+      err(e):
+        assert(false)
+
+test "a line costs price times quantity"
+  body:
+    assert(line_total(7, Quantity(value: 3)) == 21)

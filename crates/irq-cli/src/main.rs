@@ -1001,7 +1001,7 @@ fn web_command(args: &[String]) -> ExitCode {
             &[Diagnostic::error(
                 codes::INVALID_USAGE,
                 "usage_error",
-                "usage: irq web check <app> | irq web routes <app> | irq web build <app> <output> | irq web serve <app> [--port N] [--host ADDRESS] | irq web dev <app> [--port N] [--host ADDRESS] | irq web map <app> [feature] | irq web explain <app> <METHOD> <url> | irq web new <dir> | irq web add feature <app> <name> | irq web add route <app> <feature/path> [method]",
+                "usage: irq web check <app> | irq web routes <app> | irq web build <app> <output> | irq web serve <app> [--port N] [--host ADDRESS] | irq web dev <app> [--port N] [--host ADDRESS] | irq web map <app> [feature] | irq web explain <app> <METHOD> <url> | irq web test <app> [--cover] | irq web new <dir> | irq web add feature <app> <name> | irq web add route <app> <feature/path> [method]",
             )],
             &SourceMap::default(),
         );
@@ -1058,6 +1058,7 @@ fn web_command(args: &[String]) -> ExitCode {
         "dev" => args.len() >= 4,
         "map" => args.len() == 4 || args.len() == 5,
         "explain" => args.len() == 6,
+        "test" => args.len() == 4 || (args.len() == 5 && args[4] == "--cover"),
         _ => false,
     };
     if !valid {
@@ -1088,6 +1089,7 @@ fn web_command(args: &[String]) -> ExitCode {
             println!("{}", irq_web::routes_json(&app));
             ExitCode::SUCCESS
         }
+        "test" => web_test(&app, args.len() == 5),
         "map" | "explain" => {
             let answer = irq_web::lower(&app).and_then(|modules| {
                 if sub == "map" {
@@ -1257,6 +1259,76 @@ fn web_diagnostics(root: &Path, problems: &[irq_web::WebDiagnostic]) {
     emit_error(&diagnostics, &sources);
 }
 
+/// `irq web test`: every feature's IRQ tests, then its `tests.http.toml` cases,
+/// all in the interpreter. With `--cover`, also the routes and declared errors
+/// that no case reaches.
+fn web_test(app: &irq_web::WebApp, cover: bool) -> ExitCode {
+    let fail = |message: String| {
+        emit_error(
+            &[Diagnostic::error(
+                codes::TYPE_EXPRESSION,
+                "web_error",
+                message,
+            )],
+            &SourceMap::default(),
+        );
+        ExitCode::FAILURE
+    };
+    let (modules, tests) = match irq_web::lower_with_tests(app) {
+        Ok(lowered) => lowered,
+        Err(message) => return fail(message),
+    };
+    let mut results: Vec<TestResult> = tests
+        .iter()
+        .map(|t| {
+            run_irq_test(
+                &modules,
+                t.feature,
+                &t.name,
+                &t.function,
+                t.line,
+                Some(t.file.to_string_lossy().replace('\\', "/")),
+            )
+        })
+        .collect();
+    let plain = match irq_web::lower(app) {
+        Ok(plain) => plain,
+        Err(message) => return fail(message),
+    };
+    let (cases, uncovered) = match irq_web::testing::run_http_cases(app, &plain) {
+        Ok(ran) => ran,
+        Err(problems) => {
+            web_diagnostics(&app.root, &problems);
+            return ExitCode::FAILURE;
+        }
+    };
+    results.extend(cases.into_iter().map(|c| TestResult {
+        name: c.name,
+        kind: "http",
+        file: Some(c.file.to_string_lossy().replace('\\', "/")),
+        line: c.line,
+        failure: c.failure,
+    }));
+    let coverage = cover.then(|| {
+        uncovered
+            .iter()
+            .map(|u| {
+                format!(
+                    "{{\"route\":{},\"file\":{},\"missing\":[{}]}}",
+                    json_string(&u.route),
+                    json_string(&u.file.to_string_lossy().replace('\\', "/")),
+                    u.missing
+                        .iter()
+                        .map(|m| json_string(m))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                )
+            })
+            .collect::<Vec<_>>()
+    });
+    test_report_with(&results, coverage)
+}
+
 /// One test's outcome, for `irq test` and `irq web test`.
 struct TestResult {
     name: String,
@@ -1298,6 +1370,11 @@ fn run_irq_test(
 
 /// Prints the results as JSON; fails when any test failed.
 fn test_report(results: &[TestResult]) -> ExitCode {
+    test_report_with(results, None)
+}
+
+/// Like `test_report`, with an `uncovered` list when coverage was asked for.
+fn test_report_with(results: &[TestResult], uncovered: Option<Vec<String>>) -> ExitCode {
     let failed = results.iter().filter(|r| r.failure.is_some()).count();
     let rows: Vec<String> = results
         .iter()
@@ -1321,8 +1398,11 @@ fn test_report(results: &[TestResult]) -> ExitCode {
             row
         })
         .collect();
+    let uncovered = uncovered
+        .map(|rows| format!(",\"uncovered\":[{}]", rows.join(",")))
+        .unwrap_or_default();
     println!(
-        "{{\"status\":\"{}\",\"kind\":\"test\",\"passed\":{},\"failed\":{failed},\"tests\":[{}]}}",
+        "{{\"status\":\"{}\",\"kind\":\"test\",\"passed\":{},\"failed\":{failed},\"tests\":[{}]{uncovered}}}",
         if failed == 0 { "ok" } else { "failed" },
         results.len() - failed,
         rows.join(",")

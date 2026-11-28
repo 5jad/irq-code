@@ -74,6 +74,12 @@ pub fn new_app(dir: &Path) -> Result<Vec<PathBuf>, String> {
         "# GET /health\npub fn get() -> Health\n  body:\n    return Health(status: \"ok\")\n",
         &mut made,
     )?;
+    write_new(
+        dir,
+        Path::new("app/root/tests.http.toml"),
+        "# HTTP cases, run by `irq web test`.\n[[case]]\nname = \"the app is healthy\"\nrequest = { method = \"GET\", path = \"/health\" }\nexpect = { status = 200, body = { status = \"ok\" } }\n",
+        &mut made,
+    )?;
     Ok(made)
 }
 
@@ -126,6 +132,14 @@ pub fn add_feature(root: &Path, name: &str) -> Result<Vec<PathBuf>, String> {
         root,
         &dir.join("routes/index.irq"),
         &format!("# GET {url}\npub fn get() -> {info}\n  body:\n    return info()\n"),
+        &mut made,
+    )?;
+    write_new(
+        root,
+        &dir.join("tests.http.toml"),
+        &format!(
+            "# HTTP cases for {url}, run by `irq web test`.\n[[case]]\nname = \"{url} answers\"\nrequest = {{ method = \"GET\", path = \"{url}\" }}\nexpect = {{ status = 200, body = {{ name = \"{name}\" }} }}\n"
+        ),
         &mut made,
     )?;
     Ok(made)

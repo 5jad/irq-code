@@ -680,6 +680,9 @@ fn new_and_add_create_files_that_pass_check() {
     let (ok, checked) = run(&["web", "check", app_s]);
     assert!(ok, "{checked}");
     assert_eq!(checked["routes"], 7);
+    let (ok, tested) = run(&["web", "test", app_s]);
+    assert!(ok, "{tested}");
+    assert_eq!(tested["passed"], 2);
     assert_eq!(
         std::fs::read_to_string(app.join("irq.toml")).unwrap(),
         "[package]\nname = \"my_app\"\n\n[web]\nport = 8080\n"
@@ -696,4 +699,56 @@ fn new_and_add_create_files_that_pass_check() {
         assert!(!run(&args).0, "{args:?}");
     }
     let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn web_test_runs_irq_tests_and_http_cases_with_coverage() {
+    let shop = shop();
+    let (ok, report) = json_of(&["web", "test", shop.to_str().unwrap(), "--cover"]);
+    assert!(ok, "{report}");
+    assert_eq!(report["failed"], 0);
+    let kinds: Vec<&str> = report["tests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["kind"].as_str().unwrap())
+        .collect();
+    assert!(kinds.contains(&"irq") && kinds.contains(&"http"));
+    assert_eq!(report["uncovered"], serde_json::json!([]));
+
+    // A failing case says why; a route without cases shows in the coverage.
+    let app = temp_dir("webtest");
+    copy_tree(&shop, &app);
+    std::fs::write(
+        app.join("app/root/tests.http.toml"),
+        "[[case]]\nname = \"wrong on purpose\"\nrequest = { method = \"GET\", path = \"/health\" }\nexpect = { status = 200, body = { status = \"down\" } }\n",
+    )
+    .unwrap();
+    std::fs::remove_file(app.join("app/products/tests.http.toml")).unwrap();
+    let app_s = app.to_str().unwrap();
+    let (ok, report) = json_of(&["web", "test", app_s, "--cover"]);
+    assert!(!ok);
+    let failed: Vec<&Value> = report["tests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["status"] == "failed")
+        .collect();
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0]["reason"], "status: expected \"down\", got \"ok\"");
+    let uncovered = report["uncovered"].to_string();
+    assert!(uncovered.contains("GET /products/:id") && uncovered.contains("no case"));
+    // Cases are strict data: an unknown key is an error, with its line.
+    std::fs::write(
+        app.join("app/root/tests.http.toml"),
+        "[[case]]\nname = \"x\"\nrequest = { method = \"GET\", path = \"/health\" }\nexpect = { status = 200 }\nuser = \"alice\"\n",
+    )
+    .unwrap();
+    let (ok, report) = json_of(&["web", "test", app_s]);
+    assert!(!ok);
+    assert!(
+        report.to_string().contains("`case.user` is not known"),
+        "{report}"
+    );
+    let _ = std::fs::remove_dir_all(&app);
 }

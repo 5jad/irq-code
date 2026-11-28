@@ -34,7 +34,7 @@ fn url_of(feature: &str) -> String {
 }
 
 /// The HTTP status each declared error gets, by running `status`.
-fn statuses(modules: &[Module], index: usize, errors: &[String]) -> Vec<(String, u16)> {
+pub(crate) fn statuses(modules: &[Module], index: usize, errors: &[String]) -> Vec<(String, u16)> {
     errors
         .iter()
         .map(|name| {

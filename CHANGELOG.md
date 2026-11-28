@@ -5,6 +5,15 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **Tests in the language (L9):** `test "name"` with a `body:` can call `assert(bool)`.
+  Only tests may call `assert`. Tests are checked with the module, never built, and run by
+  `irq test file.irq`, which prints JSON with a reason for each failure. The formatter,
+  EBNF and GBNF know them. The parser now rejects `( )` with a space.
+- **`irq web test <app> [--cover]`:** runs each feature's IRQ tests and its
+  `tests.http.toml` cases. The cases are strict TOML data, sent in-process through the
+  servers' URL and route code, with partial body matching and field-named failures.
+  `--cover` lists routes and declared errors no case reaches. `new` and `add feature`
+  write a first case, and the shop example is fully covered.
 - **irq-web W2.2.**
   - **`app/shared/`:** pure types and rules any feature can use. Every `model.irq` is pure
     too, and no feature can use `root`.

@@ -261,14 +261,36 @@ fn __rt_serve(stream: &mut std::net::TcpStream, router: &__RtRouter) -> (String,
     };
     // No Content-Type with an empty body is fine; a body must say it is JSON.
     let json_body = json_body || (!has_content_type && body.is_empty());
+    let path = target
+        .split_once('?')
+        .map_or(target.as_str(), |(p, _)| p)
+        .to_string();
+    let response = __rt_dispatch(&method, &target, &body, json_body, router);
+    __rt_write(stream, &response);
+    (method, path, response.status)
+}
+
+/// Answers a request whose head and body have been read: decodes the URL
+/// (404 for a bad path segment, 400 for a bad query) and calls the router;
+/// a panic becomes a 500. `irq web test` calls this directly, without a socket.
+pub(crate) fn __rt_dispatch<F>(
+    method: &str,
+    target: &str,
+    body: &str,
+    json_body: bool,
+    router: &F,
+) -> __RtResponse
+where
+    F: Fn(&str, &[String], &[(String, String)], &str, bool) -> __RtResponse + ?Sized,
+{
     let (path, query) = match target.split_once('?') {
-        Some((p, q)) => (p.to_string(), q.to_string()),
-        None => (target.clone(), String::new()),
+        Some((p, q)) => (p, q),
+        None => (target, ""),
     };
     let trimmed = if path.len() > 1 {
         path.trim_end_matches('/')
     } else {
-        path.as_str()
+        path
     };
     let mut segs = Vec::new();
     for raw in trimmed
@@ -278,7 +300,7 @@ fn __rt_serve(stream: &mut std::net::TcpStream, router: &__RtRouter) -> (String,
     {
         match __rt_decode(raw, false) {
             Some(s) if !s.is_empty() => segs.push(s),
-            _ => return __rt_fail(stream, 404, "NotFound"),
+            _ => return __RtResponse::error(404, "NotFound", None),
         }
     }
     let mut pairs = Vec::new();
@@ -286,15 +308,13 @@ fn __rt_serve(stream: &mut std::net::TcpStream, router: &__RtRouter) -> (String,
         let (k, v) = part.split_once('=').unwrap_or((part, ""));
         match (__rt_decode(k, true), __rt_decode(v, true)) {
             (Some(k), Some(v)) => pairs.push((k, v)),
-            _ => return __rt_fail(stream, 400, "InvalidData"),
+            _ => return __RtResponse::error(400, "InvalidData", None),
         }
     }
-    let response = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        router(&method, &segs, &pairs, &body, json_body)
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        router(method, &segs, &pairs, body, json_body)
     }))
-    .unwrap_or_else(|_| __rt_trap("panic", "panic"));
-    __rt_write(stream, &response);
-    (method, path, response.status)
+    .unwrap_or_else(|_| __rt_trap("panic", "panic"))
 }
 
 /// Serves until the process ends: a thread per connection, at most

@@ -650,6 +650,44 @@ pub fn integer_sqrt(n: u64) -> u64
 Good contracts are short, precise, and state exactly what callers rely on:
 `ensures: result == high - low` is more useful to a caller than `ensures: result >= 0`.
 
+### Tests: `test` and `irq test`
+
+A `test` sits in the same file as the code it checks. It has a name in quotes and a
+`body:`, and may call `assert(condition)`:
+
+```irq
+mod shapes
+
+pub struct Rect
+  width: i64
+  height: i64
+
+pub fn area(r: Rect) -> i64
+  body:
+    return r.width * r.height
+
+test "area of a 2x3 rectangle"
+  body:
+    assert(area(Rect(width: 2, height: 3)) == 6)
+
+test "parsing rejects words"
+  body:
+    match parse_i64("x"):
+      ok(n):
+        assert(false)
+      err(e):
+        return ()
+```
+
+- `irq test file.irq` runs every test in the interpreter and prints JSON: `passed`,
+  `failed`, and a `reason` for each failure (`an assert was false`, `trapped: Overflow`, or
+  `returned err(Name)`). It exits with 1 if any test failed.
+- A test is checked like a function with no parameters that returns `()`. It needs no
+  final `return`, and has no other section.
+- `assert` exists only in tests. In a function, use `requires`/`ensures` or return an
+  error.
+- Tests are never built: `irq build` and `irq emit-rust` leave them out.
+
 ---
 
 ## 12. Lists and maps
@@ -1274,6 +1312,7 @@ What it means precisely:
 | `irq interpret <file.irq> <fn> [args...]` | run with the reference interpreter (no `rustc`, no `Dir`) |
 | `irq run-project <dir> <module> <fn> [args...]` | compile a project and run `module.fn` |
 | `irq verify <file.irq>` | prove contracts with Z3 ([§18](#18-static-verification-with-irq-verify)) |
+| `irq test <file.irq>` | run the file's `test` blocks in the interpreter ([§11](#tests-test-and-irq-test)) |
 | `irq fmt <file.irq>` | print the canonical formatting to stdout (comments kept) |
 | `irq fix <file.irq>` | apply machine fixes from the diagnostics; print the result to stdout |
 | `irq emit-rust <file.irq>` | print the generated Rust |

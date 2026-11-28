@@ -4,8 +4,8 @@
 > - **Works today:** features, `shared/`, routes from files, typed inputs, JSON, error
 >   statuses, a native server, `dev` on the interpreter, and `new`, `add`, `map` and
 >   `explain`.
-> - **Not yet:** a database, authentication, HTTP tests as data, and OpenAPI. These arrive
->   in W3–W4.
+> - **Also works:** `irq web test`, which runs IRQ tests and HTTP cases written as data.
+> - **Not yet:** a database, authentication, and OpenAPI. These arrive in W3–W4.
 
 An app is a folder. Its structure *is* its routing: you never register a route.
 
@@ -38,6 +38,7 @@ The full example is [`examples/web/shop`](../examples/web/shop).
 | `irq web map <app> [feature]` | The app as JSON: features, what they use, their public functions and types, and routes with real error statuses, effects and calls |
 | `irq web explain <app> <METHOD> <url>` | What one request does: the file, inputs, path values, calls, and every possible response |
 | `irq web routes <app>` | The route table as JSON: method, path, file, inputs, output, errors |
+| `irq web test <app> [--cover]` | Run every feature's `test` blocks and `tests.http.toml` cases in the interpreter; `--cover` lists the routes and errors no case reaches |
 | `irq web dev <app> [--port N]` | Serve the app with the interpreter, without `rustc`; reloads when a file changes |
 | `irq web build <app> <out>` | Compile the app into one native server executable |
 | `irq web serve <app> [--port N]` | Build and run it |
@@ -157,6 +158,37 @@ pub fn status(error: Error) -> u32
 
 A status outside 400–599 becomes 500.
 
+## Tests
+
+Two kinds of test run with one command, `irq web test <app>`:
+
+- **Rules**: `test "..."` blocks in `model.irq` and `service.irq`, next to what they check
+  ([guide §11](guide.md#tests-test-and-irq-test)). Route files hold no tests.
+- **HTTP behaviour**: cases in `app/<feature>/tests.http.toml`. These are data, not code:
+
+```toml
+[[case]]
+name = "more than the stock is a conflict"
+request = { method = "POST", path = "/orders/quote", body = { items = [{ product = { value = 2 }, quantity = 5 }] } }
+expect = { status = 409, body = { error = "OutOfStock" } }
+```
+
+How a case runs and matches:
+- Each request goes through the same URL decoding and route code as the servers, in the
+  interpreter, with no socket.
+- `body` is sent as JSON. A quoted string is sent exactly as written, for testing bad JSON.
+  `content_type` overrides the `application/json` default.
+- `expect.status` must match exactly.
+- `expect.body` matches partially. An object needs only the keys it lists, an array
+  needs the same length, and every other value must be equal. A failure names the field,
+  such as `lines[1].subtotal: expected 7, got 9`.
+- Keys are strict. A case has `name`, `request` (`method`, `path`, `body`,
+  `content_type`) and `expect` (`status`, `body`). Any other key is an error with its line.
+
+`--cover` adds `uncovered` to the report. It lists every route no case reaches, and every
+declared error no case receives, with its status (`err(NotFound) 404`). `irq web new` and
+`irq web add feature` write a first case for you.
+
 ## What the server enforces
 
 - Headers up to 16 KiB (431), and a body up to 1 MiB (413). `Content-Length` is required
@@ -174,5 +206,4 @@ A status outside 400–599 becomes 500.
 | --- | --- |
 | `auth:` and `CurrentUser` | W4 |
 | `Db`, SQL and migrations, plus table ownership | W3 |
-| HTTP tests as data (`tests.http.toml`) | W3 |
 | keep-alive, TLS, HTTP/2 | after 1.0 (use a reverse proxy) |

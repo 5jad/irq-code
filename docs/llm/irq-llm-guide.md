@@ -225,6 +225,12 @@ see only parameters and `result`. `irq verify` can also prove them for loop-free
 bool code; a caller only knows what a callee's `ensures` promises, so state results exactly
 (`ensures: result == high - low`) when callers rely on them.
 
+## Tests
+`test "what it checks"` + `  body:` at top level, next to the code. Only tests may call
+`assert(bool)`. A test has no parameters, no other section and needs no final `return`.
+`irq test file.irq` runs them (JSON: passed/failed/reason). Errors cannot be compared with
+`==`; check them with `match f(...): ok(v): assert(false)` / `err(e): return ()`.
+
 ## Complete example
 ```
 mod math

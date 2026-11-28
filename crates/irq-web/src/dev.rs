@@ -21,9 +21,9 @@ use std::sync::{Arc, Mutex};
 /// Interpreter steps one request may take before it traps.
 const STEP_BUDGET: u64 = 50_000_000;
 
-struct Loaded {
-    app: WebApp,
-    modules: Vec<Module>,
+pub(crate) struct Loaded {
+    pub(crate) app: WebApp,
+    pub(crate) modules: Vec<Module>,
 }
 
 struct State {
@@ -103,7 +103,7 @@ pub fn serve(
             state.loaded.clone()
         };
         match current {
-            Ok(loaded) => route(&loaded, method, segs, query, body, json_body),
+            Ok(loaded) => route(&loaded, method, segs, query, body, json_body).0,
             Err(()) => __RtResponse::error(500, "AppHasErrors", None),
         }
     });
@@ -112,17 +112,18 @@ pub fn serve(
 }
 
 /// The route table: the first route whose pattern matches answers; a URL that
-/// matches only with other methods gets 405 with `Allow`.
-fn route(
+/// matches only with other methods gets 405 with `Allow`. Also returns the
+/// index of the route that answered.
+pub(crate) fn route(
     loaded: &Loaded,
     method: &str,
     segs: &[String],
     query: &[(String, String)],
     body: &str,
     json_body: bool,
-) -> __RtResponse {
+) -> (__RtResponse, Option<usize>) {
     let mut allowed: Vec<String> = Vec::new();
-    for r in &loaded.app.routes {
+    for (index, r) in loaded.app.routes.iter().enumerate() {
         let pattern: Vec<Option<&str>> = r
             .segments
             .iter()
@@ -131,18 +132,22 @@ fn route(
         if let Some(params) = __rt_match(segs, &pattern) {
             let upper = r.method.to_uppercase();
             if method == upper {
-                return handle(loaded, r, &params, query, body, json_body);
+                return (
+                    handle(loaded, r, &params, query, body, json_body),
+                    Some(index),
+                );
             }
             allowed.push(upper);
         }
     }
-    if allowed.is_empty() {
+    let response = if allowed.is_empty() {
         __RtResponse::error(404, "NotFound", None)
     } else {
         let mut r = __RtResponse::error(405, "MethodNotAllowed", None);
         r.allow = Some(allowed.join(", "));
         r
-    }
+    };
+    (response, None)
 }
 
 /// A path or query value of a scalar type, parsed exactly as the built server

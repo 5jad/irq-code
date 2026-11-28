@@ -20,6 +20,7 @@
 pub mod dev;
 mod map;
 pub mod scaffold;
+pub mod testing;
 pub use map::{explain_json, map_json};
 #[allow(non_camel_case_types, dead_code, clippy::all)]
 mod http_runtime;
@@ -1062,6 +1063,52 @@ pub fn lower(app: &WebApp) -> Result<Vec<irq_hir::Module>, String> {
             irq_hir::lower_with(&f.module, &imports).map_err(|e| e.to_string())
         })
         .collect()
+}
+
+/// One IRQ test of an app: which feature module runs it, and where it is written.
+#[derive(Debug, Clone)]
+pub struct AppTest {
+    pub feature: usize,
+    pub name: String,
+    pub function: String,
+    pub file: PathBuf,
+    pub line: usize,
+}
+
+/// Lowers every feature with its tests as functions, for `irq web test`.
+pub fn lower_with_tests(app: &WebApp) -> Result<(Vec<irq_hir::Module>, Vec<AppTest>), String> {
+    let interfaces: Vec<irq_ast::Interface> = app
+        .features
+        .iter()
+        .map(|f| irq_ast::interface(&f.module))
+        .collect();
+    let mut modules = Vec::new();
+    let mut tests = Vec::new();
+    for (index, f) in app.features.iter().enumerate() {
+        let imports: Vec<irq_ast::Interface> = interfaces
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != index)
+            .map(|(_, iface)| iface.clone())
+            .collect();
+        let (module, names) =
+            irq_hir::lower_with_tests(&f.module, &imports).map_err(|e| e.to_string())?;
+        for ((name, function), test) in names.into_iter().zip(&f.module.tests) {
+            tests.push(AppTest {
+                feature: index,
+                file: f
+                    .origins
+                    .get(&function)
+                    .cloned()
+                    .unwrap_or_else(|| Path::new("app").join(&f.name)),
+                name,
+                function,
+                line: test.line,
+            });
+        }
+        modules.push(module);
+    }
+    Ok((modules, tests))
 }
 
 /// The route table as JSON (`irq web routes`).

@@ -6,3 +6,9 @@ pub fn within(value: u64, limit: opt<u64>) -> bool
         return value <= max
       none:
         return true
+
+test "no limit lets everything through"
+  body:
+    assert(within(1000, none))
+    assert(within(5, some(5)))
+    assert(not within(6, some(5)))
