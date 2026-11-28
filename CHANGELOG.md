@@ -11,6 +11,9 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 - `irq fmt` canonical formatter that keeps comments; `irq lsp` language server.
 - `#![forbid(unsafe_code)]` in every crate; `SECURITY.md`.
 - Consolidated specification, compatibility policy and 1.0 checklist.
+- Security: `Dir` paths reject `:`, which on Windows let `C:/...` replace the
+  granted root; Windows device names and trailing `.`/space are rejected there.
+  CI now runs on Linux, macOS and Windows.
 
 ## 0.7.0 — 2026-11-26
 

@@ -559,6 +559,64 @@ fn run_files(args: &[&str]) -> Value {
         .unwrap_or_else(|_| panic!("not JSON: {}", String::from_utf8_lossy(&output.stdout)))
 }
 
+/// Path checks that need no symlinks, so they also run on Windows, where a
+/// drive prefix (`C:`) pushed onto a path would replace the granted root.
+#[test]
+fn dir_capability_rejects_escaping_paths_on_every_platform() {
+    let root = temp_project();
+    std::fs::create_dir_all(root.join("data/sub")).unwrap();
+    std::fs::write(root.join("data/notes.txt"), "a\nb\n").unwrap();
+    std::fs::write(root.join("data/sub/inner.txt"), "inner").unwrap();
+    let data = root.join("data");
+    let data = data.to_str().unwrap();
+
+    assert_eq!(run_files(&["count_lines", data, "notes.txt"])["value"], 2);
+    assert_eq!(
+        run_files(&["read_inside", data, "sub", "inner.txt"])["value"],
+        "inner"
+    );
+    let mut rejected = vec![
+        "../notes.txt",
+        "/etc/passwd",
+        "sub/../notes.txt",
+        "sub\\inner.txt",
+        "./notes.txt",
+        "",
+        "C:/Windows/win.ini",
+        "C:notes.txt",
+        "notes.txt:stream",
+        "//server/share/x",
+    ];
+    if cfg!(windows) {
+        rejected.extend(["NUL", "con.txt", "COM1", "notes.txt.", "notes.txt "]);
+    }
+    for path in rejected {
+        assert_eq!(
+            run_files(&["read", data, path])["error"],
+            "InvalidPath",
+            "path {path:?}"
+        );
+        assert_eq!(
+            run_files(&["write", data, path, "x"])["error"],
+            "InvalidPath",
+            "path {path:?}"
+        );
+    }
+    assert_eq!(
+        run_files(&["read", data, "missing.txt"])["error"],
+        "NotFound"
+    );
+    assert_eq!(
+        run_files(&["write", data, "out.txt", "hello"])["status"],
+        "ok"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("data/out.txt")).unwrap(),
+        "hello"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// A sandbox with `data/` (granted) next to `outside/` (not granted), and links
 /// inside `data/` that point outside.
 #[cfg(unix)]

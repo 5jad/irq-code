@@ -108,7 +108,7 @@ use other            # صفر أو أكثر، مباشرة بعد mod
 - لا سلطة محيطة. الملفات عبر `Dir` فقط، ويمنحه المضيف كوسيط. لا يُصنع، ولا يُخزن في struct أو list. `subdir` يضيّقه.
 - `read_text(d, p) -> str`، `write_text(d, p, t) -> ()`، `list_dir(d, p) -> list<str>`، `path_exists(d, p) -> bool`، `subdir(d, p) -> Dir`. أخطاؤها: `NotFound`، `Denied`، `InvalidPath`، `InvalidData`، `IoError`.
 - القراءة تتطلب `reads: fs`، والكتابة `writes: fs`. والتصريح ينتقل عبر الاستدعاءات.
-- المسار نسبي، بلا `..` ولا `.` ولا `\` ولا NUL، وكل رابط رمزي مرفوض. حدود الحماية في [`threat-model.md`](threat-model.md).
+- المسار نسبي، بلا `..` ولا `.` ولا `\` ولا `:` ولا NUL، وكل رابط رمزي مرفوض. على Windows تُرفض أيضاً أسماء الأجهزة (`CON` و`NUL` و`COM1`...) والمكوّن المنتهي بنقطة أو مسافة. حدود الحماية في [`threat-model.md`](threat-model.md).
 
 ## 10. الوحدات
 

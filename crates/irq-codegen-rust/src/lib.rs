@@ -92,11 +92,15 @@ fn __rt_resolve(dir: &IrqDir, path: &str, allow_root: bool) -> Result<std::path:
     if path.is_empty() || path == "." {
         return if allow_root { Ok(dir.root.clone()) } else { Err(IrqError::InvalidPath) };
     }
-    if path.len() > __RT_MAX_PATH || path.contains('\0') || path.contains('\\') || path.starts_with('/') {
+    // `:` is refused everywhere: on Windows `C:` or `C:x` would replace the root
+    // when pushed, and `name:stream` opens an alternate data stream.
+    if path.len() > __RT_MAX_PATH || path.contains(['\0', '\\', ':']) || path.starts_with('/') {
         return Err(IrqError::InvalidPath);
     }
     let components: Vec<&str> = path.split('/').collect();
-    if components.iter().any(|c| c.is_empty() || *c == "." || *c == ".." || c.len() > __RT_MAX_COMPONENT) {
+    if components.iter().any(|c| {
+        c.is_empty() || *c == "." || *c == ".." || c.len() > __RT_MAX_COMPONENT || __rt_windows_special(c)
+    }) {
         return Err(IrqError::InvalidPath);
     }
     let mut current = dir.root.clone();
@@ -114,6 +118,23 @@ fn __rt_resolve(dir: &IrqDir, path: &str, allow_root: bool) -> Result<std::path:
         }
     }
     Ok(current)
+}
+
+/// On Windows, device names (`CON`, `NUL`, `COM1`, ... with any extension) and
+/// names ending in `.` or space do not name a plain file in the directory.
+#[allow(dead_code)]
+fn __rt_windows_special(component: &str) -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    if component.ends_with('.') || component.ends_with(' ') {
+        return true;
+    }
+    let stem = component.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.len() == 4
+            && stem.as_bytes()[3].is_ascii_digit())
 }
 
 #[allow(dead_code)]
