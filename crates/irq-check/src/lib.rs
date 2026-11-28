@@ -97,7 +97,34 @@ fn module_error(module: &Module, line: usize, code: &'static str, message: Strin
 /// Checks one module of a project. `imports` holds the interfaces of the other
 /// modules (see `irq_ast::interface`); only those named by `use` can be referred to.
 pub fn check_with(module: &Module, imports: &[Interface]) -> Result<(), Vec<CheckError>> {
+    // Tests are checked as private functions `__test_<i>() -> ()`.
+    let original = module;
+    let expanded = irq_ast::with_tests(module);
+    let module = &expanded;
     let mut errors = Vec::new();
+    for f in &module.functions {
+        if f.name.starts_with("__test_") && irq_ast::test_label(original, &f.name).is_some() {
+            continue;
+        }
+        let mut calls = irq_ast::calls_in(&f.body);
+        for contract in [&f.requires, &f.ensures] {
+            calls.extend(irq_ast::calls_in(&[irq_ast::Stmt {
+                line: f.line,
+                span: (0, 0),
+                kind: irq_ast::Statement::Expr(contract.clone()),
+            }]));
+        }
+        if let Some((_, line)) = calls.iter().find(|(c, _)| c == "assert") {
+            errors.push(CheckError {
+                code: codes::TYPE_UNKNOWN_NAME,
+                function: f.name.clone(),
+                message: "`assert` is only for tests: write `test \"...\"` with a `body:`; in a function, use `requires`/`ensures` or return an error".into(),
+                line: Some(*line),
+                span: None,
+                fix: None,
+            });
+        }
+    }
     let mut sigs: HashMap<String, Signature> = HashMap::new();
     for f in &module.functions {
         if is_builtin(&f.name) {
@@ -335,6 +362,13 @@ pub fn check_with(module: &Module, imports: &[Interface]) -> Result<(), Vec<Chec
     if errors.is_empty() {
         Ok(())
     } else {
+        // Name tests as written, not by their internal function.
+        for e in &mut errors {
+            if let Some(label) = irq_ast::test_label(original, &e.function) {
+                e.message = e.message.replace(&format!("`{}`", e.function), &label);
+                e.function = label;
+            }
+        }
         Err(errors)
     }
 }
@@ -1649,7 +1683,7 @@ fn intrinsic(
     };
     let arity = match name {
         "len" | "to_str" | "parse_i64" | "keys" | "values" | "encode_json" | "decode_json"
-        | "read_line" | "read_all" | "now_ms" => 1,
+        | "read_line" | "read_all" | "now_ms" | "assert" => 1,
         "print" | "env_var" => 2,
         "get" | "push" | "char_at" | "code_at" | "split" | "read_text" | "list_dir"
         | "path_exists" | "subdir" | "remove" | "lookup" | "has" => 2,
@@ -1759,6 +1793,10 @@ fn intrinsic(
         "now_ms" => {
             expect(0, "Clock")?;
             "i64".to_owned()
+        }
+        "assert" => {
+            expect(0, "bool")?;
+            "()".to_owned()
         }
         "keys" => format!("list<{}>", map_arg()?.1),
         "values" => format!("list<{}>", map_arg()?.2),

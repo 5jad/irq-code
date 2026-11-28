@@ -340,6 +340,7 @@ impl<'t> Parser<'_, 't> {
         let mut functions = Vec::new();
         let mut structs = Vec::new();
         let mut enums = Vec::new();
+        let mut tests = Vec::new();
         while let Some(line) = self.line() {
             let span = line.span();
             if line.indent != 0 {
@@ -365,10 +366,12 @@ impl<'t> Parser<'_, 't> {
                 self.enum_decl().map(|e| enums.push(e))
             } else if matches!(head, TokenKind::Ident(k) if k == "fn" || k == "pub") {
                 self.function().map(|f| functions.push(f))
+            } else if matches!(head, TokenKind::Ident(k) if k == "test") {
+                self.test_decl(&tests).map(|t| tests.push(t))
             } else {
                 Err(at(
                     span,
-                    "expected `fn name(...) -> Type`, `struct Name` or `enum Name`",
+                    "expected `fn name(...) -> Type`, `struct Name`, `enum Name` or `test \"name\"`",
                 ))
             };
             if let Err(e) = result {
@@ -380,7 +383,7 @@ impl<'t> Parser<'_, 't> {
                 self.skip_to_item();
             }
         }
-        if functions.is_empty() && self.errors.is_empty() && !unit {
+        if functions.is_empty() && tests.is_empty() && self.errors.is_empty() && !unit {
             self.errors.push(at_line(
                 number,
                 "module must contain at least one function",
@@ -393,6 +396,46 @@ impl<'t> Parser<'_, 't> {
             structs,
             enums,
             functions,
+            tests,
+        })
+    }
+
+    /// `test "name"` followed by a `body:` section (no other sections).
+    fn test_decl(&mut self, earlier: &[irq_ast::Test]) -> Result<irq_ast::Test, ParseError> {
+        let line = &self.lines[self.pos];
+        let span = line.span();
+        let number = line.number;
+        let name = match line.tokens {
+            [kw, name_tok] if self.spaced(kw, name_tok) => match &name_tok.kind {
+                TokenKind::String(name) if !name.trim().is_empty() => name.clone(),
+                _ => return Err(at(span, "a test is written `test \"what it checks\"`")),
+            },
+            _ => return Err(at(span, "a test is written `test \"what it checks\"`")),
+        };
+        if earlier.iter().any(|t| t.name == name) {
+            return Err(at(span, &format!("duplicate test {name:?}")));
+        }
+        self.pos += 1;
+        let (requires, ensures, reads, writes) = self.sections("test", number, span)?;
+        if requires != Expression::Boolean(true)
+            || ensures != Expression::Boolean(true)
+            || !reads.is_empty()
+            || !writes.is_empty()
+        {
+            return Err(at(span, "a test has only a `body:` section"));
+        }
+        let body_span = self.lines[self.pos].span();
+        self.pos += 1;
+        let body = self.nonempty_block(4, body_span, "a test body needs at least one statement")?;
+        if let Some(next) = self.line()
+            && !(next.indent == 0 && is_item_head(&next.tokens[0].kind))
+        {
+            return Err(at(next.span(), "unexpected content outside a test body"));
+        }
+        Ok(irq_ast::Test {
+            name,
+            line: number,
+            body,
         })
     }
 
@@ -400,8 +443,7 @@ impl<'t> Parser<'_, 't> {
     fn skip_to_item(&mut self) {
         self.pos += 1;
         while let Some(line) = self.line() {
-            let is_item = line.indent == 0
-                && matches!(&line.tokens[0].kind, TokenKind::Ident(k) if k == "fn" || k == "pub" || k == "struct" || k == "enum" || k == "use");
+            let is_item = line.indent == 0 && is_item_head(&line.tokens[0].kind);
             if is_item {
                 break;
             }
@@ -848,8 +890,7 @@ impl<'t> Parser<'_, 't> {
             "function body must contain at least one supported statement",
         )?;
         if let Some(next) = self.line() {
-            let is_item = next.indent == 0
-                && matches!(&next.tokens[0].kind, TokenKind::Ident(k) if k == "fn" || k == "pub" || k == "struct" || k == "enum" || k == "use");
+            let is_item = next.indent == 0 && is_item_head(&next.tokens[0].kind);
             if !is_item {
                 return Err(at(
                     next.span(),
@@ -1586,4 +1627,9 @@ impl<'t> Parser<'_, 't> {
             value,
         })
     }
+}
+
+/// The first word of a top-level item.
+fn is_item_head(kind: &TokenKind) -> bool {
+    matches!(kind, TokenKind::Ident(k) if matches!(k.as_str(), "fn" | "pub" | "struct" | "enum" | "use" | "test"))
 }

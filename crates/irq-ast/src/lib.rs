@@ -10,6 +10,155 @@ pub struct Module {
     pub structs: Vec<StructDef>,
     pub enums: Vec<EnumDef>,
     pub functions: Vec<Function>,
+    /// `test "name"` blocks: checked with the module, never built into programs.
+    pub tests: Vec<Test>,
+}
+
+/// `test "name"` with a `body:` that may call `assert(condition)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Test {
+    pub name: String,
+    pub line: usize,
+    pub body: Vec<Stmt>,
+}
+
+/// The internal function name of the `index`th test of a module.
+pub fn test_function_name(index: usize) -> String {
+    format!("__test_{index}")
+}
+
+/// The test name for an internal test function name (`__test_2` -> `test "..."`).
+pub fn test_label(module: &Module, function: &str) -> Option<String> {
+    let index: usize = function.strip_prefix("__test_")?.parse().ok()?;
+    module
+        .tests
+        .get(index)
+        .map(|t| format!("test {:?}", t.name))
+}
+
+/// The module with each test added as a private function `__test_<i>() -> ()`.
+/// A body that does not end in `return` gets `return ()`.
+pub fn with_tests(module: &Module) -> Module {
+    let mut out = module.clone();
+    for (index, test) in module.tests.iter().enumerate() {
+        let mut body = test.body.clone();
+        let returns = matches!(
+            body.last(),
+            Some(Stmt {
+                kind: Statement::Return(_),
+                ..
+            })
+        );
+        if !returns {
+            let line = body.last().map_or(test.line, |s| s.line);
+            body.push(Stmt {
+                line,
+                span: (0, 0),
+                kind: Statement::Return(Expression::Unit),
+            });
+        }
+        out.functions.push(Function {
+            name: test_function_name(index),
+            public: false,
+            signature: format!("test {:?}", test.name),
+            line: test.line,
+            parameters: Vec::new(),
+            return_type: "()".into(),
+            errors: Vec::new(),
+            requires: Expression::Boolean(true),
+            ensures: Expression::Boolean(true),
+            reads: Vec::new(),
+            writes: Vec::new(),
+            body,
+        });
+    }
+    out.tests.clear();
+    out
+}
+
+/// Every call in a body (`callee`, statement line), in source order.
+pub fn calls_in(body: &[Stmt]) -> Vec<(String, usize)> {
+    fn expr(e: &Expression, line: usize, out: &mut Vec<(String, usize)>) {
+        match e {
+            Expression::Call { callee, arguments } => {
+                out.push((callee.clone(), line));
+                arguments.iter().for_each(|a| expr(a, line, out));
+            }
+            Expression::Unary { value, .. }
+            | Expression::Ok(value)
+            | Expression::Try(value)
+            | Expression::Some(value)
+            | Expression::Field { value, .. } => expr(value, line, out),
+            Expression::Binary { left, right, .. } => {
+                expr(left, line, out);
+                expr(right, line, out);
+            }
+            Expression::List(items) => items.iter().for_each(|i| expr(i, line, out)),
+            Expression::Map(entries) => {
+                for (k, v) in entries {
+                    expr(k, line, out);
+                    expr(v, line, out);
+                }
+            }
+            Expression::Construct { fields, .. } => {
+                fields.iter().for_each(|(_, v)| expr(v, line, out));
+            }
+            Expression::Unit
+            | Expression::Integer(_)
+            | Expression::Boolean(_)
+            | Expression::String(_)
+            | Expression::Name(_)
+            | Expression::Err(_)
+            | Expression::None => {}
+        }
+    }
+    fn block(body: &[Stmt], out: &mut Vec<(String, usize)>) {
+        for s in body {
+            let line = s.line;
+            match &s.kind {
+                Statement::Let { value, .. }
+                | Statement::Assign { value, .. }
+                | Statement::SetField { value, .. }
+                | Statement::Return(value)
+                | Statement::Expr(value) => expr(value, line, out),
+                Statement::If {
+                    condition,
+                    then_body,
+                    else_body,
+                } => {
+                    expr(condition, line, out);
+                    block(then_body, out);
+                    block(else_body, out);
+                }
+                Statement::While { condition, body } => {
+                    expr(condition, line, out);
+                    block(body, out);
+                }
+                Statement::For { iterable, body, .. } => {
+                    expr(iterable, line, out);
+                    block(body, out);
+                }
+                Statement::Match {
+                    scrutinee,
+                    ok_body,
+                    err_body,
+                    ..
+                } => {
+                    expr(scrutinee, line, out);
+                    block(ok_body, out);
+                    block(err_body, out);
+                }
+                Statement::MatchEnum { scrutinee, arms } => {
+                    expr(scrutinee, line, out);
+                    arms.iter().for_each(|a| block(&a.body, out));
+                }
+                Statement::Break | Statement::Continue => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    block(body, &mut out);
+    out
 }
 
 /// `use name`: makes `name.f(...)`, `name.Type` and `name.Type(...)` available.
@@ -417,6 +566,7 @@ pub const INTRINSICS: &[(&str, &[&str])] = &[
     ("read_all", &["IoError", "InvalidData"]),
     ("env_var", &[]),
     ("now_ms", &[]),
+    ("assert", &[]),
 ];
 
 /// Capability types: granted by the host, never built, stored or compared.

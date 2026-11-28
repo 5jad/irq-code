@@ -33,7 +33,7 @@ fn main() -> ExitCode {
     }
     let valid_args = match command {
         "check" | "check-project" | "emit-rust" | "fmt" | "fix" | "emit-rust-project"
-        | "verify" => args.len() == 3,
+        | "verify" | "test" => args.len() == 3,
         "run-project" => args.len() >= 5,
         "build" => args.len() == 4,
         "run" | "interpret" => args.len() >= 4,
@@ -44,7 +44,7 @@ fn main() -> ExitCode {
             &[Diagnostic::error(
                 codes::INVALID_USAGE,
                 "usage_error",
-                "usage: irq <check|check-project|emit-rust|fmt|fix|verify> <file.irq|project-dir> | irq build [--bin] <file.irq> <output> | irq run <file.irq> <function> [args...] | irq interpret <file.irq> <function> [args...] | irq emit-rust-project <dir> | irq run-project <dir> <module> <function> [args...] | irq web <check|routes|build|serve> <app> ... | irq prompt | irq lsp",
+                "usage: irq <check|check-project|emit-rust|fmt|fix|verify|test> <file.irq|project-dir> | irq build [--bin] <file.irq> <output> | irq run <file.irq> <function> [args...] | irq interpret <file.irq> <function> [args...] | irq emit-rust-project <dir> | irq run-project <dir> <module> <function> [args...] | irq web <check|routes|build|serve> <app> ... | irq prompt | irq lsp",
             )],
             &SourceMap::default(),
         );
@@ -200,6 +200,38 @@ fn main() -> ExitCode {
             .collect();
         emit_error(&diagnostics, &sources);
         return ExitCode::FAILURE;
+    }
+    if command == "test" {
+        return match irq_hir::lower_with_tests(&module, &[]) {
+            Ok((hir, tests)) => {
+                let results: Vec<TestResult> = tests
+                    .iter()
+                    .zip(&module.tests)
+                    .map(|((name, function), test)| {
+                        run_irq_test(
+                            std::slice::from_ref(&hir),
+                            0,
+                            name,
+                            function,
+                            test.line,
+                            None,
+                        )
+                    })
+                    .collect();
+                test_report(&results)
+            }
+            Err(error) => {
+                emit_error(
+                    &[Diagnostic::error(
+                        codes::TYPE_EXPRESSION,
+                        "hir_lowering_error",
+                        error.to_string(),
+                    )],
+                    &sources,
+                );
+                ExitCode::FAILURE
+            }
+        };
     }
     let hir = match irq_hir::lower(&module) {
         Ok(hir) => hir,
@@ -1223,4 +1255,86 @@ fn web_diagnostics(root: &Path, problems: &[irq_web::WebDiagnostic]) {
         diagnostics.push(labelled);
     }
     emit_error(&diagnostics, &sources);
+}
+
+/// One test's outcome, for `irq test` and `irq web test`.
+struct TestResult {
+    name: String,
+    kind: &'static str,
+    file: Option<String>,
+    line: usize,
+    /// `None` when it passed.
+    failure: Option<String>,
+}
+
+/// Interpreter steps one test may take.
+const TEST_STEPS: u64 = 50_000_000;
+
+/// Runs one IRQ test (a lowered `__test_<i>` function in `modules[index]`).
+fn run_irq_test(
+    modules: &[irq_hir::Module],
+    index: usize,
+    name: &str,
+    function: &str,
+    line: usize,
+    file: Option<String>,
+) -> TestResult {
+    let failure = match irq_interp::call_in(modules, index, function, Vec::new(), TEST_STEPS) {
+        irq_interp::Outcome::Ok(_) => None,
+        irq_interp::Outcome::Err(tag) => Some(format!("returned err({tag})")),
+        irq_interp::Outcome::Trap(irq_interp::Trap::AssertionFailed) => {
+            Some("an assert was false".to_owned())
+        }
+        irq_interp::Outcome::Trap(trap) => Some(format!("trapped: {trap:?}")),
+    };
+    TestResult {
+        name: name.to_owned(),
+        kind: "irq",
+        file,
+        line,
+        failure,
+    }
+}
+
+/// Prints the results as JSON; fails when any test failed.
+fn test_report(results: &[TestResult]) -> ExitCode {
+    let failed = results.iter().filter(|r| r.failure.is_some()).count();
+    let rows: Vec<String> = results
+        .iter()
+        .map(|r| {
+            let mut row = format!(
+                "{{\"name\":{},\"kind\":\"{}\",\"line\":{}",
+                json_string(&r.name),
+                r.kind,
+                r.line
+            );
+            if let Some(file) = &r.file {
+                row.push_str(&format!(",\"file\":{}", json_string(file)));
+            }
+            match &r.failure {
+                None => row.push_str(",\"status\":\"passed\"}"),
+                Some(why) => row.push_str(&format!(
+                    ",\"status\":\"failed\",\"reason\":{}}}",
+                    json_string(why)
+                )),
+            }
+            row
+        })
+        .collect();
+    println!(
+        "{{\"status\":\"{}\",\"kind\":\"test\",\"passed\":{},\"failed\":{failed},\"tests\":[{}]}}",
+        if failed == 0 { "ok" } else { "failed" },
+        results.len() - failed,
+        rows.join(",")
+    );
+    if failed == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// A JSON string literal.
+fn json_string(text: &str) -> String {
+    irq_interp::encode_json(&irq_interp::Value::Str(text.to_owned()))
 }

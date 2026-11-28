@@ -210,6 +210,12 @@ impl ExprParser<'_> {
             }
             TokenKind::LParen => {
                 if matches!(self.peek(), TokenKind::RParen) {
+                    // `()` is one word: no space inside.
+                    let open = &self.tokens[self.pos - 1];
+                    let close = &self.tokens[self.pos];
+                    if open.span.end != close.span.start {
+                        return Err(self.err("the unit value is written `()`, without a space"));
+                    }
                     self.take();
                     return Ok(Expression::Unit);
                 }
@@ -1048,6 +1054,7 @@ mod differential {
                 || l.contains('{')
                 || l.contains("some(")
                 || l.contains("none")
+                || l.starts_with("test ")
         }) {
             return None;
         }

@@ -318,6 +318,21 @@ pub fn lower(module: &ast::Module) -> Result<Module, LowerError> {
     lower_with(module, &[])
 }
 
+/// Lowers a module with its tests as functions `__test_<i>() -> ()`, for running
+/// them (`irq test`). Returns the module and each test's (name, function name).
+pub fn lower_with_tests(
+    module: &ast::Module,
+    imports: &[ast::Interface],
+) -> Result<(Module, Vec<(String, String)>), LowerError> {
+    let tests = module
+        .tests
+        .iter()
+        .enumerate()
+        .map(|(i, t)| (t.name.clone(), ast::test_function_name(i)))
+        .collect();
+    Ok((lower_with(&ast::with_tests(module), imports)?, tests))
+}
+
 /// Lowers one module of a project; `imports` are the other modules' interfaces.
 /// Qualified names (`geo.Point`, `math.add`) stay qualified in HIR.
 pub fn lower_with(module: &ast::Module, imports: &[ast::Interface]) -> Result<Module, LowerError> {
@@ -876,6 +891,7 @@ fn lower_expr(
                 "read_line" | "env_var" => Type::Opt(Box::new(Type::Str)),
                 "read_all" => Type::Str,
                 "now_ms" => Type::I64,
+                "assert" => Type::Unit,
                 "lookup" => Type::Opt(Box::new(
                     map_value.ok_or_else(|| LowerError("`lookup` needs a map".into()))?,
                 )),
@@ -1130,6 +1146,7 @@ fn expression_type(
                 "print" => Type::Unit,
                 "read_line" | "env_var" => Type::Opt(Box::new(Type::Str)),
                 "now_ms" => Type::I64,
+                "assert" => Type::Unit,
                 "lookup" | "keys" | "values" => {
                     match expression_type(&arguments[0], locals, signatures)? {
                         Type::Map(k, v) => match callee.as_str() {

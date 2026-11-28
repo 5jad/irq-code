@@ -52,6 +52,8 @@ pub enum Trap {
     OutOfBounds,
     /// The interpreter's step budget ran out (likely an endless loop).
     StepLimit,
+    /// `assert(false)` in a test.
+    AssertionFailed,
     /// Something this interpreter does not model (file IO, other modules).
     Unsupported(String),
 }
@@ -859,6 +861,10 @@ impl<'m> Machine<'m> {
                         .map(|v| Box::new(Value::Str(v))),
                 )
             }
+            "assert" => match &values[0] {
+                Value::Bool(true) => Value::Unit,
+                _ => return Err(Trap::AssertionFailed.into()),
+            },
             "now_ms" => Value::Int(
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)

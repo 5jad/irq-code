@@ -513,6 +513,7 @@ fn build_feature(
         structs: Vec::new(),
         enums: Vec::new(),
         functions: Vec::new(),
+        tests: Vec::new(),
     };
     let mut origins = BTreeMap::new();
     let parse_file = |relative: &Path, problems: &mut Vec<WebDiagnostic>| -> Option<Module> {
@@ -555,6 +556,13 @@ fn build_feature(
         for f in module.functions {
             origins.insert(f.name.clone(), relative.to_owned());
             merged.functions.push(f);
+        }
+        for t in module.tests {
+            origins.insert(
+                irq_ast::test_function_name(merged.tests.len()),
+                relative.to_owned(),
+            );
+            merged.tests.push(t);
         }
     };
     for file in ["model.irq", "service.irq", "errors.irq"] {
@@ -616,6 +624,13 @@ fn build_feature(
         let Some(mut module) = parse_file(relative, &mut problems) else {
             continue;
         };
+        if let Some(t) = module.tests.first() {
+            problems.push(WebDiagnostic::web(
+                Some(relative.clone()),
+                Some(t.line),
+                "tests go in model.irq or service.irq, next to what they check; test routes with tests.http.toml".into(),
+            ));
+        }
         for f in &module.functions {
             if !METHODS.contains(&f.name.as_str()) {
                 problems.push(WebDiagnostic::web(

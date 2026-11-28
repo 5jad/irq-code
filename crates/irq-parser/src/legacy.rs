@@ -319,6 +319,7 @@ pub(crate) fn parse_inner(source: &str) -> Result<Module, ParseError> {
     }
     Ok(Module {
         enums: Vec::new(),
+        tests: Vec::new(),
         name: name.to_owned(),
         uses: Vec::new(),
         structs,

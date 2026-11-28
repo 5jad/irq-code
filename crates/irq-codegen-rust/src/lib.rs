@@ -1574,6 +1574,8 @@ fn emit_intrinsic(name: &str, args: &[Expression], ty: &Type) -> Result<String, 
         "read_all" => "__rt_read_all()".to_owned(),
         "env_var" => format!("__rt_env_var(&{})", index(1)?),
         "now_ms" => "__rt_now_ms()".to_owned(),
+        // Tests are never built; the checker keeps `assert` out of functions.
+        "assert" => format!("assert!({})", index(0)?),
         "encode_json" => format!("__rt_json_encode({})", emit_borrow(&args[0])?),
         "decode_json" => format!(
             "__rt_json_decode::<{}>({})",
