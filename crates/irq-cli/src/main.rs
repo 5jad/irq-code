@@ -1083,14 +1083,14 @@ fn web_diagnostics(root: &Path, problems: &[irq_web::WebDiagnostic]) {
         let diagnostic = Diagnostic::error(p.code, p.kind, p.message.clone());
         let labelled = match &p.file {
             Some(file) if root.join(file).is_file() => {
-                let id = match ids.get(file) {
+                let id = match ids.get(&**file) {
                     Some(id) => *id,
                     None => {
                         let text = fs::read_to_string(root.join(file))
                             .unwrap_or_default()
                             .replace("\r\n", "\n");
                         let id = sources.add_file(file.to_string_lossy().replace('\\', "/"), text);
-                        ids.insert(file.clone(), id);
+                        ids.insert(file.to_path_buf(), id);
                         id
                     }
                 };

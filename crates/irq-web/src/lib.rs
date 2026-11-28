@@ -36,7 +36,7 @@ const MAX_FILE_BYTES: u64 = 1_048_576;
 pub struct WebDiagnostic {
     pub code: &'static str,
     pub kind: &'static str,
-    pub file: Option<PathBuf>,
+    pub file: Option<Box<Path>>,
     pub line: Option<usize>,
     pub span: Option<(usize, usize)>,
     pub message: String,
@@ -47,7 +47,7 @@ impl WebDiagnostic {
         WebDiagnostic {
             code: "E0600",
             kind: "web_error",
-            file,
+            file: file.map(PathBuf::into_boxed_path),
             line,
             span: None,
             message,
@@ -451,7 +451,7 @@ fn build_feature(
                 problems.extend(errors.into_iter().map(|e| WebDiagnostic {
                     code: e.code,
                     kind: "parse_error",
-                    file: Some(relative.to_owned()),
+                    file: Some(relative.into()),
                     line: Some(e.line),
                     span: e.span.map(|s| (s.start, s.end)),
                     message: e.message,
@@ -923,7 +923,8 @@ fn check_features(features: &[Feature], problems: &mut Vec<WebDiagnostic>) {
                         f.origins
                             .get(&e.function)
                             .cloned()
-                            .unwrap_or_else(|| Path::new("app").join(&f.name)),
+                            .unwrap_or_else(|| Path::new("app").join(&f.name))
+                            .into(),
                     ),
                     line: e.line,
                     span: e.span,
