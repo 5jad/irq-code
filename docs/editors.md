@@ -5,7 +5,7 @@
 - diagnostics while you type (all parse errors at once, then type errors), with
   exact statement ranges;
 - whole-document formatting (`irq fmt` semantics: comments are kept);
-- go to definition and hover for functions and structs.
+- go to definition and hover for functions, structs, enums and enum variants.
 
 It analyses one file at a time; for multi-module projects run
 `irq check-project <dir>` as well.

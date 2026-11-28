@@ -318,6 +318,7 @@ pub(crate) fn parse_inner(source: &str) -> Result<Module, ParseError> {
         return Err(error(mod_line, "module must contain at least one function"));
     }
     Ok(Module {
+        enums: Vec::new(),
         name: name.to_owned(),
         uses: Vec::new(),
         structs,

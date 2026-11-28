@@ -10,7 +10,9 @@
 //! skipped together with its nested block, so one run reports independent errors.
 
 use crate::{ExprParser, MAX_BLOCK_DEPTH, ParseError, error, valid_ident};
-use irq_ast::{Expression, Function, Module, Parameter, Statement, Stmt, StructDef};
+use irq_ast::{
+    EnumArm, EnumDef, Expression, Function, Module, Parameter, Statement, Stmt, StructDef, Variant,
+};
 use irq_diagnostics::codes;
 use irq_lexer::{Span, Token, TokenKind};
 
@@ -307,6 +309,7 @@ impl<'t> Parser<'_, 't> {
 
         let mut functions = Vec::new();
         let mut structs = Vec::new();
+        let mut enums = Vec::new();
         while let Some(line) = self.line() {
             let span = line.span();
             if line.indent != 0 {
@@ -319,6 +322,8 @@ impl<'t> Parser<'_, 't> {
             let item_start = self.pos;
             let public_struct = matches!(head, TokenKind::Ident(k) if k == "pub")
                 && matches!(line.tokens.get(1).map(|t| &t.kind), Some(TokenKind::Ident(k)) if k == "struct");
+            let public_enum = matches!(head, TokenKind::Ident(k) if k == "pub")
+                && matches!(line.tokens.get(1).map(|t| &t.kind), Some(TokenKind::Ident(k)) if k == "enum");
             let result = if matches!(head, TokenKind::Ident(k) if k == "use") {
                 Err(at(
                     span,
@@ -326,10 +331,15 @@ impl<'t> Parser<'_, 't> {
                 ))
             } else if matches!(head, TokenKind::Ident(k) if k == "struct") || public_struct {
                 self.struct_decl().map(|s| structs.push(s))
+            } else if matches!(head, TokenKind::Ident(k) if k == "enum") || public_enum {
+                self.enum_decl().map(|e| enums.push(e))
             } else if matches!(head, TokenKind::Ident(k) if k == "fn" || k == "pub") {
                 self.function().map(|f| functions.push(f))
             } else {
-                Err(at(span, "expected `fn name(...) -> Type` or `struct Name`"))
+                Err(at(
+                    span,
+                    "expected `fn name(...) -> Type`, `struct Name` or `enum Name`",
+                ))
             };
             if let Err(e) = result {
                 if !e.code.is_empty() {
@@ -351,6 +361,7 @@ impl<'t> Parser<'_, 't> {
             name,
             uses,
             structs,
+            enums,
             functions,
         })
     }
@@ -360,7 +371,7 @@ impl<'t> Parser<'_, 't> {
         self.pos += 1;
         while let Some(line) = self.line() {
             let is_item = line.indent == 0
-                && matches!(&line.tokens[0].kind, TokenKind::Ident(k) if k == "fn" || k == "pub" || k == "struct" || k == "use");
+                && matches!(&line.tokens[0].kind, TokenKind::Ident(k) if k == "fn" || k == "pub" || k == "struct" || k == "enum" || k == "use");
             if is_item {
                 break;
             }
@@ -438,6 +449,142 @@ impl<'t> Parser<'_, 't> {
             line: number,
             fields,
         })
+    }
+
+    fn enum_decl(&mut self) -> Result<EnumDef, ParseError> {
+        let line = &self.lines[self.pos];
+        let span = line.span();
+        let public = matches!(&line.tokens[0].kind, TokenKind::Ident(k) if k == "pub");
+        if public && !self.one_space(&line.tokens[0], &line.tokens[1]) {
+            return Err(at(span, "invalid enum name"));
+        }
+        let tokens = if public {
+            &line.tokens[1..]
+        } else {
+            line.tokens
+        };
+        let name = match tokens {
+            [kw, name_tok] if self.spaced(kw, name_tok) => match &name_tok.kind {
+                TokenKind::Ident(name) if valid_ident(name) => name.clone(),
+                _ => return Err(at(span, "invalid enum name")),
+            },
+            _ => return Err(at(span, "invalid enum name")),
+        };
+        let number = line.number;
+        self.pos += 1;
+        let mut variants: Vec<Variant> = Vec::new();
+        while let Some(variant_line) = self.line() {
+            if variant_line.indent == 0 {
+                break;
+            }
+            let variant_span = variant_line.span();
+            if variant_line.indent != 2 {
+                return Err(at(
+                    variant_span,
+                    "enum variants use exactly two leading spaces",
+                ));
+            }
+            let toks = variant_line.tokens;
+            let shape_error = || {
+                at(
+                    variant_span,
+                    "each variant is written `Name` or `Name(field: Type, ...)`",
+                )
+            };
+            let TokenKind::Ident(variant_name) = &toks[0].kind else {
+                return Err(shape_error());
+            };
+            if !valid_ident(variant_name) {
+                return Err(shape_error());
+            }
+            let fields = if toks.len() == 1 {
+                None
+            } else {
+                if !matches!(toks[1].kind, TokenKind::LParen) || !self.adjacent(&toks[0], &toks[1])
+                {
+                    return Err(shape_error());
+                }
+                Some(self.field_list(toks, 1, variant_span)?)
+            };
+            if variants.iter().any(|v| v.name == *variant_name) {
+                return Err(at(
+                    variant_span,
+                    &format!("duplicate variant `{variant_name}`"),
+                ));
+            }
+            variants.push(Variant {
+                name: variant_name.clone(),
+                line: variant_line.number,
+                fields,
+            });
+            self.pos += 1;
+        }
+        if variants.is_empty() {
+            return Err(at(span, "an enum needs at least one variant"));
+        }
+        Ok(EnumDef {
+            name,
+            public,
+            line: number,
+            variants,
+        })
+    }
+
+    /// `(name: Type, name: Type)` starting at the `(` in `toks[open]` and ending the line.
+    fn field_list(
+        &self,
+        toks: &[Token],
+        open: usize,
+        span: Span,
+    ) -> Result<Vec<Parameter>, ParseError> {
+        let shape = || {
+            at(
+                span,
+                "variant fields are written `(name: Type, name: Type)`",
+            )
+        };
+        let mut fields: Vec<Parameter> = Vec::new();
+        let mut j = open + 1;
+        loop {
+            let name_tok = toks.get(j).ok_or_else(shape)?;
+            if !self.adjacent(&toks[j - 1], name_tok) && j == open + 1 {
+                return Err(shape());
+            }
+            let TokenKind::Ident(field_name) = &name_tok.kind else {
+                return Err(shape());
+            };
+            let colon = toks
+                .get(j + 1)
+                .filter(|t| matches!(t.kind, TokenKind::Colon) && self.adjacent(name_tok, t))
+                .ok_or_else(shape)?;
+            let ty_start = toks.get(j + 2).ok_or_else(shape)?;
+            if !self.spaced(colon, ty_start) || !valid_ident(field_name) {
+                return Err(shape());
+            }
+            let (ty, next) = self.parse_type(toks, j + 2).ok_or_else(shape)?;
+            if fields.iter().any(|f| f.name == *field_name) {
+                return Err(at(span, &format!("duplicate field `{field_name}`")));
+            }
+            fields.push(Parameter {
+                name: field_name.clone(),
+                ty,
+            });
+            let after = toks.get(next).ok_or_else(shape)?;
+            if !self.adjacent(&toks[next - 1], after) {
+                return Err(shape());
+            }
+            match after.kind {
+                TokenKind::Comma => {
+                    let following = toks.get(next + 1).ok_or_else(shape)?;
+                    if !self.spaced(after, following) {
+                        return Err(shape());
+                    }
+                    j = next + 1;
+                }
+                TokenKind::RParen if next + 1 == toks.len() => return Ok(fields),
+                _ => return Err(shape()),
+            }
+        }
     }
 
     // ------------------------------------------------------------------ types
@@ -650,7 +797,7 @@ impl<'t> Parser<'_, 't> {
         )?;
         if let Some(next) = self.line() {
             let is_item = next.indent == 0
-                && matches!(&next.tokens[0].kind, TokenKind::Ident(k) if k == "fn" || k == "pub" || k == "struct" || k == "use");
+                && matches!(&next.tokens[0].kind, TokenKind::Ident(k) if k == "fn" || k == "pub" || k == "struct" || k == "enum" || k == "use");
             if !is_item {
                 return Err(at(
                     next.span(),
@@ -1056,6 +1203,13 @@ impl<'t> Parser<'_, 't> {
         let span = line.span();
         let scrutinee = self.expression(&toks[1..toks.len() - 1], toks[0].span)?;
         self.pos += 1;
+        let result_match = self.line().is_none_or(|arm| {
+            matches!(&arm.tokens[0].kind, TokenKind::Ident(k) if k == "ok" || k == "err")
+                && matches!(arm.tokens.get(1).map(|t| &t.kind), Some(TokenKind::LParen))
+        });
+        if !result_match {
+            return self.enum_arms(indent, scrutinee, span);
+        }
         let ok_binding = self.arm_header(indent + 2, "ok", span)?;
         self.pos += 1;
         let ok_body = self.nonempty_block(indent + 4, span, "`ok(...)` arm must not be empty")?;
@@ -1071,6 +1225,68 @@ impl<'t> Parser<'_, 't> {
             err_binding,
             err_body,
         })
+    }
+
+    /// Arms of a `match` on an enum value: `Variant:` or `Variant(binding):`. Which
+    /// variants, and in which order, is checked by the type checker.
+    fn enum_arms(
+        &mut self,
+        indent: usize,
+        scrutinee: Expression,
+        match_span: Span,
+    ) -> Result<Statement, ParseError> {
+        let mut arms = Vec::new();
+        while let Some(line) = self.line() {
+            if line.indent < indent + 2 {
+                break;
+            }
+            let span = line.span();
+            let t = line.tokens;
+            if line.indent != indent + 2 {
+                return Err(at(
+                    span,
+                    &format!("match arms must be indented {} spaces", indent + 2),
+                ));
+            }
+            let adjacent = t.windows(2).all(|w| self.adjacent(&w[0], &w[1]));
+            let (variant, binding) = match (t.len(), t.first().map(|x| &x.kind)) {
+                (2, Some(TokenKind::Ident(v)))
+                    if matches!(t[1].kind, TokenKind::Colon) && adjacent =>
+                {
+                    (v.clone(), None)
+                }
+                (5, Some(TokenKind::Ident(v)))
+                    if matches!(t[1].kind, TokenKind::LParen)
+                        && matches!(t[3].kind, TokenKind::RParen)
+                        && matches!(t[4].kind, TokenKind::Colon)
+                        && adjacent =>
+                {
+                    match &t[2].kind {
+                        TokenKind::Ident(b) if valid_ident(b) => (v.clone(), Some(b.clone())),
+                        _ => return Err(at(span, "invalid name in match arm")),
+                    }
+                }
+                _ => {
+                    return Err(at(
+                        span,
+                        "a match arm on an enum is written `Variant:` or `Variant(name):`",
+                    ));
+                }
+            };
+            let number = line.number;
+            self.pos += 1;
+            let body = self.nonempty_block(indent + 4, span, "match arm must not be empty")?;
+            arms.push(EnumArm {
+                variant,
+                binding,
+                line: number,
+                body,
+            });
+        }
+        if arms.is_empty() {
+            return Err(at(match_span, "match needs at least one arm"));
+        }
+        Ok(Statement::MatchEnum { scrutinee, arms })
     }
 
     /// `ok(name):` / `err(name):`, written without spaces.

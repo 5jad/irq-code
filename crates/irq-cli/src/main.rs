@@ -647,6 +647,14 @@ fn interpret(module: &irq_hir::Module, function: &str, args: &[String]) -> ExitC
                     .join(",")
             ),
             Value::Error(tag) => format!("{tag:?}"),
+            Value::Enum {
+                variant,
+                payload: None,
+            } => format!("{variant:?}"),
+            Value::Enum {
+                variant,
+                payload: Some(payload),
+            } => format!("{{{variant:?}:{}}}", json(payload)),
         }
     }
     match irq_interp::call(module, function, values, 100_000_000) {

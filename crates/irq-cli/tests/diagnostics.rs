@@ -904,3 +904,39 @@ mod lsp_session {
         assert_eq!(child.wait().unwrap().code(), Some(0));
     }
 }
+
+/// Enum results print as `"Variant"` or `{"Variant":{fields}}`, the same from the
+/// Rust backend and the reference interpreter.
+#[test]
+fn enum_values_print_the_same_from_run_and_interpret() {
+    let root = temp_project();
+    let file = root.join("light.irq");
+    std::fs::write(
+        &file,
+        "mod light\n\npub enum Signal\n  Off\n  On(level: u32, label: str)\n\npub struct Lamp\n  id: i64\n  signal: Signal\n\npub fn signal(level: u32) -> Signal\n  body:\n    if level == 0:\n      return Off\n    return On(level: level, label: \"lit\")\n\npub fn lamps() -> list<Lamp>\n  body:\n    return [Lamp(id: 1, signal: Off), Lamp(id: 2, signal: signal(7))]\n",
+    )
+    .unwrap();
+    for (args, expected) in [
+        (vec!["signal", "0"], serde_json::json!("Off")),
+        (
+            vec!["signal", "5"],
+            serde_json::json!({"On": {"level": 5, "label": "lit"}}),
+        ),
+        (
+            vec!["lamps"],
+            serde_json::json!([{"id": 1, "signal": "Off"}, {"id": 2, "signal": {"On": {"level": 7, "label": "lit"}}}]),
+        ),
+    ] {
+        for command in ["run", "interpret"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+                .arg(command)
+                .arg(&file)
+                .args(&args)
+                .output()
+                .unwrap();
+            let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(response["value"], expected, "{command} {args:?}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}

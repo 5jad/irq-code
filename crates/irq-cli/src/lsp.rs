@@ -1,8 +1,8 @@
 //! `irq lsp`: a Language Server Protocol server on stdin/stdout.
 //!
 //! Supports diagnostics (parse and type errors, published on open/change),
-//! whole-document formatting, go-to-definition and hover for functions and
-//! structs. Single-file analysis: `use` of other modules is reported as unknown
+//! whole-document formatting, go-to-definition and hover for functions,
+//! structs, enums and variants. Single-file analysis: `use` of other modules is reported as unknown
 //! unless the project is checked with `irq check-project`. No dependencies: the
 //! small JSON reader/writer below covers what the protocol needs.
 
@@ -330,20 +330,51 @@ fn word_at(text: &str, at: usize) -> Option<String> {
     })
 }
 
-/// `(line, header text)` of the function or struct named `name`.
+/// `(line, header text)` of the function, struct, enum or enum variant named `name`.
 fn definition(text: &str, name: &str) -> Option<(usize, String)> {
     let module = irq_parser::parse(text).ok()?;
     if let Some(f) = module.functions.iter().find(|f| f.name == name) {
         return Some((f.line, f.signature.clone()));
     }
-    module.structs.iter().find(|s| s.name == name).map(|s| {
-        let fields: Vec<String> = s
-            .fields
-            .iter()
-            .map(|f| format!("  {}: {}", f.name, f.ty))
-            .collect();
-        (s.line, format!("struct {}\n{}", s.name, fields.join("\n")))
-    })
+    module
+        .structs
+        .iter()
+        .find(|s| s.name == name)
+        .map(|s| {
+            let fields: Vec<String> = s
+                .fields
+                .iter()
+                .map(|f| format!("  {}: {}", f.name, f.ty))
+                .collect();
+            (s.line, format!("struct {}\n{}", s.name, fields.join("\n")))
+        })
+        .or_else(|| {
+            // An enum by its name, or by one of its variants (shown with the whole enum).
+            let e = module
+                .enums
+                .iter()
+                .find(|e| e.name == name || e.variants.iter().any(|v| v.name == name))?;
+            let variants: Vec<String> = e
+                .variants
+                .iter()
+                .map(|v| match &v.fields {
+                    None => format!("  {}", v.name),
+                    Some(fields) => {
+                        let fields: Vec<String> = fields
+                            .iter()
+                            .map(|f| format!("{}: {}", f.name, f.ty))
+                            .collect();
+                        format!("  {}({})", v.name, fields.join(", "))
+                    }
+                })
+                .collect();
+            let line = e
+                .variants
+                .iter()
+                .find(|v| v.name == name)
+                .map_or(e.line, |v| v.line);
+            Some((line, format!("enum {}\n{}", e.name, variants.join("\n"))))
+        })
 }
 
 // ------------------------------------------------------------- transport

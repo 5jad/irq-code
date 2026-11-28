@@ -49,6 +49,12 @@ pub struct Ctx {
     /// Struct name -> ordered `(field, type)` list. Imported public structs are
     /// registered under qualified names (`geo.Point`).
     pub structs: HashMap<String, Vec<(String, String)>>,
+    /// Enum type -> variants in declaration order, each with its payload struct
+    /// type (`Shape::Circle`, registered in `structs`) or `None` without fields.
+    pub enums: HashMap<String, Vec<(String, Option<String>)>>,
+    /// Variant name as written in source (`Circle`, or `geo.Circle` with `use geo`)
+    /// -> (enum type, payload type).
+    pub variants: HashMap<String, (String, Option<String>)>,
     /// Modules named by `use`; a qualified name in source needs its module here.
     pub uses: std::collections::HashSet<String>,
     /// Qualified names of items that exist in an imported module but are private.
@@ -132,6 +138,29 @@ pub fn check_with(module: &Module, imports: &[Interface]) -> Result<(), Vec<Chec
             )
         })
         .collect();
+    let mut enums: HashMap<String, Vec<(String, Option<String>)>> = HashMap::new();
+    let mut variants: HashMap<String, (String, Option<String>)> = HashMap::new();
+    for def in &module.enums {
+        let mut list = Vec::new();
+        for v in &def.variants {
+            let payload = v.fields.as_ref().map(|fields| {
+                let ty = irq_ast::payload_type(&def.name, &v.name);
+                structs.insert(
+                    ty.clone(),
+                    fields
+                        .iter()
+                        .map(|f| (f.name.clone(), f.ty.clone()))
+                        .collect(),
+                );
+                ty
+            });
+            list.push((v.name.clone(), payload.clone()));
+            variants
+                .entry(v.name.clone())
+                .or_insert((def.name.clone(), payload));
+        }
+        enums.entry(def.name.clone()).or_insert(list);
+    }
     let mut uses = std::collections::HashSet::new();
     let mut private = std::collections::HashSet::new();
     for u in &module.uses {
@@ -177,6 +206,29 @@ pub fn check_with(module: &Module, imports: &[Interface]) -> Result<(), Vec<Chec
                 private.insert(qualified);
             }
         }
+        for item in &iface.enums {
+            let qualified = format!("{}.{}", iface.module, item.name);
+            if !item.public {
+                private.insert(qualified);
+                continue;
+            }
+            let mut list = Vec::new();
+            for (variant, fields) in &item.variants {
+                let payload = fields.as_ref().map(|fields| {
+                    let ty = irq_ast::payload_type(&qualified, variant);
+                    structs.insert(ty.clone(), fields.clone());
+                    ty
+                });
+                list.push((variant.clone(), payload.clone()));
+                if uses.contains(&iface.module) {
+                    variants.insert(
+                        format!("{}.{variant}", iface.module),
+                        (qualified.clone(), payload),
+                    );
+                }
+            }
+            enums.insert(qualified, list);
+        }
         if !uses.contains(&iface.module) {
             continue;
         }
@@ -202,6 +254,8 @@ pub fn check_with(module: &Module, imports: &[Interface]) -> Result<(), Vec<Chec
     let mut ctx = Ctx {
         sigs,
         structs,
+        enums,
+        variants,
         uses,
         private,
         reads_fs: false,
@@ -210,6 +264,7 @@ pub fn check_with(module: &Module, imports: &[Interface]) -> Result<(), Vec<Chec
         in_bounds: std::cell::RefCell::new(Vec::new()),
     };
     check_structs(module, &ctx, &mut errors);
+    check_enums(module, &ctx, &mut errors);
     for f in &module.functions {
         if !supported_type(&f.return_type, &ctx) {
             errors.push(err(
@@ -226,6 +281,16 @@ pub fn check_with(module: &Module, imports: &[Interface]) -> Result<(), Vec<Chec
                     codes::TYPE_UNSUPPORTED,
                     f,
                     unsupported_type("parameter", &p.ty, &ctx),
+                ));
+            }
+            if ctx.variants.contains_key(&p.name) {
+                errors.push(err(
+                    codes::TYPE_DUPLICATE_BINDING,
+                    f,
+                    format!(
+                        "`{}` is an enum variant; choose another parameter name",
+                        p.name
+                    ),
                 ));
             }
             if p.name == "result" {
@@ -293,6 +358,11 @@ fn let_lines(body: &[Stmt], out: &mut HashMap<String, Vec<usize>>) {
             } => {
                 let_lines(ok_body, out);
                 let_lines(err_body, out);
+            }
+            Statement::MatchEnum { arms, .. } => {
+                for arm in arms {
+                    let_lines(&arm.body, out);
+                }
             }
             _ => {}
         }
@@ -411,9 +481,10 @@ fn element_type(ty: &str, ctx: &Ctx) -> bool {
         || list_element(ty).is_some_and(|inner| element_type(inner, ctx))
 }
 
-/// A struct the source may name: local, or `m.S` with `use m`.
+/// A struct or enum the source may name: local, or `m.S` with `use m`. Variant
+/// payload types (`Shape::Circle`) cannot be named.
 fn nameable_struct(ty: &str, ctx: &Ctx) -> bool {
-    ctx.structs.contains_key(ty)
+    ((ctx.structs.contains_key(ty) && !ty.contains("::")) || ctx.enums.contains_key(ty))
         && ty
             .split_once('.')
             .is_none_or(|(module, _)| ctx.uses.contains(module))
@@ -449,13 +520,13 @@ fn unsupported_type(position: &str, ty: &str, ctx: &Ctx) -> String {
     }
     if base.contains('.')
         && !nameable_struct(base, ctx)
-        && let Some(problem) = qualified_problem(base, "public struct", ctx)
+        && let Some(problem) = qualified_problem(base, "public struct or enum", ctx)
     {
         return problem;
     }
     if position == "return" {
         format!(
-            "unsupported return type `{ty}`; use one of i32, i64, u32, u64, bool, str, (), list<T> or a struct"
+            "unsupported return type `{ty}`; use one of i32, i64, u32, u64, bool, str, (), list<T>, a struct or an enum"
         )
     } else {
         format!("unsupported {position} type `{ty}`")
@@ -481,7 +552,21 @@ fn check_public_signatures(module: &Module, errors: &mut Vec<CheckError>) {
         .iter()
         .filter(|s| !s.public)
         .map(|s| s.name.as_str())
+        .chain(
+            module
+                .enums
+                .iter()
+                .filter(|e| !e.public)
+                .map(|e| e.name.as_str()),
+        )
         .collect();
+    let kind = |name: &str| {
+        if module.enums.iter().any(|e| e.name == name) {
+            "enum"
+        } else {
+            "struct"
+        }
+    };
     let private_base = |ty: &str| -> Option<String> {
         let mut base = ty;
         while let Some(inner) = list_element(base) {
@@ -505,8 +590,9 @@ fn check_public_signatures(module: &Module, errors: &mut Vec<CheckError>) {
                     codes::TYPE_UNSUPPORTED,
                     f,
                     format!(
-                        "`pub fn {}` exposes private struct `{base}`; mark it `pub struct`",
-                        f.name
+                        "`pub fn {}` exposes private {k} `{base}`; mark it `pub {k}`",
+                        f.name,
+                        k = kind(&base)
                     ),
                 ));
                 reported.push(base);
@@ -521,10 +607,33 @@ fn check_public_signatures(module: &Module, errors: &mut Vec<CheckError>) {
                     s.line,
                     codes::TYPE_UNSUPPORTED,
                     format!(
-                        "`pub struct {}` exposes private struct `{}` in field `{}`",
-                        s.name, field.ty, field.name
+                        "`pub struct {}` exposes private {} `{}` in field `{}`",
+                        s.name,
+                        kind(private_base(&field.ty).as_deref().unwrap_or("")),
+                        field.ty,
+                        field.name
                     ),
                 ));
+            }
+        }
+    }
+    for e in module.enums.iter().filter(|e| e.public) {
+        for v in &e.variants {
+            for field in v.fields.iter().flatten() {
+                if let Some(base) = private_base(&field.ty) {
+                    errors.push(module_error(
+                        module,
+                        v.line,
+                        codes::TYPE_UNSUPPORTED,
+                        format!(
+                            "`pub enum {}` exposes private {} `{base}` in `{}.{}`",
+                            e.name,
+                            kind(&base),
+                            v.name,
+                            field.name
+                        ),
+                    ));
+                }
             }
         }
     }
@@ -601,32 +710,137 @@ fn contains_directly(outer: &str, target: &str, ctx: &Ctx, visiting: &mut Vec<St
         return false;
     }
     visiting.push(outer.to_owned());
-    let found = ctx.structs.get(outer).is_some_and(|fields| {
-        fields.iter().any(|(_, ty)| {
-            ctx.structs.contains_key(ty)
-                && (ty == target || contains_directly(ty, target, ctx, visiting))
-        })
+    let found = direct_parts(outer, ctx).iter().any(|ty| {
+        (ctx.structs.contains_key(ty) || ctx.enums.contains_key(ty))
+            && (ty == target || contains_directly(ty, target, ctx, visiting))
     });
     visiting.pop();
     found
+}
+
+/// Types held directly (not through a list) by a struct, or by any variant of an enum.
+fn direct_parts(ty: &str, ctx: &Ctx) -> Vec<String> {
+    if let Some(variants) = ctx.enums.get(ty) {
+        return variants
+            .iter()
+            .filter_map(|(_, payload)| payload.as_ref())
+            .flat_map(|p| ctx.structs[p].iter().map(|(_, t)| t.clone()))
+            .collect();
+    }
+    ctx.structs
+        .get(ty)
+        .map(|fields| fields.iter().map(|(_, t)| t.clone()).collect())
+        .unwrap_or_default()
+}
+
+/// Enum and variant names are unique and distinct from structs and functions;
+/// variant fields have storable types; an enum may not contain itself directly.
+fn check_enums(module: &Module, ctx: &Ctx, errors: &mut Vec<CheckError>) {
+    let mut seen_types: std::collections::HashSet<&str> =
+        module.structs.iter().map(|s| s.name.as_str()).collect();
+    let mut seen_variants: HashMap<&str, &str> = HashMap::new();
+    for def in &module.enums {
+        if !seen_types.insert(def.name.as_str()) {
+            errors.push(struct_error(
+                &def.name,
+                def.line,
+                codes::TYPE_DUPLICATE_FUNCTION,
+                format!("`{}` is already defined as a struct or enum", def.name),
+            ));
+        }
+        if ctx.sigs.contains_key(&def.name) || is_builtin(&def.name) || def.name == "list" {
+            errors.push(struct_error(
+                &def.name,
+                def.line,
+                codes::TYPE_DUPLICATE_FUNCTION,
+                format!("enum `{}` has the same name as a function", def.name),
+            ));
+        }
+        for v in &def.variants {
+            if let Some(other) = seen_variants.insert(v.name.as_str(), def.name.as_str()) {
+                errors.push(struct_error(
+                    &def.name,
+                    v.line,
+                    codes::TYPE_DUPLICATE_BINDING,
+                    format!(
+                        "variant `{}` is already defined in enum `{other}`; variant names are unique in a module",
+                        v.name
+                    ),
+                ));
+            }
+            if module.structs.iter().any(|s| s.name == v.name)
+                || module.enums.iter().any(|e| e.name == v.name)
+                || ctx.sigs.contains_key(&v.name)
+                || is_builtin(&v.name)
+            {
+                errors.push(struct_error(
+                    &def.name,
+                    v.line,
+                    codes::TYPE_DUPLICATE_BINDING,
+                    format!(
+                        "variant `{}` has the same name as a type or function",
+                        v.name
+                    ),
+                ));
+            }
+            for field in v.fields.iter().flatten() {
+                if field.ty == "Dir" {
+                    errors.push(struct_error(
+                        &def.name,
+                        v.line,
+                        codes::TYPE_UNSUPPORTED,
+                        format!("field `{}.{}`: a `Dir` capability cannot be stored in an enum; pass it as a parameter", v.name, field.name),
+                    ));
+                } else if !supported_type(&field.ty, ctx) || field.ty == "()" {
+                    errors.push(struct_error(
+                        &def.name,
+                        v.line,
+                        codes::TYPE_UNSUPPORTED,
+                        format!(
+                            "unsupported type `{}` for field `{}.{}`",
+                            field.ty, v.name, field.name
+                        ),
+                    ));
+                }
+            }
+        }
+        if contains_directly(&def.name, &def.name, ctx, &mut Vec::new()) {
+            errors.push(struct_error(
+                &def.name,
+                def.line,
+                codes::TYPE_UNSUPPORTED,
+                format!(
+                    "enum `{}` contains itself; use a `list<{}>` field instead",
+                    def.name, def.name
+                ),
+            ));
+        }
+    }
 }
 
 /// The type of `base.path[0].path[1]...`.
 fn field_path_type(base: &str, path: &[String], ctx: &Ctx) -> Result<String, String> {
     let mut ty = base.to_owned();
     for field in path {
-        let fields = ctx
-            .structs
-            .get(&ty)
-            .ok_or_else(|| format!("`{ty}` has no fields (only structs do)"))?;
+        let fields = ctx.structs.get(&ty).ok_or_else(|| {
+            if ctx.enums.contains_key(&ty) {
+                format!("`{ty}` is an enum; use `match` to reach the fields of its variants")
+            } else {
+                format!("`{ty}` has no fields (only structs do)")
+            }
+        })?;
         ty = fields
             .iter()
             .find(|(name, _)| name == field)
             .map(|(_, t)| t.clone())
             .ok_or_else(|| {
                 let names: Vec<&str> = fields.iter().map(|(n, _)| n.as_str()).collect();
+                let owner = match ty.split_once("::") {
+                    Some((enum_ty, variant)) => format!("variant `{variant}` of `{enum_ty}`"),
+                    None => format!("struct `{ty}`"),
+                };
                 format!(
-                    "struct `{ty}` has no field `{field}`; its fields are {}",
+                    "{owner} has no field `{field}`; its fields are {}",
                     names.join(", ")
                 )
             })?;
@@ -727,6 +941,14 @@ fn check_statement(
                         codes::TYPE_DUPLICATE_BINDING,
                         f,
                         format!("name `{name}` is already defined in this function"),
+                    ));
+                    return false;
+                }
+                if ctx.variants.contains_key(name) {
+                    errors.push(err(
+                        codes::TYPE_DUPLICATE_BINDING,
+                        f,
+                        format!("`{name}` is an enum variant; choose another name"),
                     ));
                     return false;
                 }
@@ -934,6 +1156,9 @@ fn check_statement(
                     return true;
                 }
             }
+            Statement::MatchEnum { scrutinee, arms } => {
+                return check_match_enum(scrutinee, arms, is_last, f, env, ctx, in_loop, errors);
+            }
             Statement::Return(value) => {
                 check_return(value, f, env, ctx, errors);
                 if !is_last {
@@ -948,6 +1173,153 @@ fn check_statement(
         }
     }
     false
+}
+
+/// `match value:` on an enum: one arm per variant, in declaration order, binding the
+/// variant's fields exactly when it has some. Returns `true` when every arm returns.
+#[allow(clippy::too_many_arguments)]
+fn check_match_enum(
+    scrutinee: &Expression,
+    arms: &[irq_ast::EnumArm],
+    is_last: bool,
+    f: &Function,
+    env: &Env,
+    ctx: &Ctx,
+    in_loop: bool,
+    errors: &mut Vec<CheckError>,
+) -> bool {
+    let ty = match infer(scrutinee, env, ctx) {
+        Ok(ty) => ty,
+        Err(e) => {
+            errors.push(err(codes::TYPE_EXPRESSION, f, e));
+            return false;
+        }
+    };
+    let Some(variants) = ctx.enums.get(&ty) else {
+        // A qualified type that is not a known enum was already reported where it
+        // was named (private or unknown). Its arms cannot be checked without the
+        // enum, and the program is already rejected, so report nothing more.
+        if ty.contains('.') {
+            return true;
+        }
+        {
+            errors.push(err(
+                codes::TYPE_EXPRESSION,
+                f,
+                format!(
+                    "`match` needs an enum value (arms `Variant:`) or a fallible call (arms `ok(v):` / `err(e):`), found `{ty}`"
+                ),
+            ));
+        }
+        // Still check the arms, so one mistake does not also report a missing `return`.
+        return arms.iter().fold(true, |all, arm| {
+            check_block(&arm.body, f, env, ctx, in_loop, errors) && all
+        });
+    };
+    let expected: Vec<&str> = variants.iter().map(|(v, _)| v.as_str()).collect();
+    let written: Vec<&str> = arms.iter().map(|a| a.variant.as_str()).collect();
+    if written != expected {
+        let unknown: Vec<&str> = written
+            .iter()
+            .copied()
+            .filter(|w| !expected.contains(w))
+            .collect();
+        let missing: Vec<&str> = expected
+            .iter()
+            .copied()
+            .filter(|e| !written.contains(e))
+            .collect();
+        let detail = if unknown.contains(&"_") {
+            "a catch-all `_` arm is not allowed: name every variant, so adding a variant later shows every match that must handle it".into()
+        } else if !unknown.is_empty() {
+            format!("`{ty}` has no variant {}", quoted(&unknown))
+        } else if !missing.is_empty() {
+            format!("missing {}", quoted(&missing))
+        } else {
+            "the arms are out of order or repeated".into()
+        };
+        errors.push(err(
+            codes::TYPE_EXPRESSION,
+            f,
+            format!(
+                "match on `{ty}` must have one arm per variant, in declaration order: {}; {detail}",
+                expected.join(", ")
+            ),
+        ));
+    }
+    // Arms that do not name a variant are still checked (without a binding), and a
+    // match whose every arm returns counts as returning even when an arm is wrong,
+    // so one mistake does not also report a missing `return`.
+    let mut all_return = true;
+    for arm in arms {
+        let first_arm_error = errors.len();
+        let payload = variants
+            .iter()
+            .find(|(v, _)| *v == arm.variant)
+            .map(|(_, p)| p.clone());
+        let mut arm_env = env.clone();
+        let Some(payload) = payload else {
+            all_return &= check_block(&arm.body, f, &arm_env, ctx, in_loop, errors);
+            continue;
+        };
+        let payload = &payload;
+        match (payload, &arm.binding) {
+            (Some(payload), Some(binding)) => {
+                if env.contains_key(binding) || ctx.variants.contains_key(binding) {
+                    errors.push(err(
+                        codes::TYPE_DUPLICATE_BINDING,
+                        f,
+                        format!("match binding `{binding}` is already defined"),
+                    ));
+                }
+                arm_env.insert(binding.clone(), (payload.clone(), false));
+            }
+            (Some(_), None) => errors.push(err(
+                codes::TYPE_EXPRESSION,
+                f,
+                format!(
+                    "variant `{}` has fields; write `{}(name):` to bind them",
+                    arm.variant, arm.variant
+                ),
+            )),
+            (None, Some(_)) => errors.push(err(
+                codes::TYPE_EXPRESSION,
+                f,
+                format!(
+                    "variant `{}` has no fields; write `{}:`",
+                    arm.variant, arm.variant
+                ),
+            )),
+            (None, None) => {}
+        }
+        for error in &mut errors[first_arm_error..] {
+            error.line = Some(arm.line);
+        }
+        let first = errors.len();
+        let returns = check_block(&arm.body, f, &arm_env, ctx, in_loop, errors);
+        for error in &mut errors[first..] {
+            if error.line.is_none() {
+                error.line = Some(arm.line);
+            }
+        }
+        all_return &= returns;
+    }
+    if all_return && !is_last {
+        errors.push(err(
+            codes::TYPE_UNREACHABLE,
+            f,
+            "unreachable statement: every match arm returns".into(),
+        ));
+    }
+    all_return
+}
+
+fn quoted(names: &[&str]) -> String {
+    names
+        .iter()
+        .map(|n| format!("`{n}`"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn check_return(
@@ -1149,6 +1521,11 @@ fn collect_assignments(body: &[Stmt], out: &mut Vec<(String, bool)>) {
             } => {
                 collect_assignments(ok_body, out);
                 collect_assignments(err_body, out);
+            }
+            Statement::MatchEnum { arms, .. } => {
+                for arm in arms {
+                    collect_assignments(&arm.body, out);
+                }
             }
             _ => {}
         }
@@ -1400,21 +1777,33 @@ fn infer(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, Strin
         }
         Expression::Boolean(_) => Ok("bool".into()),
         Expression::String(_) => Ok("str".into()),
-        Expression::Name(n) => env
-            .get(n)
-            .map(|(t, _)| t.clone())
-            .ok_or_else(|| format!("unknown name `{n}`")),
+        Expression::Name(n) => match env.get(n) {
+            Some((t, _)) => Ok(t.clone()),
+            None => unit_variant(n, ctx).unwrap_or_else(|| Err(format!("unknown name `{n}`"))),
+        },
         Expression::Construct { name, fields } => {
-            if name.contains('.') && !nameable_struct(name, ctx) {
-                return Err(qualified_problem(name, "struct", ctx).unwrap_or_default());
-            }
-            let declared = ctx.structs.get(name).ok_or_else(|| {
-                if ctx.sigs.contains_key(name) {
-                    format!("`{name}` is a function; `name: value` arguments only build structs")
-                } else {
-                    format!("unknown struct `{name}`")
+            let (declared, built) = if let Some((enum_ty, payload)) = ctx.variants.get(name) {
+                let Some(payload) = payload else {
+                    return Err(format!("variant `{name}` has no fields; write `{name}`"));
+                };
+                (&ctx.structs[payload], enum_ty.clone())
+            } else {
+                if name.contains('.') && !nameable_struct(name, ctx) {
+                    return Err(
+                        qualified_problem(name, "struct or enum variant", ctx).unwrap_or_default()
+                    );
                 }
-            })?;
+                let declared = ctx.structs.get(name).filter(|_| !name.contains("::")).ok_or_else(|| {
+                    if ctx.sigs.contains_key(name) {
+                        format!(
+                            "`{name}` is a function; `name: value` arguments only build structs and enum variants"
+                        )
+                    } else {
+                        format!("unknown struct or variant `{name}`")
+                    }
+                })?;
+                (declared, name.clone())
+            };
             for (field, value) in fields {
                 let expected = declared
                     .iter()
@@ -1442,9 +1831,21 @@ fn infer(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, Strin
                     missing.join(", ")
                 ));
             }
-            Ok(name.clone())
+            Ok(built)
         }
         Expression::Field { value, field } => {
+            if let Expression::Name(module) = value.as_ref()
+                && !env.contains_key(module)
+            {
+                if let Some(found) = unit_variant(&format!("{module}.{field}"), ctx) {
+                    return found;
+                }
+                if ctx.uses.contains(module) {
+                    return Err(format!(
+                        "module `{module}` has no public enum variant `{field}`"
+                    ));
+                }
+            }
             let base = infer(value, env, ctx)?;
             field_path_type(&base, std::slice::from_ref(field), ctx)
         }
@@ -1523,6 +1924,21 @@ fn infer(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, Strin
                 return Err(format!(
                     "built-in `{callee}` can fail; handle it with `try {callee}(...)` or `match`"
                 ));
+            }
+            if let Some((_, payload)) = ctx.variants.get(callee) {
+                return Err(match payload {
+                    Some(payload) => {
+                        let example: Vec<String> = ctx.structs[payload]
+                            .iter()
+                            .map(|(n, _)| format!("{n}: ..."))
+                            .collect();
+                        format!(
+                            "build a variant with named fields: `{callee}({})`",
+                            example.join(", ")
+                        )
+                    }
+                    None => format!("variant `{callee}` has no fields; write `{callee}`"),
+                });
             }
             if let Some(fields) = ctx.structs.get(callee) {
                 let example: Vec<String> =
@@ -1649,6 +2065,25 @@ fn infer(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, Strin
             }
         }
     }
+}
+
+/// The type of a variant written without fields (`Pending`, `order.Pending`), if
+/// `name` is a variant; an error if that variant needs fields.
+fn unit_variant(name: &str, ctx: &Ctx) -> Option<Result<String, String>> {
+    let (enum_ty, payload) = ctx.variants.get(name)?;
+    Some(match payload {
+        None => Ok(enum_ty.clone()),
+        Some(payload) => {
+            let example: Vec<String> = ctx.structs[payload]
+                .iter()
+                .map(|(n, _)| format!("{n}: ..."))
+                .collect();
+            Err(format!(
+                "variant `{name}` has fields; build it with `{name}({})`",
+                example.join(", ")
+            ))
+        }
+    })
 }
 
 fn infer_numeric_pair(

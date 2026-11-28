@@ -1,11 +1,13 @@
-# IRQ implemented subset — EBNF (IRQ 0.7)
+# IRQ implemented subset — EBNF (IRQ 0.8 + enum)
 
 هذه القواعد تصف **ما يقبله المترجم الحالي فعلياً**. المرجع المعياري هو [`irq-0.1-language-spec.md`](irq-0.1-language-spec.md) مع تعديلات [`irq-0.2-changes.md`](irq-0.2-changes.md) (تشمل §8 إلى §10 الخاصة بـ0.3 إلى 0.5). نسخة GBNF قابلة للاستخدام في constrained decoding في `docs/llm/irq.gbnf`، ومولّدة ومختبرة بـ`tools/`..
 
 ```ebnf
-module        = "mod", SP, identifier, NL, item, { NL, item } ;
-item          = function | struct_decl ;
-struct_decl   = "struct", SP, identifier, NL, field, { NL, field } ;
+module        = "mod", SP, identifier, NL, { "use", SP, identifier, NL }, item, { NL, item } ;
+item          = function | struct_decl | enum_decl ;
+struct_decl   = [ "pub", SP ], "struct", SP, identifier, NL, field, { NL, field } ;
+enum_decl     = [ "pub", SP ], "enum", SP, identifier, NL, variant, { NL, variant } ;
+variant       = indent(2), identifier, [ "(", parameter, { ",", SP, parameter }, ")" ] ;
 field         = indent(2), identifier, ":", SP, value_type ;
 function      = [ "pub", SP ], "fn", SP, identifier, "(", [ parameters ], ")", SP, "->", SP, return_type, NL,
                 [ indent(2), "reads: ", ( "none" | "fs" ), NL ],
@@ -14,10 +16,10 @@ function      = [ "pub", SP ], "fn", SP, identifier, "(", [ parameters ], ")", S
                 [ indent(2), "ensures:", SP, expression, NL ],
                 indent(2), "body:", NL, block(4) ;
 return_type   = value_type, [ SP, "|", SP, "err(", error_name, { ",", SP, error_name }, ")" ] ;
-value_type    = scalar_type | "list<", element_type, ">" | struct_name ;
+value_type    = scalar_type | "list<", element_type, ">" | struct_name | "Dir" ;
 scalar_type   = "i32" | "i64" | "u32" | "u64" | "bool" | "str" | "()" ;
 element_type  = "i32" | "i64" | "u32" | "u64" | "bool" | "str" | "list<", element_type, ">" | struct_name ;
-struct_name   = identifier ;
+struct_name   = [ identifier, "." ], identifier ;   (* a struct or enum, local or `module.Name` *)
 parameters    = parameter, { ",", SP, parameter } ;
 parameter     = identifier, ":", SP, value_type ;
 block(n)      = indent(n), statement(n), { NL, indent(n), statement(n) } ;
@@ -36,7 +38,10 @@ while_stmt(n) = "while", SP, expression, ":", NL, block(n + 2) ;
 for_stmt(n)   = "for", SP, identifier, SP, "in", SP, expression, ":", NL, block(n + 2) ;
 match_stmt(n) = "match", SP, call, ":", NL,
                 indent(n + 2), "ok(", identifier, "):", NL, block(n + 4), NL,
-                indent(n + 2), "err(", identifier, "):", NL, block(n + 4) ;
+                indent(n + 2), "err(", identifier, "):", NL, block(n + 4)
+              | "match", SP, expression, ":", NL, enum_arm(n + 2), { NL, enum_arm(n + 2) } ;
+enum_arm(n)   = indent(n), identifier, [ "(", identifier, ")" ], ":", NL, block(n + 2) ;
+                (* one arm per variant, in declaration order; checked by the type checker *)
 expression    = logical_or ;
 logical_or    = logical_and, { SP, "or", SP, logical_and } ;
 logical_and   = comparison, { SP, "and", SP, comparison } ;
@@ -68,4 +73,4 @@ identifier    = ( ASCII_ALPHA | "_" ), { ASCII_ALNUM | "_" } ;   (* excluding re
 
 ## غير مدعوم
 
-`Result<T,E>` كنوع محلي، enums، maps، structs/enums، `use` والوحدات المتعددة، IO والقدرات، الإثبات الساكن للعقود.
+`Result<T,E>` كنوع محلي، و`map`، و`opt<T>`، و`bytes`، والأعداد العشرية، والـgenerics التي يكتبها المستخدم، وclosures، والإدخال والإخراج القياسي والشبكة. (structs والـenums والوحدات والملفات عبر `Dir` والإثبات الساكن بـ`irq verify` مدعومة.)

@@ -23,7 +23,7 @@
 11. [Contracts](#11-contracts)
 12. [Lists](#12-lists)
 13. [Strings](#13-strings)
-14. [Structs](#14-structs)
+14. [Structs and enums](#14-structs-and-enums)
 15. [Modules and projects](#15-modules-and-projects)
 16. [Files and capabilities](#16-files-and-capabilities)
 17. [Built-in function reference](#17-built-in-function-reference)
@@ -166,7 +166,7 @@ use <other_module>             # zero or more, right after `mod`
   on the same line is an error.
 - **Blank lines** are allowed anywhere.
 - **Names** are ASCII: a letter or `_`, then letters, digits or `_`. Names are case-sensitive.
-  By convention functions and variables are `snake_case`, structs are `PascalCase`, and error
+  By convention functions and variables are `snake_case`; structs, enums, variants and error
   names are `PascalCase`.
 - **Reserved words** cannot be names: `mod pub fn use struct reads writes requires ensures
   body none let mut if else while for break return match try ok err and or not true false
@@ -191,10 +191,11 @@ use <other_module>             # zero or more, right after `mod`
 | `()` | the single value `()` | "nothing"; the result of an action |
 | `list<T>` | `[a, b, c]` | `T` is any type except `()` and `Dir`; lists nest: `list<list<i64>>` |
 | `S` / `m.S` | `S(field: value, ...)` | a struct you define, or one exported by module `m` |
+| `E` / `m.E` | `Variant`, `Variant(field: value, ...)` | an enum you define: one of several variants ([§14](#14-structs-and-enums)) |
 | `Dir` | — | a directory capability; only the host can create one ([§16](#16-files-and-capabilities)) |
 
-There are **no** floats, chars, maps, enums, tuples, generics, references, `null` or
-optional types. Use the patterns in [§22](#22-cookbook) instead.
+There are **no** floats, chars, maps, tuples, generics, references, `null` or optional
+types. Use the patterns in [§22](#22-cookbook) instead.
 
 ### Value semantics
 
@@ -424,10 +425,11 @@ pub fn index_of(xs: list<i64>, target: i64) -> i64
     return -1
 ```
 
-### `match` (for fallible calls)
+### `match`
 
-`match` inspects the outcome of a call that can fail. It is covered in
-[§10](#10-errors-declared-explicit-never-silent).
+`match` has two forms: on the outcome of a call that can fail (arms `ok(v):` and `err(e):`,
+[§10](#10-errors-declared-explicit-never-silent)), and on an enum value (one arm per variant,
+[§14](#14-structs-and-enums)).
 
 ---
 
@@ -512,8 +514,8 @@ match parse_i64(text):
 ```
 
 Both arms are required, `ok` first. Inside `err(e):` you may re-raise with `return err(e)`,
-provided the current function declares those errors. `match` only applies to a fallible call
-(not to an arbitrary value).
+provided the current function declares those errors. This form of `match` applies only to a
+fallible call; the other form matches an enum value ([§14](#14-structs-and-enums)).
 
 ### A complete example
 
@@ -697,7 +699,7 @@ pub fn sum_csv(line: str) -> i64 | err(InvalidNumber, Overflow)
 
 ---
 
-## 14. Structs
+## 14. Structs and enums
 
 ```irq
 mod geometry
@@ -745,6 +747,80 @@ pub fn demo() -> i64
 - `irq run` prints struct results as JSON objects:
   `{"status":"ok","value":{"x":-3,"tags":["a","b"]}}`.
 
+### Enums
+
+An **enum** is a value that is exactly one of several **variants**. A variant may carry
+named fields. Use an enum wherever a value has a fixed set of shapes: a status, a command, a
+result with details, a message.
+
+```irq
+mod payments
+
+pub enum Status
+  Pending
+  Paid(amount: u64, receipt: str)
+  Refunded(amount: u64)
+  Cancelled
+
+pub struct Order
+  id: i64
+  status: Status
+
+pub fn describe(s: Status) -> str
+  body:
+    match s:
+      Pending:
+        return "waiting for payment"
+      Paid(p):
+        return "paid " + to_str(p.amount) + ", receipt " + p.receipt
+      Refunded(r):
+        return "refunded " + to_str(r.amount)
+      Cancelled:
+        return "cancelled"
+
+pub fn pay(o: Order, amount: u64) -> Order | err(AlreadyPaid)
+  body:
+    if o.status != Pending:
+      return err(AlreadyPaid)
+    let mut out: Order = o
+    out.status = Paid(amount: amount, receipt: "R-" + to_str(o.id))
+    return ok(out)
+
+pub fn demo() -> str | err(AlreadyPaid)
+  body:
+    let o: Order = Order(id: 7, status: Pending)
+    let paid: Order = try pay(o, 120)
+    return ok(describe(paid.status))
+```
+
+`irq run payments.irq demo` → `{"status":"ok","value":"paid 120, receipt R-7"}`.
+
+**Defining.** `enum Name`, then one variant per line indented 2 spaces: `Name` or
+`Name(field: Type, ...)`. Add `pub` to use it from other modules. Variant names are unique in
+a module (two enums cannot share a variant name), and differ from struct, enum and function
+names. A variant cannot hold `Dir`, and an enum cannot contain itself except through a list
+(`Node(children: list<Tree>)`).
+
+**Building.** Write the variant: `Pending`, or with every field by name, in any order:
+`Paid(amount: 120, receipt: "R-7")`. From another module: `orders.Pending`,
+`orders.Paid(...)`.
+
+**Matching.** `match value:` with **one arm per variant, in declaration order**:
+
+- `Variant:` for a variant without fields;
+- `Variant(name):` for a variant with fields. `name` holds the fields: read them as
+  `name.field`.
+
+There is no catch-all `_` arm. When you add a variant later, the compiler points at every
+`match` that must handle it. Like other blocks, a `match` whose every arm returns ends the
+function; otherwise put a `return` after it.
+
+**Comparing.** `==` and `!=` compare variant and fields. Enums have no order (`<`). An enum
+has no fields of its own: `s.amount` is an error; use `match` to reach a variant's fields.
+
+**Output.** `irq run` prints a variant without fields as `"Pending"` and one with fields as
+`{"Paid":{"amount":120,"receipt":"R-7"}}`.
+
 ---
 
 ## 15. Modules and projects
@@ -775,8 +851,9 @@ fn f() -> i64
     return geo.distance(p, geo.origin())       # qualified call
 ```
 
-- `use m` makes `m.f(...)`, `m.S` and `m.S(...)` available.
-- Only `pub fn` and `pub struct` are visible from other modules.
+- `use m` makes `m.f(...)`, `m.S`, `m.S(...)`, `m.E` and its variants `m.Variant` /
+  `m.Variant(...)` available. In a `match`, arms name variants without the module.
+- Only `pub fn`, `pub struct` and `pub enum` are visible from other modules.
 - Import cycles (`a` uses `b` uses `a`) are rejected.
 - Module names must be unique in a project.
 
@@ -969,13 +1046,13 @@ What it means precisely:
 | `str` | any text (quote it in your shell: `"Ada Lovelace"`) |
 | `()` | `()` |
 | `Dir` | a directory path (`irq run` only) |
-| `list<T>`, structs | not accepted; write a small wrapper function that builds them |
+| `list<T>`, structs, enums | not accepted; write a small wrapper function that builds them |
 
 ### Results and exit codes
 
 | JSON | Exit code | Meaning |
 | --- | --- | --- |
-| `{"status":"ok","value":...}` | 0 | success; the value as JSON (`()` is `null`, structs are objects, lists are arrays) |
+| `{"status":"ok","value":...}` | 0 | success; the value as JSON (`()` is `null`, structs are objects, lists are arrays, enums are `"Variant"` or `{"Variant":{...}}`) |
 | `{"status":"err","error":"Name"}` | 1 | the function returned a declared error |
 | `{"status":"error","diagnostics":[...]}` | 1 | the program did not compile ([§20](#20-diagnostics)) |
 | `{"status":"usage_error","message":"..."}` | 2 | wrong command, argument count or argument format |
@@ -1079,6 +1156,9 @@ languages, with what the compiler says.
 | `let x` twice in one function | a different name | `E0201` |
 | function ending in `if` without `else` | add a final `return` | `E0207` |
 | `if n:` | `if n != 0:` | `E0209 if condition must be bool` |
+| `_:` arm, `default:`, `switch`/`case` | one `match` arm per variant, in declaration order | `E0204 a catch-all _ arm is not allowed` |
+| `s.amount` on an enum value | `match s:` then `Paid(p):` and `p.amount` | `E0204 ... is an enum; use match` |
+| `Paid(120, "R")` | `Paid(amount: 120, receipt: "R")` | `E0204 build a variant with named fields` |
 | `s < "b"` on strings | compare `code_at` values | `E0204 ordered comparison requires matching integer types` |
 | `f(x)` whose result is not `()` | `let r: T = f(x)` | `E0203 the ... result of this call is unused` |
 | `pub fn` returning a private struct | `pub struct` | `E0200 ... exposes private struct` |
@@ -1216,8 +1296,10 @@ constrained decoding that accepts every valid program.
 10. Comments only on their own lines. Operators are `and`, `or`, `not`.
 11. Prefer `for x in xs:`; when indexing, loop with `while i < len(xs):` so `get`/`set` need
     no `try`.
-12. Declare `reads: fs` / `writes: fs` when the function (or anything it calls) touches files.
-13. Write precise contracts when they are easy to state; they become runtime checks and can be
+12. For a fixed set of shapes use an `enum`, and `match` it with one arm per variant in
+    declaration order (no `_`).
+13. Declare `reads: fs` / `writes: fs` when the function (or anything it calls) touches files.
+14. Write precise contracts when they are easy to state; they become runtime checks and can be
     proven by `irq verify`.
 
 **The loop that works:** generate → `irq check` → read `diagnostics` (apply `fixes`, or
@@ -1228,7 +1310,7 @@ syntax that is not in this guide: anything not described here does not exist.
 
 ## 24. Limits and what does not exist
 
-**Not in the language (yet):** floating point, `char`, maps/dictionaries, enums, tuples,
+**Not in the language (yet):** floating point, `char`, maps/dictionaries, tuples,
 generics, closures, traits/interfaces, references, `null`/optionals, exceptions, global
 variables, constants, string ordering, hexadecimal literals, multi-line strings, standard
 input/output, network, time, randomness, processes, and an entry point other than "run this
@@ -1239,7 +1321,7 @@ function".
 - `irq verify` handles loop-free integer and `bool` code; loops need invariants, which are not
   supported yet.
 - `irq run` needs `rustc`; `irq interpret` needs nothing but cannot grant directories.
-- `irq run` cannot pass lists or structs as arguments.
+- `irq run` cannot pass lists, structs or enums as arguments.
 - `irq lsp` analyses one file at a time.
 - The file capability is a language-level guarantee, not an OS sandbox.
 
@@ -1265,8 +1347,9 @@ let x: T = e        let mut x: T = e        x = e        x.f = e
 if c:  / else if c: / else:                 while c:     for x in xs:
 break  continue  return e                   (last statement of their block)
 match f(...):  ok(v):  err(e):              try f(...)   ok(v)   err(Name)
+[pub] enum E  /  Variant  /  Variant(f: T)   match e:  Variant:  Variant(v):  (every variant, in order)
 
-types     i32 i64 u32 u64 bool str () list<T> S m.S Dir
+types     i32 i64 u32 u64 bool str () list<T> S m.S E m.E Dir
 ops       or | and | == != < <= > >= | + - | * / % | not -x try | f() x.f
 lists     len push get* set* for         strings   len + split char_at code_at slice to_str parse_i64
 ints      to_i32 to_i64 to_u32 to_u64 checked_add/sub/mul/div/rem

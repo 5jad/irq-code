@@ -961,11 +961,13 @@ mod differential {
     }
 
     fn compare(source: &str) -> Option<String> {
-        // `use` and qualified names (phase G) postdate the line parser.
-        if source
-            .lines()
-            .any(|l| l.starts_with("use ") || l.trim_end().ends_with(": fs"))
-        {
+        // `use` and qualified names (phase G) and enums (W0) postdate the line parser.
+        if source.lines().any(|l| {
+            l.starts_with("use ")
+                || l.trim_end().ends_with(": fs")
+                || l.starts_with("enum ")
+                || l.starts_with("pub enum ")
+        }) {
             return None;
         }
         let old = legacy::parse_inner(source);

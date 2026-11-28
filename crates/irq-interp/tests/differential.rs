@@ -51,6 +51,14 @@ fn to_json(value: &Value) -> Json {
                 .collect(),
         ),
         Value::Error(tag) => json!(tag),
+        Value::Enum {
+            variant,
+            payload: None,
+        } => json!(variant),
+        Value::Enum {
+            variant,
+            payload: Some(payload),
+        } => json!({ variant.clone(): to_json(payload) }),
     }
 }
 
@@ -186,7 +194,7 @@ fn rust_type(ty: &Type) -> String {
 fn printable(ty: &Type) -> bool {
     match ty {
         Type::List(e) => printable(e),
-        Type::Struct(_) | Type::Dir | Type::Error => false,
+        Type::Struct(_) | Type::Enum(_) | Type::Dir | Type::Error => false,
         _ => true,
     }
 }

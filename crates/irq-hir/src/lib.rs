@@ -23,8 +23,10 @@ pub enum Type {
     List(Box<Type>),
     /// A file-system capability granted by the host (`Dir`).
     Dir,
-    /// A user struct, by name.
+    /// A user struct, by name. Also the payload of an enum variant (`Shape::Circle`).
     Struct(String),
+    /// A user enum, by name.
+    Enum(String),
 }
 
 impl Type {
@@ -41,6 +43,9 @@ impl Type {
             other => match irq_ast::list_element(other) {
                 Some(elem) => Ok(Self::List(Box::new(Self::parse(elem)?))),
                 // The checker has already validated every type name.
+                None if ENUMS.with(|e| e.borrow().contains_key(other)) => {
+                    Ok(Self::Enum(other.to_owned()))
+                }
                 None => Ok(Self::Struct(other.to_owned())),
             },
         }
@@ -51,7 +56,18 @@ impl Type {
 pub struct Module {
     pub name: String,
     pub structs: Vec<StructDef>,
+    pub enums: Vec<EnumDef>,
     pub functions: Vec<Function>,
+}
+
+/// `(field, type)` pairs in declaration order.
+pub type Fields = Vec<(String, Type)>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnumDef {
+    pub name: String,
+    /// Variants in declaration order with their fields (`None`: no fields).
+    pub variants: Vec<(String, Option<Fields>)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,9 +77,32 @@ pub struct StructDef {
 }
 
 thread_local! {
-    /// Struct definitions of the module being lowered (field name and type).
+    /// Struct definitions of the module being lowered (field name and type),
+    /// including variant payloads (`Shape::Circle`).
     static STRUCTS: std::cell::RefCell<HashMap<String, Vec<(String, Type)>>> =
         std::cell::RefCell::new(HashMap::new());
+    /// Enum type -> variant names in declaration order.
+    static ENUMS: std::cell::RefCell<HashMap<String, Vec<String>>> =
+        std::cell::RefCell::new(HashMap::new());
+    /// Variant as written in source (`Circle`, `geo.Circle`) -> (enum type, variant, has fields).
+    static VARIANTS: std::cell::RefCell<HashMap<String, (String, String, bool)>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
+/// The variant an expression names, if it is `Variant` or `module.Variant` and not a local.
+fn variant_of(expr: &ast::Expression, locals: &Locals) -> Option<(String, String, bool)> {
+    let written = match expr {
+        ast::Expression::Name(name) if !locals.contains_key(name) => name.clone(),
+        ast::Expression::Field { value, field } => match value.as_ref() {
+            ast::Expression::Name(module) if !locals.contains_key(module) => {
+                format!("{module}.{field}")
+            }
+            _ => return None,
+        },
+        ast::Expression::Construct { name, .. } => name.clone(),
+        _ => return None,
+    };
+    VARIANTS.with(|v| v.borrow().get(&written).cloned())
 }
 
 fn field_type(struct_name: &str, field: &str) -> Result<Type, LowerError> {
@@ -138,6 +177,11 @@ pub enum Statement {
         err_binding: String,
         err_body: Vec<Statement>,
     },
+    /// Exhaustive match on an enum value; one arm per variant in declaration order.
+    MatchEnum {
+        scrutinee: Expression,
+        arms: Vec<EnumArm>,
+    },
     If {
         condition: Expression,
         then_body: Vec<Statement>,
@@ -187,6 +231,12 @@ pub enum ExpressionKind {
     Try(Box<Expression>),
     /// `[a, b]`; the element type is in `Expression::ty`.
     List(Vec<Expression>),
+    /// An enum value: `Variant` or `Variant(field: value, ...)`; the enum is `Expression::ty`.
+    Variant {
+        variant: String,
+        /// `None` for a variant without fields; otherwise its fields in source order.
+        fields: Option<Vec<(String, Expression)>>,
+    },
     /// A struct value; fields in source order.
     Construct {
         name: String,
@@ -220,6 +270,14 @@ pub enum ExpressionKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnumArm {
+    pub variant: String,
+    /// Bound to the variant's fields (a value of the payload struct type).
+    pub binding: Option<String>,
+    pub body: Vec<Statement>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LowerError(pub String);
 
 impl std::fmt::Display for LowerError {
@@ -240,6 +298,41 @@ pub fn lower(module: &ast::Module) -> Result<Module, LowerError> {
 /// Lowers one module of a project; `imports` are the other modules' interfaces.
 /// Qualified names (`geo.Point`, `math.add`) stay qualified in HIR.
 pub fn lower_with(module: &ast::Module, imports: &[ast::Interface]) -> Result<Module, LowerError> {
+    // Enum names first: field types may mention enums.
+    let mut enum_names: HashMap<String, Vec<String>> = HashMap::new();
+    let mut variants: HashMap<String, (String, String, bool)> = HashMap::new();
+    for def in &module.enums {
+        enum_names.insert(
+            def.name.clone(),
+            def.variants.iter().map(|v| v.name.clone()).collect(),
+        );
+        for v in &def.variants {
+            variants.insert(
+                v.name.clone(),
+                (def.name.clone(), v.name.clone(), v.fields.is_some()),
+            );
+        }
+    }
+    let used: Vec<&str> = module.uses.iter().map(|u| u.module.as_str()).collect();
+    for iface in imports {
+        for item in iface.enums.iter().filter(|e| e.public) {
+            let qualified = format!("{}.{}", iface.module, item.name);
+            enum_names.insert(
+                qualified.clone(),
+                item.variants.iter().map(|(v, _)| v.clone()).collect(),
+            );
+            if used.contains(&iface.module.as_str()) {
+                for (v, fields) in &item.variants {
+                    variants.insert(
+                        format!("{}.{v}", iface.module),
+                        (qualified.clone(), v.clone(), fields.is_some()),
+                    );
+                }
+            }
+        }
+    }
+    ENUMS.with(|e| *e.borrow_mut() = enum_names);
+    VARIANTS.with(|v| *v.borrow_mut() = variants);
     let structs = module
         .structs
         .iter()
@@ -266,6 +359,51 @@ pub fn lower_with(module: &ast::Module, imports: &[ast::Interface]) -> Result<Mo
                 .map(|(f, ty)| Ok((f.clone(), Type::parse(ty)?)))
                 .collect::<Result<Vec<_>, LowerError>>()?;
             known_structs.insert(format!("{}.{}", iface.module, item.name), fields);
+        }
+        for item in iface.enums.iter().filter(|e| e.public) {
+            let qualified = format!("{}.{}", iface.module, item.name);
+            for (v, fields) in &item.variants {
+                if let Some(fields) = fields {
+                    let fields = fields
+                        .iter()
+                        .map(|(f, ty)| Ok((f.clone(), Type::parse(ty)?)))
+                        .collect::<Result<Vec<_>, LowerError>>()?;
+                    known_structs.insert(irq_ast::payload_type(&qualified, v), fields);
+                }
+            }
+        }
+    }
+    let enums = module
+        .enums
+        .iter()
+        .map(|def| {
+            Ok(EnumDef {
+                name: def.name.clone(),
+                variants: def
+                    .variants
+                    .iter()
+                    .map(|v| {
+                        let fields = v
+                            .fields
+                            .as_ref()
+                            .map(|fields| {
+                                fields
+                                    .iter()
+                                    .map(|f| Ok((f.name.clone(), Type::parse(&f.ty)?)))
+                                    .collect::<Result<Vec<_>, LowerError>>()
+                            })
+                            .transpose()?;
+                        Ok((v.name.clone(), fields))
+                    })
+                    .collect::<Result<Vec<_>, LowerError>>()?,
+            })
+        })
+        .collect::<Result<Vec<_>, LowerError>>()?;
+    for def in &enums {
+        for (v, fields) in &def.variants {
+            if let Some(fields) = fields {
+                known_structs.insert(irq_ast::payload_type(&def.name, v), fields.clone());
+            }
         }
     }
     STRUCTS.with(|map| *map.borrow_mut() = known_structs);
@@ -335,6 +473,7 @@ pub fn lower_with(module: &ast::Module, imports: &[ast::Interface]) -> Result<Mo
     Ok(Module {
         name: module.name.clone(),
         structs,
+        enums,
         functions,
     })
 }
@@ -463,6 +602,33 @@ fn lower_block(
                     err_binding: err_binding.clone(),
                 })
             }
+            ast::Statement::MatchEnum { scrutinee, arms } => {
+                let scrutinee = lower_expr(scrutinee, None, locals, signatures)?;
+                let Type::Enum(enum_name) = &scrutinee.ty else {
+                    return Err(LowerError("`match` on a non-enum value".into()));
+                };
+                let arms = arms
+                    .iter()
+                    .map(|arm| {
+                        let mut arm_locals = locals.clone();
+                        if let Some(binding) = &arm.binding {
+                            arm_locals.insert(
+                                binding.clone(),
+                                (
+                                    Type::Struct(irq_ast::payload_type(enum_name, &arm.variant)),
+                                    false,
+                                ),
+                            );
+                        }
+                        Ok(EnumArm {
+                            variant: arm.variant.clone(),
+                            binding: arm.binding.clone(),
+                            body: lower_block(&arm.body, &mut arm_locals, signatures, return_type)?,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, LowerError>>()?;
+                Ok(Statement::MatchEnum { scrutinee, arms })
+            }
             ast::Statement::If {
                 condition,
                 then_body,
@@ -496,6 +662,31 @@ fn lower_expr(
     signatures: &Signatures,
 ) -> Result<Expression, LowerError> {
     use ast::Expression as E;
+    if let Some((enum_name, variant, has_fields)) = variant_of(expr, locals) {
+        let fields = match (expr, has_fields) {
+            (E::Construct { fields, .. }, true) => {
+                let payload = irq_ast::payload_type(&enum_name, &variant);
+                Some(
+                    fields
+                        .iter()
+                        .map(|(field, value)| {
+                            let ty = field_type(&payload, field)?;
+                            Ok((
+                                field.clone(),
+                                lower_expr(value, Some(&ty), locals, signatures)?,
+                            ))
+                        })
+                        .collect::<Result<Vec<_>, LowerError>>()?,
+                )
+            }
+            (_, false) => None,
+            _ => return Err(LowerError(format!("variant `{variant}` needs its fields"))),
+        };
+        return Ok(Expression {
+            ty: Type::Enum(enum_name),
+            kind: ExpressionKind::Variant { variant, fields },
+        });
+    }
     let (ty, kind) = match expr {
         E::Unit => (Type::Unit, ExpressionKind::Unit),
         E::Integer(value) => (
@@ -765,6 +956,7 @@ fn type_name(ty: &Type) -> &'static str {
         Type::Error => "error",
         Type::List(_) => "list",
         Type::Struct(_) => "struct",
+        Type::Enum(_) => "enum",
         Type::Dir => "Dir",
     }
 }
@@ -796,6 +988,9 @@ fn expression_type(
     locals: &Locals,
     signatures: &Signatures,
 ) -> Result<Type, LowerError> {
+    if let Some((enum_name, _, _)) = variant_of(expr, locals) {
+        return Ok(Type::Enum(enum_name));
+    }
     match expr {
         ast::Expression::Unit => Ok(Type::Unit),
         ast::Expression::Integer(_) => Ok(Type::I32),
