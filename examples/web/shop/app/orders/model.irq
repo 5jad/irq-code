@@ -1,0 +1,27 @@
+use products
+
+pub struct Quantity
+  value: u32
+
+pub struct OrderItem
+  product: products.ProductId
+  quantity: u32
+
+pub struct QuoteLine
+  name: str
+  quantity: u32
+  subtotal: u64
+
+pub struct Quote
+  lines: list<QuoteLine>
+  total: u64
+
+pub fn quantity(n: u32) -> Quantity | err(InvalidQuantity)
+  body:
+    if n == 0 or n > 100:
+      return err(InvalidQuantity)
+    return ok(Quantity(value: n))
+
+pub fn line_total(price: u64, q: Quantity) -> u64
+  body:
+    return price * to_u64(q.value)

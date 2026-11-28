@@ -157,6 +157,7 @@ pub fn demo() -> u64 | err(Overflow)
 | `irq lsp` | Language server: diagnostics, formatting, go to definition, hover |
 | `irq prompt` | Print the compact guide to put in a model's prompt |
 | `irq build --bin file.irq name` | Build `pub fn main` into a native command-line program |
+| `irq web check/routes/build/serve app/` | HTTP APIs from a folder of features ([`docs/web.md`](docs/web.md)) |
 | `irq emit-rust file.irq`, `irq build file.irq out.rlib` | Inspect or build the generated Rust |
 
 Results are one JSON line, with exit codes `0` ok, `1` declared error or compile error,
@@ -225,6 +226,7 @@ IRQ is **pre-1.0 (0.8)**. The language may still change; changes are recorded in
 | Document | Contents |
 | --- | --- |
 | [Language guide](docs/guide.md) | Learn and use IRQ: every feature, the tools, errors, cookbook |
+| [Web apps](docs/web.md) | `irq-web`: features, routes from files, JSON APIs, the server |
 | [Specification](docs/spec.md) | Condensed normative reference (Arabic) |
 | [Guide for AI models](docs/llm/irq-llm-guide.md) | Compact prompt (`irq prompt`) |
 | [Grammar (EBNF)](docs/implemented-subset.ebnf) · [GBNF](docs/llm/irq.gbnf) | Formal syntax |

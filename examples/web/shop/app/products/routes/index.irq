@@ -1,0 +1,6 @@
+pub struct Query
+  max_price: opt<u64>
+
+pub fn get(query: Query) -> list<Product>
+  body:
+    return cheaper_than(query.max_price)

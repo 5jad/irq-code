@@ -404,6 +404,22 @@ pub fn parse_all(source: &str) -> Result<Module, Vec<ParseError>> {
     })
 }
 
+/// Parses a web feature file (no `mod` line; `name` comes from its folder),
+/// returning every independent syntax error.
+pub fn parse_unit(source: &str, name: &str) -> Result<Module, Vec<ParseError>> {
+    structure::parse_unit(source, name).map_err(|errors| {
+        errors
+            .into_iter()
+            .map(|mut parse_error| {
+                if parse_error.span.is_none() {
+                    parse_error.span = Some(line_span(source, parse_error.line));
+                }
+                parse_error
+            })
+            .collect()
+    })
+}
+
 pub fn parse(source: &str) -> Result<Module, ParseError> {
     structure::parse(source).map_err(|mut parse_error| {
         if parse_error.span.is_none() {

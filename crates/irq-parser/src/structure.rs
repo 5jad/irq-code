@@ -23,6 +23,16 @@ pub(crate) fn parse(source: &str) -> Result<Module, ParseError> {
 
 /// Parses a module, returning every independent error found.
 pub(crate) fn parse_all(source: &str) -> Result<Module, Vec<ParseError>> {
+    parse_named(source, None)
+}
+
+/// Parses a file whose module name comes from outside (a web feature's folder):
+/// it has no `mod` line, may start with `use` lines, and may hold no function.
+pub(crate) fn parse_unit(source: &str, name: &str) -> Result<Module, Vec<ParseError>> {
+    parse_named(source, Some(name))
+}
+
+fn parse_named(source: &str, unit_name: Option<&str>) -> Result<Module, Vec<ParseError>> {
     let tokens = irq_lexer::lex(source).map_err(|e| {
         vec![ParseError {
             code: e.code,
@@ -51,6 +61,7 @@ pub(crate) fn parse_all(source: &str) -> Result<Module, Vec<ParseError>> {
         lines,
         pos: 0,
         errors: Vec::new(),
+        unit_name,
     };
     let module = parser.module();
     let mut errors = parser.errors;
@@ -146,6 +157,8 @@ struct Parser<'s, 't> {
     lines: Vec<Line<'t>>,
     pos: usize,
     errors: Vec<ParseError>,
+    /// Set for a web feature file: the module is named by its folder.
+    unit_name: Option<&'s str>,
 }
 
 impl<'t> Parser<'_, 't> {
@@ -235,6 +248,19 @@ impl<'t> Parser<'_, 't> {
     // ------------------------------------------------------------ module level
 
     fn module(&mut self) -> Option<Module> {
+        if let Some(name) = self.unit_name {
+            if let Some(first) = self.line()
+                && matches!(&first.tokens[0].kind, TokenKind::Ident(k) if k == "mod")
+            {
+                let span = first.span();
+                self.errors.push(at(
+                    span,
+                    "a file in a web feature has no `mod` line: its folder names it",
+                ));
+                return None;
+            }
+            return self.items(name.to_owned(), 0, true);
+        }
         let Some(first) = self.line() else {
             self.errors
                 .push(error(1, "file is empty; expected `mod name`"));
@@ -275,7 +301,11 @@ impl<'t> Parser<'_, 't> {
             }
         };
         self.pos += 1;
+        self.items(name, number, false)
+    }
 
+    /// `use` lines and then items; a unit (web feature file) may hold no function.
+    fn items(&mut self, name: String, number: usize, unit: bool) -> Option<Module> {
         // `use name` lines come right after `mod`.
         let mut uses: Vec<irq_ast::Use> = Vec::new();
         while let Some(line) = self.line() {
@@ -350,7 +380,7 @@ impl<'t> Parser<'_, 't> {
                 self.skip_to_item();
             }
         }
-        if functions.is_empty() && self.errors.is_empty() {
+        if functions.is_empty() && self.errors.is_empty() && !unit {
             self.errors.push(at_line(
                 number,
                 "module must contain at least one function",

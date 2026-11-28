@@ -1,0 +1,15 @@
+use products
+
+pub fn quote(items: list<OrderItem>) -> Quote | err(NotFound, OutOfStock, InvalidQuantity)
+  body:
+    let mut lines: list<QuoteLine> = []
+    let mut total: u64 = 0
+    for item in items:
+      let q: Quantity = try quantity(item.quantity)
+      let p: products.Product = try products.find_product(item.product)
+      if q.value > p.stock:
+        return err(OutOfStock)
+      let subtotal: u64 = line_total(p.price, q)
+      lines = push(lines, QuoteLine(name: p.name, quantity: q.value, subtotal: subtotal))
+      total = total + subtotal
+    return ok(Quote(lines: lines, total: total))

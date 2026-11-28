@@ -1,0 +1,1041 @@
+//! `irq-web`: the IRQ web framework (phase W2), as designed in
+//! `docs/framework/05-project-layout.md` and `06-api-design.md`.
+//!
+//! An app is a directory with `irq.toml` and `app/<feature>/`. Each feature is
+//! compiled as **one module** named after its folder: `model.irq`, `service.irq`,
+//! `errors.irq` and every file under `routes/` share one namespace. Route files
+//! hold only HTTP methods (`pub fn get/post/put/patch/delete`) and their
+//! `Path`/`Query`/`Payload` structs; those are renamed internally (`__r3_post`,
+//! `__r3_Payload`) so files do not clash, and diagnostics show the written names.
+//!
+//! The URL of a route is the feature name (`order_items` → `/order-items`; the
+//! `root` feature is `/`) followed by the file's path under `routes/`
+//! (`index.irq` is the folder itself; `[id].irq` is a parameter).
+//!
+//! The server is generated Rust with a small HTTP/1.1 server on the standard
+//! library only (generated code is compiled by plain `rustc`).
+
+#![forbid(unsafe_code)]
+
+mod server;
+
+use irq_ast::{EnumDef, Module, Variant};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+pub use server::emit_server;
+
+pub const METHODS: &[&str] = &["get", "post", "put", "patch", "delete"];
+const MAX_FILES: usize = 1024;
+const MAX_FILE_BYTES: u64 = 1_048_576;
+
+/// A problem in a web app: a file (relative to the app root), an optional line
+/// and byte span, a stable code and a message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebDiagnostic {
+    pub code: &'static str,
+    pub kind: &'static str,
+    pub file: Option<PathBuf>,
+    pub line: Option<usize>,
+    pub span: Option<(usize, usize)>,
+    pub message: String,
+}
+
+impl WebDiagnostic {
+    fn web(file: Option<PathBuf>, line: Option<usize>, message: String) -> Self {
+        WebDiagnostic {
+            code: "E0600",
+            kind: "web_error",
+            file,
+            line,
+            span: None,
+            message,
+        }
+    }
+}
+
+/// What one route parameter receives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Input {
+    /// `path: Path` — fields filled from `[name]` URL segments.
+    Path(Vec<(String, String)>),
+    /// `query: Query` — fields filled from the query string.
+    Query(Vec<(String, String)>),
+    /// `payload: Payload` — the request body, decoded as JSON. (`body` is a
+    /// reserved word: the `body:` section.)
+    Payload,
+    /// A capability granted by the runtime (`Clock`, `Env`).
+    Capability(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Route {
+    pub method: String,
+    /// `/orders/:id/cancel`
+    pub path: String,
+    /// URL segments: `Ok(literal)` or `Err(parameter name)`.
+    pub segments: Vec<Result<String, String>>,
+    pub feature: String,
+    /// Internal function name in the feature module (`__r2_get`).
+    pub function: String,
+    /// File relative to the app root.
+    pub file: PathBuf,
+    pub line: usize,
+    pub inputs: Vec<(String, Input)>,
+    /// IRQ success type; `()` answers 204.
+    pub output: String,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Feature {
+    pub name: String,
+    pub module: Module,
+    /// Where each item came from: function, struct or enum name → file.
+    pub origins: BTreeMap<String, PathBuf>,
+    pub has_status: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct WebApp {
+    pub root: PathBuf,
+    pub name: String,
+    pub port: u16,
+    pub features: Vec<Feature>,
+    pub routes: Vec<Route>,
+}
+
+// ------------------------------------------------------------------ manifest
+
+/// `[package]` with `name`, and an optional `[web]` with `port`. Anything else is
+/// rejected, not ignored.
+fn parse_manifest(text: &str) -> Result<(String, u16), String> {
+    let mut table = "";
+    let mut name = None;
+    let mut port = 8080u16;
+    for (index, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        let at = index + 1;
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line == "[package]" || line == "[web]" {
+            table = if line == "[package]" {
+                "package"
+            } else {
+                "web"
+            };
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            return Err(format!(
+                "irq.toml line {at}: expected `key = value` or a table"
+            ));
+        };
+        let (key, value) = (key.trim(), value.trim());
+        match (table, key) {
+            ("package", "name") => {
+                let v = value
+                    .strip_prefix('"')
+                    .and_then(|v| v.strip_suffix('"'))
+                    .filter(|v| {
+                        !v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    })
+                    .ok_or_else(|| {
+                        format!("irq.toml line {at}: `name` must be a quoted identifier")
+                    })?;
+                name = Some(v.to_owned());
+            }
+            ("web", "port") => {
+                port = value
+                    .parse()
+                    .map_err(|_| format!("irq.toml line {at}: `port` must be 0..65535"))?;
+            }
+            _ => {
+                return Err(format!(
+                    "irq.toml line {at}: unknown key `{key}` in [{table}]"
+                ));
+            }
+        }
+    }
+    Ok((name.ok_or("irq.toml needs `[package]` with `name`")?, port))
+}
+
+// ----------------------------------------------------------------- discovery
+
+fn read(root: &Path, relative: &Path) -> Result<String, WebDiagnostic> {
+    let full = root.join(relative);
+    let meta = std::fs::symlink_metadata(&full).map_err(|e| {
+        WebDiagnostic::web(Some(relative.to_owned()), None, format!("cannot read: {e}"))
+    })?;
+    if meta.file_type().is_symlink() {
+        return Err(WebDiagnostic::web(
+            Some(relative.to_owned()),
+            None,
+            "symbolic links are not allowed in an app".into(),
+        ));
+    }
+    if meta.len() > MAX_FILE_BYTES {
+        return Err(WebDiagnostic::web(
+            Some(relative.to_owned()),
+            None,
+            format!("file exceeds {MAX_FILE_BYTES} bytes"),
+        ));
+    }
+    std::fs::read_to_string(&full)
+        .map(|s| s.replace("\r\n", "\n"))
+        .map_err(|e| {
+            WebDiagnostic::web(Some(relative.to_owned()), None, format!("cannot read: {e}"))
+        })
+}
+
+fn is_ident(s: &str) -> bool {
+    let mut c = s.chars();
+    matches!(c.next(), Some(x) if x.is_ascii_lowercase())
+        && c.all(|x| x.is_ascii_lowercase() || x.is_ascii_digit() || x == '_')
+}
+
+/// Route files under `dir` (relative to the app root), sorted.
+fn route_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), WebDiagnostic> {
+    let mut entries: Vec<_> = std::fs::read_dir(root.join(dir))
+        .map_err(|e| WebDiagnostic::web(Some(dir.to_owned()), None, format!("cannot list: {e}")))?
+        .filter_map(Result::ok)
+        .collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let relative = dir.join(&name);
+        let kind = entry.file_type().map_err(|e| {
+            WebDiagnostic::web(Some(relative.clone()), None, format!("cannot read: {e}"))
+        })?;
+        if kind.is_symlink() {
+            return Err(WebDiagnostic::web(
+                Some(relative),
+                None,
+                "symbolic links are not allowed in an app".into(),
+            ));
+        }
+        if kind.is_dir() {
+            route_files(root, &relative, out)?;
+        } else if name.ends_with(".irq") {
+            out.push(relative);
+        }
+        if out.len() > MAX_FILES {
+            return Err(WebDiagnostic::web(
+                None,
+                None,
+                format!("more than {MAX_FILES} route files"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The URL segments of a route file path relative to `routes/`.
+fn segments_of(relative: &Path) -> Result<Vec<Result<String, String>>, String> {
+    let mut parts: Vec<String> = relative
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    let last = parts.pop().unwrap_or_default();
+    parts.push(last.trim_end_matches(".irq").to_owned());
+    if parts.last().is_some_and(|p| p == "index") {
+        parts.pop();
+    }
+    parts
+        .into_iter()
+        .map(|p| {
+            if let Some(param) = p.strip_prefix('[').and_then(|p| p.strip_suffix(']')) {
+                if is_ident(param) {
+                    Ok(Err(param.to_owned()))
+                } else {
+                    Err(format!("`[{param}]`: a URL parameter is `[snake_case]`"))
+                }
+            } else if !p.is_empty()
+                && p.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+                && p != "index"
+            {
+                Ok(Ok(p))
+            } else {
+                Err(format!(
+                    "`{p}`: route file and folder names use lowercase letters, digits and `-` (or `[param]`)"
+                ))
+            }
+        })
+        .collect()
+}
+
+// ------------------------------------------------------------------ building
+
+/// Rewrites the method functions and `Path`/`Query`/`Payload` structs of route file
+/// `index` to internal names, so route files of one feature do not clash.
+fn mangle_route_file(module: &mut Module, index: usize) {
+    let rename = |ty: &str| -> String {
+        if matches!(ty, "Path" | "Query" | "Payload") {
+            format!("__r{index}_{ty}")
+        } else {
+            ty.to_owned()
+        }
+    };
+    for s in &mut module.structs {
+        s.name = rename(&s.name);
+    }
+    for f in &mut module.functions {
+        f.name = format!("__r{index}_{}", f.name);
+        for p in &mut f.parameters {
+            p.ty = rename(&p.ty);
+        }
+    }
+}
+
+/// Shows written names instead of internal ones in a message.
+pub fn unmangle(message: &str) -> String {
+    let mut out = String::new();
+    let mut rest = message;
+    while let Some(at) = rest.find("__r") {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at + 3..];
+        let digits = tail.chars().take_while(char::is_ascii_digit).count();
+        if digits > 0 && tail[digits..].starts_with('_') {
+            rest = &tail[digits + 1..];
+        } else {
+            out.push_str("__r");
+            rest = tail;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn type_is(ty: &str, allowed: &[&str]) -> bool {
+    allowed.contains(&ty) || irq_ast::opt_element(ty).is_some_and(|inner| allowed.contains(&inner))
+}
+
+/// Loads, builds and checks the app at `root`. All problems are returned together.
+pub fn load(root: &Path) -> Result<WebApp, Vec<WebDiagnostic>> {
+    let manifest = read(root, Path::new("irq.toml")).map_err(|e| vec![e])?;
+    let (name, port) = parse_manifest(&manifest)
+        .map_err(|m| vec![WebDiagnostic::web(Some("irq.toml".into()), None, m)])?;
+    let app_dir = Path::new("app");
+    let mut feature_names: Vec<String> = std::fs::read_dir(root.join(app_dir))
+        .map_err(|e| {
+            vec![WebDiagnostic::web(
+                Some(app_dir.to_owned()),
+                None,
+                format!("an app needs an `app/` folder: {e}"),
+            )]
+        })?
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    feature_names.sort();
+    let mut problems = Vec::new();
+    let mut features = Vec::new();
+    let mut routes = Vec::new();
+    for feature in &feature_names {
+        let dir = app_dir.join(feature);
+        if !is_ident(feature) {
+            problems.push(WebDiagnostic::web(
+                Some(dir.clone()),
+                None,
+                format!("feature folder `{feature}`: use snake_case (lowercase, digits, `_`)"),
+            ));
+            continue;
+        }
+        if feature == "shared" {
+            problems.push(WebDiagnostic::web(
+                Some(dir.clone()),
+                None,
+                "`app/shared/` is not supported yet (phase W2.2); keep shared types in a feature for now".into(),
+            ));
+            continue;
+        }
+        match build_feature(root, feature, &dir) {
+            Ok((f, mut r)) => {
+                features.push(f);
+                routes.append(&mut r);
+            }
+            Err(mut errors) => problems.append(&mut errors),
+        }
+    }
+    // Unrecognised files directly in a feature folder.
+    for feature in &features {
+        let dir = app_dir.join(&feature.name);
+        if let Ok(entries) = std::fs::read_dir(root.join(&dir)) {
+            for entry in entries.filter_map(Result::ok) {
+                let file = entry.file_name().to_string_lossy().into_owned();
+                let allowed = matches!(
+                    file.as_str(),
+                    "model.irq" | "service.irq" | "errors.irq" | "routes" | "tests.http.toml"
+                );
+                if !allowed {
+                    problems.push(WebDiagnostic::web(
+                        Some(dir.join(&file)),
+                        None,
+                        "a feature holds only model.irq, service.irq, errors.irq, routes/ and tests.http.toml".into(),
+                    ));
+                }
+            }
+        }
+    }
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+    // Duplicate routes (two files cannot answer the same method and URL).
+    let mut seen: BTreeMap<(String, String), PathBuf> = BTreeMap::new();
+    for r in &routes {
+        let shape: Vec<String> = r
+            .segments
+            .iter()
+            .map(|s| match s {
+                Ok(lit) => lit.clone(),
+                Err(_) => ":".into(),
+            })
+            .collect();
+        if let Some(other) = seen.insert((r.method.clone(), shape.join("/")), r.file.clone()) {
+            problems.push(WebDiagnostic::web(
+                Some(r.file.clone()),
+                Some(r.line),
+                format!(
+                    "{} {} is also answered by {}",
+                    r.method.to_uppercase(),
+                    r.path,
+                    other.display()
+                ),
+            ));
+        }
+    }
+    check_features(&features, &mut problems);
+    if problems.is_empty() {
+        Ok(WebApp {
+            root: root.to_owned(),
+            name,
+            port,
+            features,
+            routes,
+        })
+    } else {
+        Err(problems)
+    }
+}
+
+/// Parses and merges one feature's files into a module, and collects its routes.
+fn build_feature(
+    root: &Path,
+    feature: &str,
+    dir: &Path,
+) -> Result<(Feature, Vec<Route>), Vec<WebDiagnostic>> {
+    let mut problems = Vec::new();
+    let mut merged = Module {
+        name: feature.to_owned(),
+        uses: Vec::new(),
+        structs: Vec::new(),
+        enums: Vec::new(),
+        functions: Vec::new(),
+    };
+    let mut origins = BTreeMap::new();
+    let parse_file = |relative: &Path, problems: &mut Vec<WebDiagnostic>| -> Option<Module> {
+        let source = match read(root, relative) {
+            Ok(source) => source,
+            Err(e) => {
+                problems.push(e);
+                return None;
+            }
+        };
+        match irq_parser::parse_unit(&source, feature) {
+            Ok(module) => Some(module),
+            Err(errors) => {
+                problems.extend(errors.into_iter().map(|e| WebDiagnostic {
+                    code: e.code,
+                    kind: "parse_error",
+                    file: Some(relative.to_owned()),
+                    line: Some(e.line),
+                    span: e.span.map(|s| (s.start, s.end)),
+                    message: e.message,
+                }));
+                None
+            }
+        }
+    };
+    let mut add = |module: Module, relative: &Path, merged: &mut Module| {
+        for u in module.uses {
+            if !merged.uses.iter().any(|x| x.module == u.module) {
+                merged.uses.push(u);
+            }
+        }
+        for s in module.structs {
+            origins.insert(s.name.clone(), relative.to_owned());
+            merged.structs.push(s);
+        }
+        for e in module.enums {
+            origins.insert(e.name.clone(), relative.to_owned());
+            merged.enums.push(e);
+        }
+        for f in module.functions {
+            origins.insert(f.name.clone(), relative.to_owned());
+            merged.functions.push(f);
+        }
+    };
+    for file in ["model.irq", "service.irq", "errors.irq"] {
+        let relative = dir.join(file);
+        if !root.join(&relative).exists() {
+            continue;
+        }
+        if let Some(module) = parse_file(&relative, &mut problems) {
+            let allowed_here = |what: &str| -> Option<String> {
+                match (file, what) {
+                    ("errors.irq", "struct") | ("errors.irq", "enum") => {
+                        Some("errors.irq holds only `pub fn status(error: Error) -> u32`".into())
+                    }
+                    _ => None,
+                }
+            };
+            if !module.structs.is_empty()
+                && let Some(m) = allowed_here("struct")
+            {
+                problems.push(WebDiagnostic::web(Some(relative.clone()), None, m));
+            }
+            if !module.enums.is_empty()
+                && let Some(m) = allowed_here("enum")
+            {
+                problems.push(WebDiagnostic::web(Some(relative.clone()), None, m));
+            }
+            if file == "errors.irq" && module.functions.iter().any(|f| f.name != "status") {
+                problems.push(WebDiagnostic::web(
+                    Some(relative.clone()),
+                    None,
+                    "errors.irq holds only `pub fn status(error: Error) -> u32`".into(),
+                ));
+            }
+            add(module, &relative, &mut merged);
+        }
+    }
+    // Routes.
+    let routes_dir = dir.join("routes");
+    let mut files = Vec::new();
+    if root.join(&routes_dir).is_dir()
+        && let Err(e) = route_files(root, &routes_dir, &mut files)
+    {
+        problems.push(e);
+    }
+    let mut routes = Vec::new();
+    for (index, relative) in files.iter().enumerate() {
+        let under = relative.strip_prefix(&routes_dir).unwrap_or(relative);
+        let mut segments = match segments_of(under) {
+            Ok(s) => s,
+            Err(m) => {
+                problems.push(WebDiagnostic::web(Some(relative.clone()), None, m));
+                continue;
+            }
+        };
+        // The URL starts with the feature (`/order-items/...`), except for `root`.
+        if feature != "root" {
+            segments.insert(0, Ok(feature.replace('_', "-")));
+        }
+        let Some(mut module) = parse_file(relative, &mut problems) else {
+            continue;
+        };
+        for f in &module.functions {
+            if !METHODS.contains(&f.name.as_str()) {
+                problems.push(WebDiagnostic::web(
+                    Some(relative.clone()),
+                    Some(f.line),
+                    format!(
+                        "`fn {}`: a route file holds only `pub fn get/post/put/patch/delete`; move helpers to service.irq",
+                        f.name
+                    ),
+                ));
+            } else if !f.public {
+                problems.push(WebDiagnostic::web(
+                    Some(relative.clone()),
+                    Some(f.line),
+                    format!(
+                        "`fn {}` answers HTTP requests: write `pub fn {}`",
+                        f.name, f.name
+                    ),
+                ));
+            }
+        }
+        for s in &module.structs {
+            if !matches!(s.name.as_str(), "Path" | "Query" | "Payload") {
+                problems.push(WebDiagnostic::web(
+                    Some(relative.clone()),
+                    Some(s.line),
+                    format!(
+                        "`struct {}`: a route file defines only `Path`, `Query` and `Payload`; put other types in model.irq",
+                        s.name
+                    ),
+                ));
+            }
+        }
+        for e in &module.enums {
+            problems.push(WebDiagnostic::web(
+                Some(relative.clone()),
+                Some(e.line),
+                format!("`enum {}`: put types in model.irq", e.name),
+            ));
+        }
+        if module.functions.is_empty() {
+            problems.push(WebDiagnostic::web(
+                Some(relative.clone()),
+                None,
+                "a route file needs at least one of `pub fn get/post/put/patch/delete`".into(),
+            ));
+        }
+        let path_struct = module.structs.iter().find(|s| s.name == "Path").cloned();
+        let query_struct = module.structs.iter().find(|s| s.name == "Query").cloned();
+        let has_payload = module.structs.iter().any(|s| s.name == "Payload");
+        let path = {
+            let mut p = String::new();
+            for s in &segments {
+                match s {
+                    Ok(lit) => {
+                        let _ = write!(p, "/{lit}");
+                    }
+                    Err(param) => {
+                        let _ = write!(p, "/:{param}");
+                    }
+                }
+            }
+            if p.is_empty() { "/".to_owned() } else { p }
+        };
+        let params: BTreeSet<&str> = segments
+            .iter()
+            .filter_map(|s| s.as_ref().err().map(String::as_str))
+            .collect();
+        // Path struct must name exactly the URL parameters.
+        match &path_struct {
+            Some(s) => {
+                let fields: BTreeSet<&str> = s.fields.iter().map(|f| f.name.as_str()).collect();
+                if fields != params {
+                    problems.push(WebDiagnostic::web(
+                        Some(relative.clone()),
+                        Some(s.line),
+                        format!(
+                            "`struct Path` must have exactly one field per URL parameter: {}",
+                            if params.is_empty() {
+                                "this URL has none; remove `Path`".to_owned()
+                            } else {
+                                params.iter().copied().collect::<Vec<_>>().join(", ")
+                            }
+                        ),
+                    ));
+                }
+                for f in &s.fields {
+                    if !matches!(f.ty.as_str(), "str" | "i32" | "i64" | "u32" | "u64") {
+                        problems.push(WebDiagnostic::web(
+                            Some(relative.clone()),
+                            Some(s.line),
+                            format!(
+                                "`Path.{}`: a URL parameter is `str` or an integer type",
+                                f.name
+                            ),
+                        ));
+                    }
+                }
+            }
+            None if !params.is_empty() => problems.push(WebDiagnostic::web(
+                Some(relative.clone()),
+                None,
+                format!(
+                    "this URL has parameters ({}); declare `struct Path` with them",
+                    params.iter().copied().collect::<Vec<_>>().join(", ")
+                ),
+            )),
+            None => {}
+        }
+        if let Some(q) = &query_struct {
+            for f in &q.fields {
+                if !type_is(&f.ty, &["str", "bool", "i32", "i64", "u32", "u64"]) {
+                    problems.push(WebDiagnostic::web(
+                        Some(relative.clone()),
+                        Some(q.line),
+                        format!(
+                            "`Query.{}`: a query field is str, bool, an integer or opt of one",
+                            f.name
+                        ),
+                    ));
+                }
+            }
+        }
+        for f in module
+            .functions
+            .iter()
+            .filter(|f| METHODS.contains(&f.name.as_str()))
+        {
+            let mut inputs = Vec::new();
+            let order = ["path", "query", "payload", "clock", "env"];
+            let mut last = 0;
+            for p in &f.parameters {
+                let (expected_ty, input) = match p.name.as_str() {
+                    "path" => (
+                        "Path",
+                        Input::Path(
+                            path_struct
+                                .as_ref()
+                                .map(|s| {
+                                    s.fields
+                                        .iter()
+                                        .map(|x| (x.name.clone(), x.ty.clone()))
+                                        .collect()
+                                })
+                                .unwrap_or_default(),
+                        ),
+                    ),
+                    "query" => (
+                        "Query",
+                        Input::Query(
+                            query_struct
+                                .as_ref()
+                                .map(|s| {
+                                    s.fields
+                                        .iter()
+                                        .map(|x| (x.name.clone(), x.ty.clone()))
+                                        .collect()
+                                })
+                                .unwrap_or_default(),
+                        ),
+                    ),
+                    "payload" => ("Payload", Input::Payload),
+                    "clock" => ("Clock", Input::Capability("Clock".into())),
+                    "env" => ("Env", Input::Capability("Env".into())),
+                    other => {
+                        problems.push(WebDiagnostic::web(
+                            Some(relative.clone()),
+                            Some(f.line),
+                            format!(
+                                "`{}` parameter `{other}`: a route takes `path: Path`, `query: Query`, `payload: Payload`, `clock: Clock` and `env: Env`, in that order",
+                                f.name
+                            ),
+                        ));
+                        continue;
+                    }
+                };
+                let rank = order.iter().position(|o| *o == p.name).unwrap_or(0);
+                if rank < last {
+                    problems.push(WebDiagnostic::web(
+                        Some(relative.clone()),
+                        Some(f.line),
+                        format!(
+                            "`{}`: parameters go in the order path, query, payload, clock, env",
+                            f.name
+                        ),
+                    ));
+                }
+                last = rank;
+                if p.ty != expected_ty {
+                    problems.push(WebDiagnostic::web(
+                        Some(relative.clone()),
+                        Some(f.line),
+                        format!(
+                            "`{}` parameter `{}` must have type `{expected_ty}`",
+                            f.name, p.name
+                        ),
+                    ));
+                }
+                if p.name == "payload" && matches!(f.name.as_str(), "get" | "delete") {
+                    problems.push(WebDiagnostic::web(
+                        Some(relative.clone()),
+                        Some(f.line),
+                        format!("`{}` requests have no body", f.name.to_uppercase()),
+                    ));
+                }
+                if p.name == "payload" && !has_payload {
+                    problems.push(WebDiagnostic::web(
+                        Some(relative.clone()),
+                        Some(f.line),
+                        "declare `struct Payload` with the request body's fields".into(),
+                    ));
+                }
+                if p.name == "query" && query_struct.is_none() {
+                    problems.push(WebDiagnostic::web(
+                        Some(relative.clone()),
+                        Some(f.line),
+                        "declare `struct Query` with the query parameters".into(),
+                    ));
+                }
+                inputs.push((p.name.clone(), input));
+            }
+            if !params.is_empty() && !f.parameters.iter().any(|p| p.name == "path") {
+                problems.push(WebDiagnostic::web(
+                    Some(relative.clone()),
+                    Some(f.line),
+                    format!(
+                        "`{}` must take `path: Path` (this URL has parameters)",
+                        f.name
+                    ),
+                ));
+            }
+            routes.push(Route {
+                method: f.name.clone(),
+                path: path.clone(),
+                segments: segments.clone(),
+                feature: feature.to_owned(),
+                function: format!("__r{index}_{}", f.name),
+                file: relative.clone(),
+                line: f.line,
+                inputs,
+                output: f.return_type.clone(),
+                errors: f.errors.clone(),
+            });
+        }
+        mangle_route_file(&mut module, index);
+        add(module, relative, &mut merged);
+    }
+    // The feature's error enum and its status function.
+    let errors: BTreeSet<String> = routes
+        .iter()
+        .flat_map(|r| r.errors.iter().cloned())
+        .collect();
+    if merged.structs.iter().any(|s| s.name == "Error")
+        || merged.enums.iter().any(|e| e.name == "Error")
+    {
+        problems.push(WebDiagnostic::web(
+            Some(dir.to_path_buf()),
+            None,
+            "`Error` is generated from the routes' errors; choose another type name".into(),
+        ));
+    }
+    let status = merged
+        .functions
+        .iter()
+        .find(|f| f.name == "status")
+        .cloned();
+    if !errors.is_empty() {
+        merged.enums.push(EnumDef {
+            name: "Error".into(),
+            public: true,
+            line: 0,
+            variants: errors
+                .iter()
+                .map(|e| Variant {
+                    name: e.clone(),
+                    line: 0,
+                    fields: None,
+                })
+                .collect(),
+        });
+        match &status {
+            None => problems.push(WebDiagnostic::web(
+                Some(dir.join("errors.irq")),
+                None,
+                format!(
+                    "the routes of `{feature}` can fail with {}; add errors.irq with `pub fn status(error: Error) -> u32` that gives each its HTTP status",
+                    errors.iter().cloned().collect::<Vec<_>>().join(", ")
+                ),
+            )),
+            Some(f) => {
+                let ok = f.public
+                    && f.parameters.len() == 1
+                    && f.parameters[0].ty == "Error"
+                    && f.return_type == "u32"
+                    && f.errors.is_empty();
+                if !ok {
+                    problems.push(WebDiagnostic::web(
+                        Some(dir.join("errors.irq")),
+                        Some(f.line),
+                        "the status function is written `pub fn status(error: Error) -> u32`".into(),
+                    ));
+                }
+            }
+        }
+    } else if let Some(f) = &status
+        && problems.is_empty()
+    {
+        problems.push(WebDiagnostic::web(
+            Some(dir.join("errors.irq")),
+            Some(f.line),
+            "no route of this feature declares errors; remove errors.irq".into(),
+        ));
+    }
+    if problems.is_empty() {
+        Ok((
+            Feature {
+                name: feature.to_owned(),
+                module: merged,
+                origins,
+                has_status: !errors.is_empty(),
+            },
+            routes,
+        ))
+    } else {
+        Err(problems)
+    }
+}
+
+/// Type-checks every feature against the others' interfaces, reporting errors in
+/// the file each item came from, with written names.
+fn check_features(features: &[Feature], problems: &mut Vec<WebDiagnostic>) {
+    let interfaces: Vec<irq_ast::Interface> = features
+        .iter()
+        .map(|f| irq_ast::interface(&f.module))
+        .collect();
+    // Cycles between features.
+    let uses: BTreeMap<&str, Vec<&str>> = features
+        .iter()
+        .map(|f| {
+            (
+                f.name.as_str(),
+                f.module.uses.iter().map(|u| u.module.as_str()).collect(),
+            )
+        })
+        .collect();
+    for f in features {
+        let mut stack = vec![(f.name.as_str(), vec![f.name.as_str()])];
+        while let Some((at, trail)) = stack.pop() {
+            for next in uses.get(at).into_iter().flatten() {
+                if *next == f.name {
+                    problems.push(WebDiagnostic::web(
+                        Some(Path::new("app").join(&f.name)),
+                        None,
+                        format!(
+                            "features use each other in a cycle: {} -> {}",
+                            trail.join(" -> "),
+                            f.name
+                        ),
+                    ));
+                    return;
+                }
+                if !trail.contains(next) {
+                    let mut t = trail.clone();
+                    t.push(next);
+                    stack.push((next, t));
+                }
+            }
+        }
+    }
+    for (index, f) in features.iter().enumerate() {
+        let imports: Vec<irq_ast::Interface> = interfaces
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != index)
+            .map(|(_, iface)| iface.clone())
+            .collect();
+        if let Err(errors) = irq_check::check_with(&f.module, &imports) {
+            for e in errors {
+                problems.push(WebDiagnostic {
+                    code: e.code,
+                    kind: "type_error",
+                    file: Some(
+                        f.origins
+                            .get(&e.function)
+                            .cloned()
+                            .unwrap_or_else(|| Path::new("app").join(&f.name)),
+                    ),
+                    line: e.line,
+                    span: e.span,
+                    message: unmangle(&e.message),
+                });
+            }
+        }
+    }
+}
+
+/// Lowers every feature to HIR (after `load` succeeded).
+pub fn lower(app: &WebApp) -> Result<Vec<irq_hir::Module>, String> {
+    let interfaces: Vec<irq_ast::Interface> = app
+        .features
+        .iter()
+        .map(|f| irq_ast::interface(&f.module))
+        .collect();
+    app.features
+        .iter()
+        .enumerate()
+        .map(|(index, f)| {
+            let imports: Vec<irq_ast::Interface> = interfaces
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != index)
+                .map(|(_, iface)| iface.clone())
+                .collect();
+            irq_hir::lower_with(&f.module, &imports).map_err(|e| e.to_string())
+        })
+        .collect()
+}
+
+/// The route table as JSON (`irq web routes`).
+pub fn routes_json(app: &WebApp) -> String {
+    let rows: Vec<String> = app
+        .routes
+        .iter()
+        .map(|r| {
+            let inputs: Vec<String> = r
+                .inputs
+                .iter()
+                .map(|(name, input)| {
+                    let detail = match input {
+                        Input::Path(fields) | Input::Query(fields) => fields
+                            .iter()
+                            .map(|(n, t)| format!("{n}: {t}"))
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        Input::Payload => "Payload".into(),
+                        Input::Capability(c) => c.clone(),
+                    };
+                    format!("{name:?}:{detail:?}")
+                })
+                .collect();
+            format!(
+                "{{\"method\":{:?},\"path\":{:?},\"feature\":{:?},\"file\":{:?},\"line\":{},\"inputs\":{{{}}},\"output\":{:?},\"errors\":[{}]}}",
+                r.method.to_uppercase(),
+                r.path,
+                r.feature,
+                r.file.to_string_lossy().replace('\\', "/"),
+                r.line,
+                inputs.join(","),
+                unmangle(&r.output),
+                r.errors.iter().map(|e| format!("{e:?}")).collect::<Vec<_>>().join(",")
+            )
+        })
+        .collect();
+    format!(
+        "{{\"status\":\"ok\",\"kind\":\"web_routes\",\"app\":{:?},\"routes\":[{}]}}",
+        app.name,
+        rows.join(",")
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manifest_is_strict() {
+        assert_eq!(
+            parse_manifest("[package]\nname = \"shop\"\n"),
+            Ok(("shop".into(), 8080))
+        );
+        assert_eq!(
+            parse_manifest("[package]\nname = \"shop\"\n[web]\nport = 9000\n"),
+            Ok(("shop".into(), 9000))
+        );
+        assert!(parse_manifest("[package]\nname = \"shop\"\nsources = []\n").is_err());
+        assert!(parse_manifest("[web]\nport = 1\n").is_err());
+        assert!(parse_manifest("[package]\nname = \"a\"\n[web]\nport = 70000\n").is_err());
+    }
+
+    #[test]
+    fn route_file_paths_become_urls() {
+        let seg = |p: &str| segments_of(Path::new(p));
+        assert_eq!(seg("index.irq"), Ok(vec![]));
+        assert_eq!(seg("[id].irq"), Ok(vec![Err("id".into())]));
+        assert_eq!(
+            seg("[id]/cancel.irq"),
+            Ok(vec![Err("id".into()), Ok("cancel".into())])
+        );
+        assert_eq!(seg("bulk-update.irq"), Ok(vec![Ok("bulk-update".into())]));
+        assert!(seg("BulkUpdate.irq").is_err());
+        assert!(seg("[orderId].irq").is_err());
+    }
+
+    #[test]
+    fn internal_names_are_hidden_in_messages() {
+        assert_eq!(
+            unmangle("function `__r3_post` returns `__r12_Payload`; __rx stays"),
+            "function `post` returns `Payload`; __rx stays"
+        );
+    }
+}

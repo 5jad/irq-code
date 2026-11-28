@@ -24,6 +24,9 @@ fn main() -> ExitCode {
         let code = lsp::serve(&mut stdin.lock(), &mut std::io::stdout());
         return ExitCode::from(code as u8);
     }
+    if command == "web" {
+        return web_command(&args);
+    }
     if command == "prompt" && args.len() == 2 {
         print!("{LLM_GUIDE}");
         return ExitCode::SUCCESS;
@@ -41,7 +44,7 @@ fn main() -> ExitCode {
             &[Diagnostic::error(
                 codes::INVALID_USAGE,
                 "usage_error",
-                "usage: irq <check|check-project|emit-rust|fmt|fix|verify> <file.irq|project-dir> | irq build [--bin] <file.irq> <output> | irq run <file.irq> <function> [args...] | irq interpret <file.irq> <function> [args...] | irq emit-rust-project <dir> | irq run-project <dir> <module> <function> [args...] | irq prompt | irq lsp",
+                "usage: irq <check|check-project|emit-rust|fmt|fix|verify> <file.irq|project-dir> | irq build [--bin] <file.irq> <output> | irq run <file.irq> <function> [args...] | irq interpret <file.irq> <function> [args...] | irq emit-rust-project <dir> | irq run-project <dir> <module> <function> [args...] | irq web <check|routes|build|serve> <app> ... | irq prompt | irq lsp",
             )],
             &SourceMap::default(),
         );
@@ -955,4 +958,164 @@ fn build_rust(
             ExitCode::FAILURE
         }
     }
+}
+
+// ---------------------------------------------------------------- irq web
+
+/// `irq web check|routes|build|serve <app-dir> ...` (framework phase W2).
+fn web_command(args: &[String]) -> ExitCode {
+    let usage = || {
+        emit_error(
+            &[Diagnostic::error(
+                codes::INVALID_USAGE,
+                "usage_error",
+                "usage: irq web check <app> | irq web routes <app> | irq web build <app> <output> | irq web serve <app> [--port N] [--host ADDRESS]",
+            )],
+            &SourceMap::default(),
+        );
+        ExitCode::from(2)
+    };
+    let (Some(sub), Some(root)) = (args.get(2), args.get(3)) else {
+        return usage();
+    };
+    let valid = match sub.as_str() {
+        "check" | "routes" => args.len() == 4,
+        "build" => args.len() == 5,
+        "serve" => args.len() >= 4,
+        _ => false,
+    };
+    if !valid {
+        return usage();
+    }
+    let root = Path::new(root);
+    let app = match irq_web::load(root) {
+        Ok(app) => app,
+        Err(problems) => {
+            web_diagnostics(root, &problems);
+            return ExitCode::FAILURE;
+        }
+    };
+    match sub.as_str() {
+        "check" => {
+            println!(
+                "{{\"status\":\"ok\",\"kind\":\"web_check\",\"app\":{:?},\"features\":{},\"routes\":{},\"checks\":[\"features\",\"route_files\",\"route_signatures\",\"error_statuses\",\"types\",\"effects\"]}}",
+                app.name,
+                app.features.len(),
+                app.routes.len()
+            );
+            ExitCode::SUCCESS
+        }
+        "routes" => {
+            println!("{}", irq_web::routes_json(&app));
+            ExitCode::SUCCESS
+        }
+        "build" => match web_build(&app, Path::new(&args[4])) {
+            Ok(()) => {
+                println!(
+                    "{{\"status\":\"ok\",\"kind\":\"build\",\"target\":\"web_server\",\"artifact\":{:?},\"app\":{:?}}}",
+                    args[4], app.name
+                );
+                ExitCode::SUCCESS
+            }
+            Err(code) => code,
+        },
+        _ => {
+            let work = env::temp_dir().join(format!("irq_web_{}", std::process::id()));
+            let _ = fs::create_dir_all(&work);
+            let binary = work.join(format!("server{}", std::env::consts::EXE_SUFFIX));
+            if let Err(code) = web_build(&app, &binary) {
+                return code;
+            }
+            let status = Command::new(&binary).args(&args[4..]).status();
+            let _ = fs::remove_dir_all(&work);
+            match status {
+                Ok(s) if s.success() => ExitCode::SUCCESS,
+                _ => ExitCode::FAILURE,
+            }
+        }
+    }
+}
+
+/// Generates the server and compiles it with `rustc` into `output`.
+fn web_build(app: &irq_web::WebApp, output: &Path) -> Result<(), ExitCode> {
+    let fail = |code: &'static str, kind: &'static str, message: String| {
+        emit_error(
+            &[Diagnostic::error(code, kind, message)],
+            &SourceMap::default(),
+        );
+        ExitCode::FAILURE
+    };
+    let modules =
+        irq_web::lower(app).map_err(|m| fail(codes::CODEGEN_ERROR, "codegen_error", m))?;
+    let generated = irq_web::emit_server(app, &modules)
+        .map_err(|m| fail(codes::CODEGEN_ERROR, "codegen_error", m))?;
+    let source = env::temp_dir().join(format!("irq_web_{}_server.rs", std::process::id()));
+    fs::write(&source, generated).map_err(|e| fail(codes::IO_ERROR, "io_error", e.to_string()))?;
+    let compile = Command::new("rustc")
+        .args(["--edition", "2021", "-C", "opt-level=2", "-A", "warnings"])
+        .arg(&source)
+        .arg("-o")
+        .arg(output)
+        .output();
+    let _ = fs::remove_file(&source);
+    match compile {
+        Ok(result) if result.status.success() => Ok(()),
+        Ok(result) => Err(fail(
+            codes::RUSTC_ERROR,
+            "rustc_error",
+            String::from_utf8_lossy(&result.stderr).into_owned(),
+        )),
+        Err(e) => Err(fail(
+            codes::RUSTC_UNAVAILABLE,
+            "rustc_unavailable",
+            e.to_string(),
+        )),
+    }
+}
+
+/// Prints web-app problems as standard diagnostics with file labels.
+fn web_diagnostics(root: &Path, problems: &[irq_web::WebDiagnostic]) {
+    let mut sources = SourceMap::default();
+    let mut ids: std::collections::BTreeMap<PathBuf, irq_diagnostics::FileId> =
+        std::collections::BTreeMap::new();
+    let mut diagnostics = Vec::new();
+    for p in problems {
+        let diagnostic = Diagnostic::error(p.code, p.kind, p.message.clone());
+        let labelled = match &p.file {
+            Some(file) if root.join(file).is_file() => {
+                let id = match ids.get(file) {
+                    Some(id) => *id,
+                    None => {
+                        let text = fs::read_to_string(root.join(file))
+                            .unwrap_or_default()
+                            .replace("\r\n", "\n");
+                        let id = sources.add_file(file.to_string_lossy().replace('\\', "/"), text);
+                        ids.insert(file.clone(), id);
+                        id
+                    }
+                };
+                match (p.span, p.line) {
+                    (Some((start, end)), _) => {
+                        diagnostic.with_label(Label::primary(id, ByteSpan { start, end }, "here"))
+                    }
+                    (None, Some(line)) if line > 0 => {
+                        add_line_label(diagnostic, &sources, id, line)
+                    }
+                    _ => diagnostic,
+                }
+            }
+            Some(file) => Diagnostic::error(
+                p.code,
+                p.kind,
+                format!(
+                    "{}: {}",
+                    file.to_string_lossy().replace('\\', "/"),
+                    p.message
+                ),
+            ),
+            None => diagnostic,
+        };
+        diagnostics.push(labelled);
+    }
+    emit_error(&diagnostics, &sources);
 }

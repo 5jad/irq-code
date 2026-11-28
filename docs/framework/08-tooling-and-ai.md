@@ -43,7 +43,7 @@ $ irq web explain POST /orders
   "route": "app/orders/routes/index.irq",
   "function": "post",
   "auth": "user",
-  "input": {"body": {"product": "ProductId", "quantity": "u32"}},
+  "input": {"payload": {"product": "ProductId", "quantity": "u32"}},
   "calls": ["orders.quantity", "orders.place_order", "products.reserve_stock"],
   "effects": ["reads: db", "writes: db"],
   "transaction": true,

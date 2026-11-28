@@ -1,0 +1,8 @@
+pub struct ProductId
+  value: i64
+
+pub struct Product
+  id: ProductId
+  name: str
+  price: u64
+  stock: u32

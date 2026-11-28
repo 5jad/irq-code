@@ -5,6 +5,17 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **irq-web, first server** (framework phase W2.1). Commands: `irq web check`, `routes`,
+  `build` and `serve`.
+  - **Features:** an app is `app/<feature>/` folders, and each feature is one namespace
+    built from `model`, `service`, `errors` and `routes/`.
+  - **Routes:** the URL is the file path and the function name is the method.
+  - **Inputs:** `Path`, `Query` and `Payload` are typed and checked strictly.
+  - **Responses:** JSON. Each error's status comes from an exhaustive
+    `status(error: Error)`, and a trap becomes `500` with a trace id.
+  - **Server:** a hardened std-only HTTP/1.1 server (limits, timeouts, connection cap).
+  - **Example and docs:** `examples/web/shop` and `docs/web.md`.
+  - Files without a `mod` line are parsed with `irq_parser::parse_unit`.
 - **Command-line programs** (framework phase W1).
   - New capabilities `Stdout`, `Stderr`, `Stdin`, `Env` and `Clock`, with `print`,
     `read_line`, `read_all`, `env_var` and `now_ms`.

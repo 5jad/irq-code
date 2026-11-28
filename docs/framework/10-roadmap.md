@@ -52,13 +52,13 @@
 | ✅ `Stdin`، و`Stdout`، و`Stderr`، و`Env`، و`Clock`، و`args: list<str>` (L6) | الآثار معلنة ومفروضة عبر الاستدعاءات، باختبارات رفض (`crates/irq-check/tests/capabilities.rs`) |
 | ✅ نقطة دخول `main` و`irq build --bin` | 3 أدوات CLI مثال (`examples/cli/`: wc، وgreet، وtally بـJSON) يبنيها ويشغّلها اختبار على 3 أنظمة في CI |
 
-### W2 · خادم MVP
+### W2 · خادم MVP · ⏳ W2.1 منفذة ([`../web.md`](../web.md))
 
 | المخرجات | شرط الإنهاء |
 | --- | --- |
 | crate `irq-web-runtime` (HTTP بـRust) | يخدم طلبات ويعزل الـtrap ← 500 |
 | ميزات + توجيه بالملفات (الميزة + الملف = URL) + اسم الدالة = method | `irq web routes` يطابق الملفات، والمخالفات مرفوضة |
-| `Path`/`Query`/`Body` + JSON + `errors.irq` | حالات HTTP تمر على المفسّر والـRust (تفاضلي) |
+| `Path`/`Query`/`Payload` + JSON + `errors.irq` | حالات HTTP تمر على المفسّر والـRust (تفاضلي) |
 | `irq web new/add feature/add route/check/routes/map/explain/dev/build` | مشروع جديد يعمل بأمرين |
 | فرض حدود الميزات، ونقاء `model` و`shared`، والأسماء، وتنبيه `_id: i64` | كل قاعدة في [05](05-project-layout.md) لها اختبار رفض |
 

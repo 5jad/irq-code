@@ -1,0 +1,6 @@
+pub struct Payload
+  items: list<OrderItem>
+
+pub fn post(payload: Payload) -> Quote | err(NotFound, OutOfStock, InvalidQuantity)
+  body:
+    return ok(try quote(payload.items))

@@ -1,0 +1,6 @@
+pub struct Path
+  id: i64
+
+pub fn get(path: Path) -> Product | err(NotFound)
+  body:
+    return ok(try find_product(ProductId(value: path.id)))
