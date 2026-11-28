@@ -808,7 +808,7 @@ impl<'t> Parser<'_, 't> {
         let errors = self.error_list(&toks[after_ty - 1..], span)?;
 
         self.pos += 1;
-        let (requires, ensures, reads_fs, writes_fs) = self.sections(fn_name, number, span)?;
+        let (requires, ensures, reads, writes) = self.sections(fn_name, number, span)?;
         // `sections` leaves the cursor on the `body:` line.
         let body_span = self.lines[self.pos].span();
         self.pos += 1;
@@ -838,8 +838,8 @@ impl<'t> Parser<'_, 't> {
             errors,
             requires,
             ensures,
-            reads_fs,
-            writes_fs,
+            reads,
+            writes,
             body,
         })
     }
@@ -932,10 +932,10 @@ impl<'t> Parser<'_, 't> {
         fn_name: &str,
         fn_line: usize,
         fn_span: Span,
-    ) -> Result<(Expression, Expression, bool, bool), ParseError> {
+    ) -> Result<(Expression, Expression, Vec<String>, Vec<String>), ParseError> {
         let mut requires = Expression::Boolean(true);
         let mut ensures = Expression::Boolean(true);
-        let (mut reads_fs, mut writes_fs) = (false, false);
+        let (mut reads, mut writes): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
         let mut seen: Vec<&str> = Vec::new();
         loop {
             let Some(line) = self.line() else {
@@ -995,23 +995,16 @@ impl<'t> Parser<'_, 't> {
             let value = &toks[2..];
             match key {
                 "reads" | "writes" => {
-                    let effect = match value {
-                        [
-                            Token {
-                                kind: TokenKind::Ident(v),
-                                ..
-                            },
-                        ] if v == "none" || v == "fs" => v.as_str(),
-                        _ => {
-                            return Err(at(span, "`reads:`/`writes:` accept `none` or `fs`"));
-                        }
+                    let allowed = if key == "reads" {
+                        irq_ast::READ_RESOURCES
+                    } else {
+                        irq_ast::WRITE_RESOURCES
                     };
-                    if effect == "fs" {
-                        if key == "reads" {
-                            reads_fs = true;
-                        } else {
-                            writes_fs = true;
-                        }
+                    let list = self.resources(value, allowed, key, span)?;
+                    if key == "reads" {
+                        reads = list;
+                    } else {
+                        writes = list;
                     }
                 }
                 "requires" | "ensures" => {
@@ -1026,11 +1019,60 @@ impl<'t> Parser<'_, 't> {
                     if !value.is_empty() {
                         return Err(at(span, "`body:` section header must be empty"));
                     }
-                    return Ok((requires, ensures, reads_fs, writes_fs));
+                    return Ok((requires, ensures, reads, writes));
                 }
             }
             self.pos += 1;
         }
+    }
+
+    /// `none`, or resources separated by `, ` (`fs, io`), each at most once.
+    fn resources(
+        &self,
+        value: &[Token],
+        allowed: &[&str],
+        key: &str,
+        span: Span,
+    ) -> Result<Vec<String>, ParseError> {
+        let shape = || {
+            at(
+                span,
+                &format!("`{key}:` accepts `none` or resources separated by `, `: {}", allowed.join(", ")),
+            )
+        };
+        if let [Token { kind: TokenKind::Ident(v), .. }] = value
+            && v == "none"
+        {
+            return Ok(Vec::new());
+        }
+        let mut list: Vec<String> = Vec::new();
+        for (i, token) in value.iter().enumerate() {
+            if i % 2 == 1 {
+                let next = value.get(i + 1).ok_or_else(shape)?;
+                if !matches!(token.kind, TokenKind::Comma)
+                    || !self.adjacent(&value[i - 1], token)
+                    || !self.one_space(token, next)
+                {
+                    return Err(shape());
+                }
+                continue;
+            }
+            let TokenKind::Ident(name) = &token.kind else {
+                return Err(shape());
+            };
+            if !allowed.contains(&name.as_str()) {
+                return Err(shape());
+            }
+            if list.contains(name) {
+                return Err(at(span, &format!("`{name}` is listed twice in `{key}:`")));
+            }
+            list.push(name.clone());
+        }
+        if list.is_empty() {
+            return Err(shape());
+        }
+        list.sort();
+        Ok(list)
     }
 
     // ------------------------------------------------------------------ blocks

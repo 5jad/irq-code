@@ -38,8 +38,8 @@ pub struct Signature {
     pub params: Vec<String>,
     pub ret: String,
     pub errors: Vec<String>,
-    pub reads_fs: bool,
-    pub writes_fs: bool,
+    pub reads: Vec<String>,
+    pub writes: Vec<String>,
 }
 
 /// Checking context: all signatures plus the error set of the enclosing function.
@@ -59,10 +59,10 @@ pub struct Ctx {
     pub uses: std::collections::HashSet<String>,
     /// Qualified names of items that exist in an imported module but are private.
     pub private: std::collections::HashSet<String>,
-    /// File-system effects the enclosing function declares (`reads: fs`,
-    /// `writes: fs`). Contracts are checked with both off: they may not do IO.
-    pub reads_fs: bool,
-    pub writes_fs: bool,
+    /// Resources the enclosing function declares (`reads: fs, io`, `writes: io`).
+    /// Contracts are checked with both empty: they may not do IO.
+    pub reads: Vec<String>,
+    pub writes: Vec<String>,
     /// `(index, list)` pairs known to satisfy `index < len(list)` at this point,
     /// established by an enclosing `while index < len(list):`.
     pub in_bounds: std::cell::RefCell<Vec<(String, String)>>,
@@ -114,8 +114,8 @@ pub fn check_with(module: &Module, imports: &[Interface]) -> Result<(), Vec<Chec
             params: f.parameters.iter().map(|p| p.ty.clone()).collect(),
             ret: f.return_type.clone(),
             errors: f.errors.clone(),
-            reads_fs: f.reads_fs,
-            writes_fs: f.writes_fs,
+            reads: f.reads.clone(),
+            writes: f.writes.clone(),
         };
         if sigs.insert(f.name.clone(), signature).is_some() {
             errors.push(err(
@@ -241,8 +241,8 @@ pub fn check_with(module: &Module, imports: &[Interface]) -> Result<(), Vec<Chec
                         params: item.params.clone(),
                         ret: item.ret.clone(),
                         errors: item.errors.clone(),
-                        reads_fs: item.reads_fs,
-                        writes_fs: item.writes_fs,
+                        reads: item.reads.clone(),
+                        writes: item.writes.clone(),
                     },
                 );
             } else {
@@ -258,8 +258,8 @@ pub fn check_with(module: &Module, imports: &[Interface]) -> Result<(), Vec<Chec
         variants,
         uses,
         private,
-        reads_fs: false,
-        writes_fs: false,
+        reads: Vec::new(),
+        writes: Vec::new(),
         errors: Vec::new(),
         in_bounds: std::cell::RefCell::new(Vec::new()),
     };
@@ -310,16 +310,16 @@ pub fn check_with(module: &Module, imports: &[Interface]) -> Result<(), Vec<Chec
         }
         // Contracts are pure boolean expressions over parameters (and `result`).
         ctx.errors.clear();
-        ctx.reads_fs = false;
-        ctx.writes_fs = false;
+        ctx.reads.clear();
+        ctx.writes.clear();
         check_contract(&f.requires, "requires", f, &env, &ctx, &mut errors);
         let mut ensures_env = env.clone();
         ensures_env.insert("result".into(), (f.return_type.clone(), false));
         check_contract(&f.ensures, "ensures", f, &ensures_env, &ctx, &mut errors);
 
         ctx.errors = f.errors.clone();
-        ctx.reads_fs = f.reads_fs;
-        ctx.writes_fs = f.writes_fs;
+        ctx.reads = f.reads.clone();
+        ctx.writes = f.writes.clone();
         let first_body_error = errors.len();
         let returned = check_block(&f.body, f, &env, &ctx, false, &mut errors);
         attach_fixes(f, &ctx, &mut errors[first_body_error..]);
@@ -508,21 +508,35 @@ fn nameable_struct(ty: &str, ctx: &Ctx) -> bool {
 
 /// A call may only perform file-system effects its caller declares.
 fn require_effects(callee: &str, ctx: &Ctx) -> Result<(), String> {
-    let (reads, writes) = if intrinsic_errors(callee).is_some() {
-        irq_ast::intrinsic_effects(callee)
+    let (reads, writes): (Vec<String>, Vec<String>) = if intrinsic_errors(callee).is_some() {
+        let (r, w) = irq_ast::intrinsic_effects(callee);
+        (
+            r.iter().map(|s| (*s).to_owned()).collect(),
+            w.iter().map(|s| (*s).to_owned()).collect(),
+        )
     } else {
         ctx.sigs
             .get(callee)
-            .map_or((false, false), |sig| (sig.reads_fs, sig.writes_fs))
+            .map_or((Vec::new(), Vec::new()), |sig| {
+                (sig.reads.clone(), sig.writes.clone())
+            })
     };
-    if reads && !ctx.reads_fs {
+    let what = |resource: &str| match resource {
+        "fs" => "files",
+        "io" => "the terminal",
+        "env" => "environment variables",
+        _ => "the clock",
+    };
+    if let Some(missing) = reads.iter().find(|r| !ctx.reads.contains(r)) {
         return Err(format!(
-            "`{callee}` reads files; declare `reads: fs` on this function (contracts may not do IO)"
+            "`{callee}` reads {}; declare `reads: {missing}` on this function (contracts may not do IO)",
+            what(missing)
         ));
     }
-    if writes && !ctx.writes_fs {
+    if let Some(missing) = writes.iter().find(|w| !ctx.writes.contains(w)) {
         return Err(format!(
-            "`{callee}` writes files; declare `writes: fs` on this function (contracts may not do IO)"
+            "`{callee}` writes {}; declare `writes: {missing}` on this function (contracts may not do IO)",
+            if missing == "io" { "to the terminal" } else { what(missing) }
         ));
     }
     Ok(())

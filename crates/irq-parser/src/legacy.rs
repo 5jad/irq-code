@@ -309,8 +309,8 @@ pub(crate) fn parse_inner(source: &str) -> Result<Module, ParseError> {
             errors,
             requires,
             ensures,
-            reads_fs: false,
-            writes_fs: false,
+            reads: Vec::new(),
+            writes: Vec::new(),
             body,
         });
     }

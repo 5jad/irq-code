@@ -48,8 +48,9 @@ pub struct InterfaceFn {
     pub ret: String,
     pub errors: Vec<String>,
     pub public: bool,
-    pub reads_fs: bool,
-    pub writes_fs: bool,
+    /// Resources read / written (sorted): `fs`, `io`, `env`, `clock`.
+    pub reads: Vec<String>,
+    pub writes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,8 +91,8 @@ pub fn interface(module: &Module) -> Interface {
                 ret: qualify_type(&f.return_type, module),
                 errors: f.errors.clone(),
                 public: f.public,
-                reads_fs: f.reads_fs,
-                writes_fs: f.writes_fs,
+                reads: f.reads.clone(),
+                writes: f.writes.clone(),
             })
             .collect(),
         structs: module
@@ -182,10 +183,11 @@ pub struct Function {
     pub requires: Expression,
     /// Postcondition over `result`, checked at runtime on every successful return.
     pub ensures: Expression,
-    /// `reads: fs` — the function (or something it calls) reads files.
-    pub reads_fs: bool,
-    /// `writes: fs` — the function (or something it calls) writes files.
-    pub writes_fs: bool,
+    /// `reads: fs, io` — resources the function (or something it calls) reads,
+    /// sorted and distinct. Empty for `reads: none` or no section.
+    pub reads: Vec<String>,
+    /// `writes: fs` — resources the function (or something it calls) writes.
+    pub writes: Vec<String>,
     pub body: Vec<Stmt>,
 }
 
@@ -432,12 +434,17 @@ pub const BUILTIN_ERROR_TAGS: &[&str] = &[
     "IoError",
 ];
 
-/// File-system effect of an intrinsic: `(reads, writes)`.
-pub fn intrinsic_effects(name: &str) -> (bool, bool) {
+/// Resources a function may declare in `reads:`.
+pub const READ_RESOURCES: &[&str] = &["clock", "env", "fs", "io"];
+/// Resources a function may declare in `writes:`.
+pub const WRITE_RESOURCES: &[&str] = &["fs", "io"];
+
+/// Effects of an intrinsic: `(reads, writes)` resources.
+pub fn intrinsic_effects(name: &str) -> (&'static [&'static str], &'static [&'static str]) {
     match name {
-        "read_text" | "list_dir" | "path_exists" | "subdir" => (true, false),
-        "write_text" => (false, true),
-        _ => (false, false),
+        "read_text" | "list_dir" | "path_exists" | "subdir" => (&["fs"], &[]),
+        "write_text" => (&[], &["fs"]),
+        _ => (&[], &[]),
     }
 }
 
