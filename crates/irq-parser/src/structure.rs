@@ -23,6 +23,16 @@ pub(crate) fn parse(source: &str) -> Result<Module, ParseError> {
 
 /// Parses a module, returning every independent error found.
 pub(crate) fn parse_all(source: &str) -> Result<Module, Vec<ParseError>> {
+    parse_named(source, None)
+}
+
+/// Parses a file whose module name comes from outside (a web feature's folder):
+/// it has no `mod` line, may start with `use` lines, and may hold no function.
+pub(crate) fn parse_unit(source: &str, name: &str) -> Result<Module, Vec<ParseError>> {
+    parse_named(source, Some(name))
+}
+
+fn parse_named(source: &str, unit_name: Option<&str>) -> Result<Module, Vec<ParseError>> {
     let tokens = irq_lexer::lex(source).map_err(|e| {
         vec![ParseError {
             code: e.code,
@@ -51,6 +61,7 @@ pub(crate) fn parse_all(source: &str) -> Result<Module, Vec<ParseError>> {
         lines,
         pos: 0,
         errors: Vec::new(),
+        unit_name,
     };
     let module = parser.module();
     let mut errors = parser.errors;
@@ -146,6 +157,8 @@ struct Parser<'s, 't> {
     lines: Vec<Line<'t>>,
     pos: usize,
     errors: Vec<ParseError>,
+    /// Set for a web feature file: the module is named by its folder.
+    unit_name: Option<&'s str>,
 }
 
 impl<'t> Parser<'_, 't> {
@@ -227,7 +240,7 @@ impl<'t> Parser<'_, 't> {
         };
         let expr = parser.expression(0)?;
         if !matches!(parser.peek(), TokenKind::Eof) {
-            return Err(parser.err("unexpected token after expression"));
+            return Err(parser.err(crate::trailing_token_message(parser.peek())));
         }
         Ok(expr)
     }
@@ -235,6 +248,19 @@ impl<'t> Parser<'_, 't> {
     // ------------------------------------------------------------ module level
 
     fn module(&mut self) -> Option<Module> {
+        if let Some(name) = self.unit_name {
+            if let Some(first) = self.line()
+                && matches!(&first.tokens[0].kind, TokenKind::Ident(k) if k == "mod")
+            {
+                let span = first.span();
+                self.errors.push(at(
+                    span,
+                    "a file in a web feature has no `mod` line: its folder names it",
+                ));
+                return None;
+            }
+            return self.items(name.to_owned(), 0, true);
+        }
         let Some(first) = self.line() else {
             self.errors
                 .push(error(1, "file is empty; expected `mod name`"));
@@ -275,7 +301,11 @@ impl<'t> Parser<'_, 't> {
             }
         };
         self.pos += 1;
+        self.items(name, number, false)
+    }
 
+    /// `use` lines and then items; a unit (web feature file) may hold no function.
+    fn items(&mut self, name: String, number: usize, unit: bool) -> Option<Module> {
         // `use name` lines come right after `mod`.
         let mut uses: Vec<irq_ast::Use> = Vec::new();
         while let Some(line) = self.line() {
@@ -350,7 +380,7 @@ impl<'t> Parser<'_, 't> {
                 self.skip_to_item();
             }
         }
-        if functions.is_empty() && self.errors.is_empty() {
+        if functions.is_empty() && self.errors.is_empty() && !unit {
             self.errors.push(at_line(
                 number,
                 "module must contain at least one function",
@@ -598,6 +628,28 @@ impl<'t> Parser<'_, 't> {
                 (matches!(close.kind, TokenKind::RParen) && self.adjacent(tok, close))
                     .then(|| ("()".to_owned(), i + 2))
             }
+            TokenKind::Ident(name) if name == "map" => {
+                // `map<K, V>`: no spaces except one after the comma.
+                let open = tokens.get(i + 1)?;
+                if !matches!(open.kind, TokenKind::Lt) || !self.adjacent(tok, open) {
+                    return Some((name.clone(), i + 1));
+                }
+                if !self.adjacent(open, tokens.get(i + 2)?) {
+                    return None;
+                }
+                let (key, after_key) = self.parse_type(tokens, i + 2)?;
+                let comma = tokens.get(after_key)?;
+                if !matches!(comma.kind, TokenKind::Comma)
+                    || !self.adjacent(&tokens[after_key - 1], comma)
+                    || self.gap(comma, tokens.get(after_key + 1)?) != " "
+                {
+                    return None;
+                }
+                let (value, next) = self.parse_type(tokens, after_key + 1)?;
+                let close = tokens.get(next)?;
+                (matches!(close.kind, TokenKind::Gt) && self.adjacent(&tokens[next - 1], close))
+                    .then(|| (format!("map<{key}, {value}>"), next + 1))
+            }
             TokenKind::Ident(name) if name == "list" || name == "opt" => {
                 let open = tokens.get(i + 1)?;
                 if !matches!(open.kind, TokenKind::Lt) || !self.adjacent(tok, open) {
@@ -786,7 +838,7 @@ impl<'t> Parser<'_, 't> {
         let errors = self.error_list(&toks[after_ty - 1..], span)?;
 
         self.pos += 1;
-        let (requires, ensures, reads_fs, writes_fs) = self.sections(fn_name, number, span)?;
+        let (requires, ensures, reads, writes) = self.sections(fn_name, number, span)?;
         // `sections` leaves the cursor on the `body:` line.
         let body_span = self.lines[self.pos].span();
         self.pos += 1;
@@ -816,8 +868,8 @@ impl<'t> Parser<'_, 't> {
             errors,
             requires,
             ensures,
-            reads_fs,
-            writes_fs,
+            reads,
+            writes,
             body,
         })
     }
@@ -910,10 +962,10 @@ impl<'t> Parser<'_, 't> {
         fn_name: &str,
         fn_line: usize,
         fn_span: Span,
-    ) -> Result<(Expression, Expression, bool, bool), ParseError> {
+    ) -> Result<(Expression, Expression, Vec<String>, Vec<String>), ParseError> {
         let mut requires = Expression::Boolean(true);
         let mut ensures = Expression::Boolean(true);
-        let (mut reads_fs, mut writes_fs) = (false, false);
+        let (mut reads, mut writes): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
         let mut seen: Vec<&str> = Vec::new();
         loop {
             let Some(line) = self.line() else {
@@ -973,23 +1025,16 @@ impl<'t> Parser<'_, 't> {
             let value = &toks[2..];
             match key {
                 "reads" | "writes" => {
-                    let effect = match value {
-                        [
-                            Token {
-                                kind: TokenKind::Ident(v),
-                                ..
-                            },
-                        ] if v == "none" || v == "fs" => v.as_str(),
-                        _ => {
-                            return Err(at(span, "`reads:`/`writes:` accept `none` or `fs`"));
-                        }
+                    let allowed = if key == "reads" {
+                        irq_ast::READ_RESOURCES
+                    } else {
+                        irq_ast::WRITE_RESOURCES
                     };
-                    if effect == "fs" {
-                        if key == "reads" {
-                            reads_fs = true;
-                        } else {
-                            writes_fs = true;
-                        }
+                    let list = self.resources(value, allowed, key, span)?;
+                    if key == "reads" {
+                        reads = list;
+                    } else {
+                        writes = list;
                     }
                 }
                 "requires" | "ensures" => {
@@ -1004,11 +1049,68 @@ impl<'t> Parser<'_, 't> {
                     if !value.is_empty() {
                         return Err(at(span, "`body:` section header must be empty"));
                     }
-                    return Ok((requires, ensures, reads_fs, writes_fs));
+                    return Ok((requires, ensures, reads, writes));
                 }
             }
             self.pos += 1;
         }
+    }
+
+    /// `none`, or resources separated by `, ` (`fs, io`), each at most once.
+    fn resources(
+        &self,
+        value: &[Token],
+        allowed: &[&str],
+        key: &str,
+        span: Span,
+    ) -> Result<Vec<String>, ParseError> {
+        let shape = || {
+            at(
+                span,
+                &format!(
+                    "`{key}:` accepts `none` or resources separated by `, `: {}",
+                    allowed.join(", ")
+                ),
+            )
+        };
+        if let [
+            Token {
+                kind: TokenKind::Ident(v),
+                ..
+            },
+        ] = value
+            && v == "none"
+        {
+            return Ok(Vec::new());
+        }
+        let mut list: Vec<String> = Vec::new();
+        for (i, token) in value.iter().enumerate() {
+            if i % 2 == 1 {
+                let next = value.get(i + 1).ok_or_else(shape)?;
+                if !matches!(token.kind, TokenKind::Comma)
+                    || !self.adjacent(&value[i - 1], token)
+                    || !self.one_space(token, next)
+                {
+                    return Err(shape());
+                }
+                continue;
+            }
+            let TokenKind::Ident(name) = &token.kind else {
+                return Err(shape());
+            };
+            if !allowed.contains(&name.as_str()) {
+                return Err(shape());
+            }
+            if list.contains(name) {
+                return Err(at(span, &format!("`{name}` is listed twice in `{key}:`")));
+            }
+            list.push(name.clone());
+        }
+        if list.is_empty() {
+            return Err(shape());
+        }
+        list.sort();
+        Ok(list)
     }
 
     // ------------------------------------------------------------------ blocks

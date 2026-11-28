@@ -133,12 +133,13 @@ fn format_line(source: &str, tokens: &[Token]) -> String {
     out
 }
 
-/// Marks the tokens of `list<...>` types, which are written without spaces.
+/// Marks the tokens of `list<...>`, `opt<...>` and `map<..., ...>` types, which are
+/// written without spaces (except one after a comma inside `map<K, V>`).
 fn type_tokens(tokens: &[Token]) -> Vec<bool> {
     let mut marks = vec![false; tokens.len()];
     let mut i = 0;
     while i < tokens.len() {
-        let starts_type = matches!(ident(&tokens[i]), Some("list" | "opt"))
+        let starts_type = matches!(ident(&tokens[i]), Some("list" | "opt" | "map"))
             && matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokenKind::Lt))
             && matches!(
                 tokens.get(i + 2).map(|t| &t.kind),
@@ -161,7 +162,7 @@ fn type_tokens(tokens: &[Token]) -> Vec<bool> {
                         break;
                     }
                 }
-                TokenKind::Ident(_) => {}
+                TokenKind::Ident(_) | TokenKind::Comma | TokenKind::Dot => {}
                 _ => break,
             }
         }
@@ -188,7 +189,8 @@ fn is_unary_minus(tokens: &[Token], i: usize) -> bool {
             TokenKind::Number(_)
             | TokenKind::String(_)
             | TokenKind::RParen
-            | TokenKind::RBracket => false,
+            | TokenKind::RBracket
+            | TokenKind::RBrace => false,
             _ => true,
         },
     }
@@ -197,7 +199,7 @@ fn is_unary_minus(tokens: &[Token], i: usize) -> bool {
 fn space_between(tokens: &[Token], i: usize, in_type: &[bool]) -> bool {
     let (prev, next) = (&tokens[i - 1], &tokens[i]);
     if in_type[i - 1] && in_type[i] {
-        return false;
+        return matches!(prev.kind, TokenKind::Comma);
     }
     if is_unary_minus(tokens, i - 1) {
         return false;
@@ -209,13 +211,14 @@ fn space_between(tokens: &[Token], i: usize, in_type: &[bool]) -> bool {
             | TokenKind::Colon
             | TokenKind::RParen
             | TokenKind::RBracket
+            | TokenKind::RBrace
             | TokenKind::Dot,
         ) => false,
-        (TokenKind::LParen | TokenKind::LBracket | TokenKind::Dot, _) => false,
+        (TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace | TokenKind::Dot, _) => false,
         (TokenKind::Comma | TokenKind::Colon, _) => true,
         // `f(` and `ok(`, but `if (`, `not (`, `return (`.
         (TokenKind::Ident(word), TokenKind::LParen) => SPACED_KEYWORDS.contains(&word.as_str()),
-        (_, TokenKind::LParen | TokenKind::LBracket) => true,
+        (_, TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace) => true,
         (a, b) if is_binary(a) || is_binary(b) => true,
         _ => true,
     }

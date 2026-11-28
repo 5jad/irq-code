@@ -11,12 +11,21 @@ mod lsp;
 use irq_diagnostics::{ByteSpan, Diagnostic, Label, SourceMap, codes, render_json};
 
 fn main() -> ExitCode {
-    let args: Vec<String> = env::args().collect();
+    let mut args: Vec<String> = env::args().collect();
+    // `irq build --bin <file.irq> <output>` builds a command-line program.
+    let program =
+        args.get(1).is_some_and(|c| c == "build") && args.get(2).is_some_and(|a| a == "--bin");
+    if program {
+        args.remove(2);
+    }
     let command = args.get(1).map(String::as_str).unwrap_or("");
     if command == "lsp" && args.len() == 2 {
         let stdin = std::io::stdin();
         let code = lsp::serve(&mut stdin.lock(), &mut std::io::stdout());
         return ExitCode::from(code as u8);
+    }
+    if command == "web" {
+        return web_command(&args);
     }
     if command == "prompt" && args.len() == 2 {
         print!("{LLM_GUIDE}");
@@ -35,7 +44,7 @@ fn main() -> ExitCode {
             &[Diagnostic::error(
                 codes::INVALID_USAGE,
                 "usage_error",
-                "usage: irq <check|check-project|emit-rust|fmt|fix|verify> <file.irq|project-dir> | irq build <file.irq> <output.rlib> | irq run <file.irq> <function> [args...] | irq interpret <file.irq> <function> [args...] | irq emit-rust-project <dir> | irq run-project <dir> <module> <function> [args...] | irq prompt | irq lsp",
+                "usage: irq <check|check-project|emit-rust|fmt|fix|verify> <file.irq|project-dir> | irq build [--bin] <file.irq> <output> | irq run <file.irq> <function> [args...] | irq interpret <file.irq> <function> [args...] | irq emit-rust-project <dir> | irq run-project <dir> <module> <function> [args...] | irq web <check|routes|build|serve> <app> ... | irq prompt | irq lsp",
             )],
             &SourceMap::default(),
         );
@@ -225,7 +234,7 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        "build" => build_rust(&hir, &args[3], &sources),
+        "build" => build_rust(&hir, &args[3], program, &sources),
         "verify" => verify_contracts(&hir),
         "interpret" => interpret(&hir, &args[3], &args[4..]),
         "run" => run_function(&hir, &args[3], &args[4..], &sources),
@@ -598,11 +607,36 @@ fn interpret(module: &irq_hir::Module, function: &str, args: &[String]) -> ExitC
     let Some(target) = module.functions.iter().find(|f| f.name == function) else {
         return usage(format!("unknown function `{function}`"));
     };
-    if args.len() != target.parameters.len() {
-        return usage(format!("expected {} argument(s)", target.parameters.len()));
+    // Same rules as `irq run`: capabilities are granted by the host, a trailing
+    // `list<str>` takes the remaining arguments, other parameters one each.
+    let rest = matches!(target.parameters.last(), Some((_, irq_hir::Type::List(e))) if **e == irq_hir::Type::Str);
+    let from_argv = target
+        .parameters
+        .iter()
+        .filter(|(_, ty)| !matches!(ty, irq_hir::Type::Cap(_)))
+        .count()
+        - usize::from(rest);
+    if rest && args.len() < from_argv {
+        return usage(format!("expected at least {from_argv} argument(s)"));
+    }
+    if !rest && args.len() != from_argv {
+        return usage(format!("expected {from_argv} argument(s)"));
     }
     let mut values = Vec::new();
-    for ((name, ty), raw) in target.parameters.iter().zip(args) {
+    let mut next = 0usize;
+    for (index, (name, ty)) in target.parameters.iter().enumerate() {
+        if let irq_hir::Type::Cap(cap) = ty {
+            values.push(Value::Cap(cap.clone()));
+            continue;
+        }
+        if rest && index + 1 == target.parameters.len() {
+            values.push(Value::List(
+                args[next..].iter().map(|a| Value::Str(a.clone())).collect(),
+            ));
+            continue;
+        }
+        let raw = &args[next];
+        next += 1;
         let value = match ty {
             irq_hir::Type::I32 | irq_hir::Type::I64 | irq_hir::Type::U32 | irq_hir::Type::U64 => {
                 match raw.parse::<i128>() {
@@ -647,7 +681,22 @@ fn interpret(module: &irq_hir::Module, function: &str, args: &[String]) -> ExitC
                     .join(",")
             ),
             Value::Error(tag) => format!("{tag:?}"),
+            Value::Map(entries) => format!(
+                "{{{}}}",
+                entries
+                    .iter()
+                    .map(|(k, v)| {
+                        let key = match k {
+                            Value::Str(s) => format!("{s:?}"),
+                            other => format!("\"{}\"", json(other)),
+                        };
+                        format!("{key}:{}", json(v))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
             Value::Opt(Some(value)) => json(value),
+            Value::Cap(_) => "null".into(),
             Value::Opt(None) => "null".into(),
             Value::Enum {
                 variant,
@@ -757,9 +806,11 @@ fn run_with_timeout(
     use std::process::Stdio;
     let mut child = Command::new(binary)
         .args(args)
-        .stdin(Stdio::null())
+        // A program reads stdin and writes stderr only through the `Stdin` and
+        // `Stderr` capabilities it declares; the time limit still applies.
+        .stdin(Stdio::inherit())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::inherit())
         .spawn()?;
     // Drain stdout on a thread so a chatty program cannot block on a full pipe.
     let mut stdout = child.stdout.take().expect("piped stdout");
@@ -788,8 +839,18 @@ fn run_with_timeout(
     }))
 }
 
-fn build_rust(module: &irq_hir::Module, output: &str, sources: &SourceMap) -> ExitCode {
-    let generated = match irq_codegen_rust::emit(module) {
+fn build_rust(
+    module: &irq_hir::Module,
+    output: &str,
+    program: bool,
+    sources: &SourceMap,
+) -> ExitCode {
+    let emitted = if program {
+        irq_codegen_rust::emit_program(module)
+    } else {
+        irq_codegen_rust::emit(module)
+    };
+    let generated = match emitted {
         Ok(code) => code,
         Err(error) => {
             emit_error(
@@ -813,7 +874,15 @@ fn build_rust(module: &irq_hir::Module, output: &str, sources: &SourceMap) -> Ex
         .file_name()
         .unwrap_or_else(|| std::ffi::OsStr::new("irq-output"))
         .to_string_lossy();
-    let temp_output = output_dir.join(format!(".{file_name}.irq-tmp-{}.rlib", std::process::id()));
+    let temp_output = output_dir.join(format!(
+        ".{file_name}.irq-tmp-{}{}",
+        std::process::id(),
+        if program {
+            std::env::consts::EXE_SUFFIX
+        } else {
+            ".rlib"
+        }
+    ));
     if let Err(error) = fs::write(&temp_source, generated) {
         emit_error(
             &[Diagnostic::error(
@@ -825,24 +894,30 @@ fn build_rust(module: &irq_hir::Module, output: &str, sources: &SourceMap) -> Ex
         );
         return ExitCode::FAILURE;
     }
-    let compile = Command::new("rustc")
-        .arg("--crate-type")
-        .arg("lib")
-        .arg("--crate-name")
-        .arg("irq_generated")
-        .arg("-D")
-        .arg("warnings")
-        .arg(&temp_source)
-        .arg("-o")
-        .arg(&temp_output)
-        .output();
+    let mut rustc = Command::new("rustc");
+    if program {
+        // Warnings in generated code (unused helpers) are not the author's to fix.
+        rustc.args(["--edition", "2021", "-C", "opt-level=2", "-A", "warnings"]);
+    } else {
+        rustc.args([
+            "--crate-type",
+            "lib",
+            "--crate-name",
+            "irq_generated",
+            "-D",
+            "warnings",
+        ]);
+    }
+    let compile = rustc.arg(&temp_source).arg("-o").arg(&temp_output).output();
     let _ = fs::remove_file(&temp_source);
     match compile {
         Ok(result) if result.status.success() => match fs::rename(&temp_output, &output_path) {
             Ok(()) => {
                 println!(
-                    "{{\"status\":\"ok\",\"kind\":\"build\",\"target\":\"rust_library\",\"artifact\":{:?},\"module\":{:?}}}",
-                    output, module.name
+                    "{{\"status\":\"ok\",\"kind\":\"build\",\"target\":{:?},\"artifact\":{:?},\"module\":{:?}}}",
+                    if program { "program" } else { "rust_library" },
+                    output,
+                    module.name
                 );
                 ExitCode::SUCCESS
             }
@@ -883,4 +958,164 @@ fn build_rust(module: &irq_hir::Module, output: &str, sources: &SourceMap) -> Ex
             ExitCode::FAILURE
         }
     }
+}
+
+// ---------------------------------------------------------------- irq web
+
+/// `irq web check|routes|build|serve <app-dir> ...` (framework phase W2).
+fn web_command(args: &[String]) -> ExitCode {
+    let usage = || {
+        emit_error(
+            &[Diagnostic::error(
+                codes::INVALID_USAGE,
+                "usage_error",
+                "usage: irq web check <app> | irq web routes <app> | irq web build <app> <output> | irq web serve <app> [--port N] [--host ADDRESS]",
+            )],
+            &SourceMap::default(),
+        );
+        ExitCode::from(2)
+    };
+    let (Some(sub), Some(root)) = (args.get(2), args.get(3)) else {
+        return usage();
+    };
+    let valid = match sub.as_str() {
+        "check" | "routes" => args.len() == 4,
+        "build" => args.len() == 5,
+        "serve" => args.len() >= 4,
+        _ => false,
+    };
+    if !valid {
+        return usage();
+    }
+    let root = Path::new(root);
+    let app = match irq_web::load(root) {
+        Ok(app) => app,
+        Err(problems) => {
+            web_diagnostics(root, &problems);
+            return ExitCode::FAILURE;
+        }
+    };
+    match sub.as_str() {
+        "check" => {
+            println!(
+                "{{\"status\":\"ok\",\"kind\":\"web_check\",\"app\":{:?},\"features\":{},\"routes\":{},\"checks\":[\"features\",\"route_files\",\"route_signatures\",\"error_statuses\",\"types\",\"effects\"]}}",
+                app.name,
+                app.features.len(),
+                app.routes.len()
+            );
+            ExitCode::SUCCESS
+        }
+        "routes" => {
+            println!("{}", irq_web::routes_json(&app));
+            ExitCode::SUCCESS
+        }
+        "build" => match web_build(&app, Path::new(&args[4])) {
+            Ok(()) => {
+                println!(
+                    "{{\"status\":\"ok\",\"kind\":\"build\",\"target\":\"web_server\",\"artifact\":{:?},\"app\":{:?}}}",
+                    args[4], app.name
+                );
+                ExitCode::SUCCESS
+            }
+            Err(code) => code,
+        },
+        _ => {
+            let work = env::temp_dir().join(format!("irq_web_{}", std::process::id()));
+            let _ = fs::create_dir_all(&work);
+            let binary = work.join(format!("server{}", std::env::consts::EXE_SUFFIX));
+            if let Err(code) = web_build(&app, &binary) {
+                return code;
+            }
+            let status = Command::new(&binary).args(&args[4..]).status();
+            let _ = fs::remove_dir_all(&work);
+            match status {
+                Ok(s) if s.success() => ExitCode::SUCCESS,
+                _ => ExitCode::FAILURE,
+            }
+        }
+    }
+}
+
+/// Generates the server and compiles it with `rustc` into `output`.
+fn web_build(app: &irq_web::WebApp, output: &Path) -> Result<(), ExitCode> {
+    let fail = |code: &'static str, kind: &'static str, message: String| {
+        emit_error(
+            &[Diagnostic::error(code, kind, message)],
+            &SourceMap::default(),
+        );
+        ExitCode::FAILURE
+    };
+    let modules =
+        irq_web::lower(app).map_err(|m| fail(codes::CODEGEN_ERROR, "codegen_error", m))?;
+    let generated = irq_web::emit_server(app, &modules)
+        .map_err(|m| fail(codes::CODEGEN_ERROR, "codegen_error", m))?;
+    let source = env::temp_dir().join(format!("irq_web_{}_server.rs", std::process::id()));
+    fs::write(&source, generated).map_err(|e| fail(codes::IO_ERROR, "io_error", e.to_string()))?;
+    let compile = Command::new("rustc")
+        .args(["--edition", "2021", "-C", "opt-level=2", "-A", "warnings"])
+        .arg(&source)
+        .arg("-o")
+        .arg(output)
+        .output();
+    let _ = fs::remove_file(&source);
+    match compile {
+        Ok(result) if result.status.success() => Ok(()),
+        Ok(result) => Err(fail(
+            codes::RUSTC_ERROR,
+            "rustc_error",
+            String::from_utf8_lossy(&result.stderr).into_owned(),
+        )),
+        Err(e) => Err(fail(
+            codes::RUSTC_UNAVAILABLE,
+            "rustc_unavailable",
+            e.to_string(),
+        )),
+    }
+}
+
+/// Prints web-app problems as standard diagnostics with file labels.
+fn web_diagnostics(root: &Path, problems: &[irq_web::WebDiagnostic]) {
+    let mut sources = SourceMap::default();
+    let mut ids: std::collections::BTreeMap<PathBuf, irq_diagnostics::FileId> =
+        std::collections::BTreeMap::new();
+    let mut diagnostics = Vec::new();
+    for p in problems {
+        let diagnostic = Diagnostic::error(p.code, p.kind, p.message.clone());
+        let labelled = match &p.file {
+            Some(file) if root.join(file).is_file() => {
+                let id = match ids.get(&**file) {
+                    Some(id) => *id,
+                    None => {
+                        let text = fs::read_to_string(root.join(file))
+                            .unwrap_or_default()
+                            .replace("\r\n", "\n");
+                        let id = sources.add_file(file.to_string_lossy().replace('\\', "/"), text);
+                        ids.insert(file.to_path_buf(), id);
+                        id
+                    }
+                };
+                match (p.span, p.line) {
+                    (Some((start, end)), _) => {
+                        diagnostic.with_label(Label::primary(id, ByteSpan { start, end }, "here"))
+                    }
+                    (None, Some(line)) if line > 0 => {
+                        add_line_label(diagnostic, &sources, id, line)
+                    }
+                    _ => diagnostic,
+                }
+            }
+            Some(file) => Diagnostic::error(
+                p.code,
+                p.kind,
+                format!(
+                    "{}: {}",
+                    file.to_string_lossy().replace('\\', "/"),
+                    p.message
+                ),
+            ),
+            None => diagnostic,
+        };
+        diagnostics.push(labelled);
+    }
+    emit_error(&diagnostics, &sources);
 }

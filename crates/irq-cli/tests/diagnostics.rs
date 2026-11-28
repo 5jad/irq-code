@@ -905,15 +905,15 @@ mod lsp_session {
     }
 }
 
-/// Enum results print as `"Variant"` or `{"Variant":{fields}}`, and `opt<T>` as the
-/// value or `null`, the same from the Rust backend and the reference interpreter.
+/// Enum results print as `"Variant"` or `{"Variant":{fields}}`, `opt<T>` as the
+/// value or `null`, and maps as objects in key order, the same from the Rust backend and the reference interpreter.
 #[test]
 fn enum_and_opt_values_print_the_same_from_run_and_interpret() {
     let root = temp_project();
     let file = root.join("light.irq");
     std::fs::write(
         &file,
-        "mod light\n\npub enum Signal\n  Off\n  On(level: u32, label: str)\n\npub struct Lamp\n  id: i64\n  signal: Signal\n\npub fn signal(level: u32) -> Signal\n  body:\n    if level == 0:\n      return Off\n    return On(level: level, label: \"lit\")\n\npub fn lamps() -> list<Lamp>\n  body:\n    return [Lamp(id: 1, signal: Off), Lamp(id: 2, signal: signal(7))]\n\npub fn brightest(level: u32) -> opt<u32>\n  body:\n    if level == 0:\n      return none\n    return some(level * 10)\n",
+        "mod light\n\npub enum Signal\n  Off\n  On(level: u32, label: str)\n\npub struct Lamp\n  id: i64\n  signal: Signal\n\npub fn signal(level: u32) -> Signal\n  body:\n    if level == 0:\n      return Off\n    return On(level: level, label: \"lit\")\n\npub fn lamps() -> list<Lamp>\n  body:\n    return [Lamp(id: 1, signal: Off), Lamp(id: 2, signal: signal(7))]\n\npub fn brightest(level: u32) -> opt<u32>\n  body:\n    if level == 0:\n      return none\n    return some(level * 10)\n\npub fn index() -> map<u32, str>\n  body:\n    return {20: \"b\", 3: \"a\"}\n\npub fn names() -> map<str, list<i64>>\n  body:\n    return {\"zed\": [], \"amy\": [1, 2]}\n",
     )
     .unwrap();
     for (args, expected) in [
@@ -928,6 +928,8 @@ fn enum_and_opt_values_print_the_same_from_run_and_interpret() {
         ),
         (vec!["brightest", "0"], serde_json::Value::Null),
         (vec!["brightest", "4"], serde_json::json!(40)),
+        (vec!["index"], serde_json::json!({"3": "a", "20": "b"})),
+        (vec!["names"], serde_json::json!({"amy": [1, 2], "zed": []})),
     ] {
         for command in ["run", "interpret"] {
             let output = Command::new(env!("CARGO_BIN_EXE_irq"))
@@ -940,5 +942,174 @@ fn enum_and_opt_values_print_the_same_from_run_and_interpret() {
             assert_eq!(response["value"], expected, "{command} {args:?}");
         }
     }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// `decode_json` follows the same strict rules in the Rust backend and in the
+/// reference interpreter: one program decodes a corpus of tricky inputs, and both
+/// must produce exactly the same results (re-encoded value, or `err`).
+#[test]
+fn json_decoding_agrees_between_backend_and_interpreter() {
+    let root = temp_project();
+    let file = root.join("corpus.irq");
+    let cases = [
+        r#"{\"id\": 1, \"tags\": [\"a\"], \"score\": null, \"kind\": \"Small\"}"#,
+        r#"{\"id\": 1, \"tags\": [], \"kind\": {\"Big\": {\"size\": 9}}}"#,
+        r#"{\"id\": 1, \"tags\": []}"#,
+        r#"{\"id\": 1, \"tags\": [], \"kind\": \"Small\", \"x\": 0}"#,
+        r#"{\"id\": 1, \"id\": 2, \"tags\": [], \"kind\": \"Small\"}"#,
+        r#"{\"id\": -9223372036854775808, \"tags\": [], \"kind\": \"Small\"}"#,
+        r#"{\"id\": 9223372036854775808, \"tags\": [], \"kind\": \"Small\"}"#,
+        r#"{\"id\": 1.0, \"tags\": [], \"kind\": \"Small\"}"#,
+        r#"{\"id\": 1e2, \"tags\": [], \"kind\": \"Small\"}"#,
+        r#"{\"id\": 01, \"tags\": [], \"kind\": \"Small\"}"#,
+        r#"{\"id\": -0, \"tags\": [], \"kind\": \"Small\"}"#,
+        r#"{\"id\": 1, \"tags\": [\"\\u00e9\\n\\t\\\"\\\\\\/\"], \"kind\": \"Small\"}"#,
+        r#"{\"id\": 1, \"tags\": [\"\\ud83d\\ude00\"], \"kind\": \"Small\"}"#,
+        r#"{\"id\": 1, \"tags\": [\"\\ud83d\"], \"kind\": \"Small\"}"#,
+        r#"{\"id\": 1, \"tags\": [\"\\x\"], \"kind\": \"Small\"}"#,
+        r#"{\"id\": 1, \"tags\": [\"a\nb\"], \"kind\": \"Small\"}"#,
+        r#"{\"id\": 1, \"tags\": [], \"kind\": {\"Big\": {\"size\": 9}, \"Small\": 1}}"#,
+        r#"{\"id\": 1, \"tags\": [], \"kind\": {\"Small\": {}}}"#,
+        r#"{\"id\": 1, \"tags\": [], \"kind\": \"Big\"}"#,
+        r#"  {\"id\":1,\"tags\":[],\"kind\":\"Small\"}  "#,
+        r#"{\"id\": 1, \"tags\": [], \"kind\": \"Small\"} x"#,
+        r#"{\"id\": 1, \"tags\": [,], \"kind\": \"Small\"}"#,
+        r#"{\"id\": 1, \"tags\": [], \"kind\": \"Small\",}"#,
+        r#"{\"id\": true, \"tags\": [], \"kind\": \"Small\"}"#,
+        r#"{\"id\": 1, \"tags\": [], \"score\": 5, \"kind\": \"Small\"}"#,
+        r#"[]"#,
+        r#""#,
+        r#"nul"#,
+    ];
+    let literals: Vec<String> = cases.iter().map(|c| format!("\"{c}\"")).collect();
+    std::fs::write(
+        &file,
+        format!(
+            "mod corpus\n\npub enum Kind\n  Small\n  Big(size: u32)\n\npub struct Item\n  id: i64\n  tags: list<str>\n  score: opt<i32>\n  kind: Kind\n\npub fn one(text: str) -> Item | err(InvalidData)\n  body:\n    return ok(try decode_json(text))\n\npub fn all() -> list<str>\n  body:\n    let mut out: list<str> = []\n    for text in [{}]:\n      match one(text):\n        ok(item):\n          out = push(out, encode_json(item))\n        err(e):\n          out = push(out, \"err\")\n    return out\n",
+            literals.join(", ")
+        ),
+    )
+    .unwrap();
+    let mut results = Vec::new();
+    for command in ["run", "interpret"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+            .arg(command)
+            .arg(&file)
+            .arg("all")
+            .output()
+            .unwrap();
+        let response: Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stdout)));
+        assert_eq!(response["status"], "ok", "{command}: {response}");
+        results.push(response["value"].clone());
+    }
+    assert_eq!(results[0], results[1], "backend and interpreter disagree");
+    let accepted: Vec<bool> = results[0]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r != "err")
+        .collect();
+    let expected = [
+        true, true, false, false, false, true, false, false, false, false, true, true, true, false,
+        false, false, false, false, false, true, false, false, false, false, true, false, false,
+        false,
+    ];
+    assert_eq!(accepted, expected, "{}", results[0]);
+    assert_eq!(
+        results[0][0],
+        r#"{"id":1,"tags":["a"],"score":null,"kind":"Small"}"#
+    );
+    assert_eq!(
+        results[0][12],
+        r#"{"id":1,"tags":["😀"],"score":null,"kind":"Small"}"#
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The example command-line tools build into real programs (`irq build --bin`)
+/// that read stdin, arguments and the environment, print their own output, and
+/// report errors on stderr with exit code 1. The interpreter gives the same output.
+#[test]
+fn cli_examples_build_and_run_as_programs() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let root = temp_project();
+    let examples = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/cli");
+    let run = |program: &std::path::Path, args: &[&str], stdin: &str, env: &[(&str, &str)]| {
+        let mut child = Command::new(program)
+            .args(args)
+            .envs(env.iter().copied())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stdin.as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    let build = |name: &str| {
+        let out = root.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        let status = Command::new(env!("CARGO_BIN_EXE_irq"))
+            .args(["build", "--bin"])
+            .arg(examples.join(format!("{name}.irq")))
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(
+            status.status.success(),
+            "{}",
+            String::from_utf8_lossy(&status.stdout)
+        );
+        out
+    };
+    let wc = build("wc");
+    assert_eq!(
+        run(&wc, &[], "hello world\nsecond line here\n\nlast", &[]),
+        (Some(0), "4 6 35\n".into(), String::new())
+    );
+    let greet = build("greet");
+    assert_eq!(
+        run(&greet, &["Ada", "عالم"], "", &[("GREETING", "Salam")]),
+        (Some(0), "Salam, Ada!\nSalam, عالم!\n".into(), String::new())
+    );
+    assert_eq!(
+        run(&greet, &[], "", &[]),
+        (
+            Some(1),
+            String::new(),
+            "usage: greet NAME...\nerror: NoNames\n".into()
+        )
+    );
+    let tally = build("tally");
+    assert_eq!(
+        run(&tally, &[], "b\na\nb\nc\n", &[]),
+        (Some(0), "{\"a\":1,\"b\":2,\"c\":1}\n".into(), String::new())
+    );
+    // The reference interpreter runs the same program with the same output.
+    let irq = PathBuf::from(env!("CARGO_BIN_EXE_irq"));
+    let (code, stdout, _) = run(
+        &irq,
+        &[
+            "interpret",
+            examples.join("wc.irq").to_str().unwrap(),
+            "main",
+        ],
+        "hello world\nsecond line here\n\nlast",
+        &[],
+    );
+    assert_eq!(code, Some(0));
+    assert_eq!(stdout, "4 6 35\n{\"status\":\"ok\",\"value\":null}\n");
     let _ = std::fs::remove_dir_all(&root);
 }

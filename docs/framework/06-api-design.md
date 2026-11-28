@@ -6,7 +6,7 @@
 ## الخلاصة
 
 - **الـroute دالة عادية.** معاملاتها تحدد مدخلاتها، ونوع الإرجاع يحدد الرد، وأخطاؤها تحدد الحالات الأخرى.
-- **ثلاثة structs بأسماء ثابتة** للمدخلات: `Path` و`Query` و`Body`. الإطار يملؤها ويتحقق منها قبل استدعاء الدالة.
+- **ثلاثة structs بأسماء ثابتة** للمدخلات: `Path` و`Query` و`Payload`. الإطار يملؤها ويتحقق منها قبل استدعاء الدالة.
 - **الأخطاء تُترجم إلى HTTP بجانب الميزة** (`app/<ميزة>/errors.irq`)، والمشتركة في `app/errors.irq`.
 - **SQL نص حرفي + معاملات.** حقن SQL لا يترجم.
 - **لا middleware بالمعنى التقليدي.** الحماية (auth) قسم معلن في توقيع الـroute.
@@ -63,29 +63,29 @@ pub fn place_order(db: Db, user: UserId, product: products.ProductId, q: Quantit
 ### `app/orders/routes/index.irq`: الحد
 
 ```irq
-pub struct Body
+pub struct Payload
   product: products.ProductId
   quantity: u32
 
-pub fn post(body: Body, user: CurrentUser, db: Db) -> Order | err(InvalidQuantity, NotFound, OutOfStock)
+pub fn post(payload: Payload, user: CurrentUser, db: Db) -> Order | err(InvalidQuantity, NotFound, OutOfStock)
   auth: user
   reads: db
   writes: db
   body:
-    let q: Quantity = try quantity(body.quantity)
-    return ok(try place_order(db, user.id, body.product, q))
+    let q: Quantity = try quantity(payload.quantity)
+    return ok(try place_order(db, user.id, payload.product, q))
 ```
 
 ### `app/orders/errors.irq`: أخطاء الميزة
 
 ```irq
-pub fn status(error: Error) -> Status
+pub fn status(error: Error) -> u32
   body:
     match error:
       InvalidQuantity:
-        return Status(code: 400)
+        return 400
       OutOfStock:
-        return Status(code: 409)
+        return 409
 ```
 
 (`NotFound` → 404 في `app/errors.irq` المشترك.)
@@ -95,7 +95,7 @@ pub fn status(error: Error) -> Status
 | الخطوة | من يقوم بها | النتيجة |
 | --- | --- | --- |
 | `POST /orders` ← `app/orders/routes/index.irq` → `fn post` | الإطار (جدول مولّد) | |
-| JSON ← `Body`، و`7` ← `ProductId` | الإطار | حقل ناقص أو نوع خاطئ → `400` مع اسم الحقل |
+| JSON ← `Payload`، و`7` ← `ProductId` | الإطار | حقل ناقص أو نوع خاطئ → `400` مع اسم الحقل |
 | `auth: user` ← `CurrentUser` | الإطار | غير مسجل → `401` |
 | `quantity(...)` ← `Quantity` | الـroute (الحد) | `0` أو `> 100` → `err(InvalidQuantity)` → `400` |
 | `products.reserve_stock` | ميزة `products` (مالكة جدولها) | `err(OutOfStock)` → `409` |
@@ -122,14 +122,14 @@ pub fn <method>(<مدخلات>, <هوية>, <قدرات>) -> <نوع الرد> |
 | --- | --- | --- | --- | --- |
 | 1 | `path` | `Path` | أجزاء `[name]` في المسار | `404` إذا لم يطابق النوع |
 | 2 | `query` | `Query` | `?a=1&b=2` | `400` |
-| 3 | `body` | `Body` | جسم JSON (أو form) | `400` / `413` / `415` |
+| 3 | `payload` | `Payload` | جسم JSON (أو form) | `400` / `413` / `415` |
 | 4 | `user` | `CurrentUser` | الجلسة أو token، فقط مع `auth: user` أو `role(...)` | `401` / `403` |
 | 5 | `headers` | `Headers` | headers الطلب (قراءة فقط) | — |
 | 6+ | قدرات | `Db`، `Clock`، `Http`، `Log`، `Secrets`، `Dir` | الـruntime | — |
 
-- **الاسم والنوع معاً ثابتان:** `body: Body` فقط. هذا يجعل التوقيع يُقرأ كجدول.
+- **الاسم والنوع معاً ثابتان:** `payload: Payload` فقط (`body` كلمة محجوزة: قسم `body:`). هذا يجعل التوقيع يُقرأ كجدول.
 - **أي معامل آخر = خطأ** مع رسالة تشرح المسموح.
-- `GET` و`DELETE` لا يأخذان `body`.
+- `GET` و`DELETE` لا يأخذان `payload`.
 
 ### `auth` إلزامي
 
@@ -230,7 +230,7 @@ pub fn <method>(<مدخلات>, <هوية>, <قدرات>) -> <نوع الرد> |
 
 | القرار | السبب | البديل المرفوض |
 | --- | --- | --- |
-| ✅ `Path`/`Query`/`Body` بأسماء ثابتة | التوقيع يُقرأ كجدول، وAI لا يخترع أسماء | extractors حرة الأسماء كما في Axum |
+| ✅ `Path`/`Query`/`Payload` بأسماء ثابتة | التوقيع يُقرأ كجدول، وAI لا يخترع أسماء | extractors حرة الأسماء كما في Axum |
 | ✅ `auth:` إلزامي | لا endpoint ينسى الحماية | حماية افتراضية تُنسى أو تُعطل بصمت |
 | ✅ SQL حرفي | حقن مستحيل، وSQL مألوف | ORM: استعلامات مخفية ومشاكل N+1 |
 | ✅ transaction تلقائية لكل طلب كتابة | لا بيانات نصف محفوظة | تحكم يدوي: سهل النسيان |

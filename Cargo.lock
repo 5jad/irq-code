@@ -16,6 +16,7 @@ dependencies = [
  "irq-parser",
  "irq-project",
  "irq-verify",
+ "irq-web",
  "serde_json",
 ]
 
@@ -103,6 +104,18 @@ dependencies = [
  "irq-ast",
  "irq-check",
  "irq-hir",
+ "irq-parser",
+]
+
+[[package]]
+name = "irq-web"
+version = "0.8.0"
+dependencies = [
+ "irq-ast",
+ "irq-check",
+ "irq-codegen-rust",
+ "irq-hir",
+ "irq-lexer",
  "irq-parser",
 ]
 

@@ -21,8 +21,8 @@
 9. [Functions](#9-functions)
 10. [Errors: declared, explicit, never silent](#10-errors-declared-explicit-never-silent)
 11. [Contracts](#11-contracts)
-12. [Lists](#12-lists)
-13. [Strings](#13-strings)
+12. [Lists and maps](#12-lists-and-maps)
+13. [Strings and JSON](#13-strings-and-json)
 14. [Structs and enums](#14-structs-and-enums)
 15. [Modules and projects](#15-modules-and-projects)
 16. [Files and capabilities](#16-files-and-capabilities)
@@ -142,8 +142,8 @@ use <other_module>             # zero or more, right after `mod`
   <field>: <Type>
 
 [pub] fn <name>(<param>: <Type>, ...) -> <ReturnType> [| err(<Error>, ...)]
-  reads: none | fs             # optional
-  writes: none | fs            # optional
+  reads: none | clock, env, fs, io   # optional; any of these, separated by ", "
+  writes: none | fs, io              # optional
   requires: <bool expression>  # optional, default true
   ensures: <bool expression>   # optional, default true
   body:                        # required
@@ -192,10 +192,11 @@ use <other_module>             # zero or more, right after `mod`
 | `list<T>` | `[a, b, c]` | `T` is any type except `()` and `Dir`; lists nest: `list<list<i64>>` |
 | `S` / `m.S` | `S(field: value, ...)` | a struct you define, or one exported by module `m` |
 | `E` / `m.E` | `Variant`, `Variant(field: value, ...)` | an enum you define: one of several variants ([§14](#14-structs-and-enums)) |
+| `map<K, V>` | `{}`, `{"a": 1}` | values by key, ordered by key ([§12](#12-lists-and-maps)) |
 | `opt<T>` | `some(value)`, `none` | a value that may be missing; read it with `match` ([below](#optional-values-optt)) |
 | `Dir` | — | a directory capability; only the host can create one ([§16](#16-files-and-capabilities)) |
 
-There are **no** floats, chars, maps, tuples, generics, references or `null`. Use the patterns in [§22](#22-cookbook) instead.
+There are **no** floats, chars, tuples, generics, references or `null`. Use the patterns in [§22](#22-cookbook) instead.
 
 ### Value semantics
 
@@ -614,7 +615,7 @@ pub fn port_or_default(text: str) -> u32
 ### Trap names
 
 `Overflow`, `DivisionByZero`, `OutOfBounds` (only from a proven-in-bounds access that the
-compiler generated, see [§12](#12-lists)), `ContractViolation`, and, in the interpreter,
+compiler generated, see [§12](#12-lists-and-maps)), `ContractViolation`, and, in the interpreter,
 `StepLimit` (the program ran too long). `ContractViolation` cannot be declared as an error.
 
 ---
@@ -651,7 +652,7 @@ Good contracts are short, precise, and state exactly what callers rely on:
 
 ---
 
-## 12. Lists
+## 12. Lists and maps
 
 ```text
 let mut xs: list<i64> = []          # empty list: the type is required
@@ -699,9 +700,62 @@ pub fn evens(xs: list<i64>) -> list<i64>
 
 Nested lists work the same way: `list<list<str>>`, `get(grid, row)` returns a `list<str>`.
 
+### Maps
+
+A `map<K, V>` stores values by key. Keys are `str` or an integer type (`i32`, `i64`, `u32`,
+`u64`); values are anything a list can hold. A map is **always ordered by key**, so `keys`,
+`values`, `for` loops over them, and printed output are the same on every run.
+
+```irq
+mod wordcount
+
+pub fn count_words(text: str) -> map<str, i64>
+  body:
+    let mut counts: map<str, i64> = {}
+    for word in split(text, " "):
+      if len(word) > 0:
+        match lookup(counts, word):
+          some(n):
+            counts = put(counts, word, n + 1)
+          none:
+            counts = put(counts, word, 1)
+    return counts
+
+pub fn report(text: str) -> str
+  body:
+    let counts: map<str, i64> = count_words(text)
+    let mut out: str = ""
+    for word in keys(counts):
+      match lookup(counts, word):
+        some(n):
+          out = out + word + "=" + to_str(n) + " "
+        none:
+          out = out + word + "=? "
+    return out
+```
+
+`irq run wordcount.irq count_words "b a b"` → `{"status":"ok","value":{"a":1,"b":2}}`.
+
+| Call | Result | Notes |
+| --- | --- | --- |
+| `{}` / `{"a": 1, "b": 2}` | a map | `{}` takes its type from context; a literal may not repeat a key |
+| `lookup(m, k)` | `opt<V>` | the only way to read a value: a missing key is `none` |
+| `put(m, k, v)` | the map with `k` set to `v` | adds or replaces |
+| `remove(m, k)` | the map without `k` | no error if `k` is absent |
+| `has(m, k)` | `bool` | |
+| `keys(m)` / `values(m)` | `list<K>` / `list<V>` | in key order |
+| `len(m)` | `u64` | number of entries |
+
+- Write `m = put(m, k, v)` and `m = remove(m, k)` (the same variable on both sides): the
+  compiler updates the map in place.
+- There is no `m[k]`: use `lookup`. You cannot `for` over a map directly: loop over
+  `keys(m)` or `values(m)`.
+- `==` / `!=` compare maps entry by entry; there is no `<`.
+- `irq run` prints a map as a JSON object; integer keys become strings (`{"3":"a"}`).
+
 ---
 
-## 13. Strings
+## 13. Strings and JSON
 
 - `str` holds Unicode text. `len(s)` counts **characters** (code points), and every position
   is a character position. `len("عالم") == 4`.
@@ -744,6 +798,70 @@ pub fn sum_csv(line: str) -> i64 | err(InvalidNumber, Overflow)
 ```
 
 `irq run text.irq initials "Ada Lovelace"` → `{"status":"ok","value":"AL"}`.
+
+### JSON
+
+`encode_json(value)` writes any value as JSON text. `decode_json(text)` reads JSON into the
+type the context asks for and fails with `InvalidData`:
+
+```irq
+mod api
+
+pub enum Status
+  Pending
+  Shipped(tracking: str)
+
+pub struct Order
+  id: i64
+  items: list<str>
+  note: opt<str>
+  status: Status
+
+pub fn parse_order(text: str) -> Order | err(InvalidData)
+  body:
+    return ok(try decode_json(text))
+
+pub fn reply(text: str) -> str
+  body:
+    match parse_order(text):
+      ok(order):
+        return encode_json(order)
+      err(e):
+        return "{\"error\": \"InvalidData\"}"
+```
+
+```text
+$ irq run api.irq reply '{"id": 7, "items": ["tea"], "status": {"Shipped": {"tracking": "Z9"}}}'
+{"status":"ok","value":"{\"id\":7,\"items\":[\"tea\"],\"note\":null,\"status\":{\"Shipped\":{\"tracking\":\"Z9\"}}}"}
+```
+
+**The type comes from context**, like `[]` and `none`: write
+`let x: T = try decode_json(text)`, `return ok(try decode_json(text))`, or an assignment. A
+bare `decode_json(...)`, or `match decode_json(...)`, has no type and is rejected. To handle
+the error locally, decode in a small `-> T | err(InvalidData)` function and `match` its result,
+as above.
+
+| IRQ value | JSON |
+| --- | --- |
+| integers, `bool`, `str` | number, `true`/`false`, string |
+| `list<T>` | array |
+| struct | object with every field, in declaration order |
+| `opt<T>` | the value, or `null` |
+| `map<K, V>` | object in key order; integer keys are strings (`{"3": ...}`) |
+| enum variant without fields / with fields | `"Pending"` / `{"Shipped": {"tracking": "Z9"}}` |
+
+**Decoding is strict.** Each of these is `InvalidData`:
+
+- **Malformed text:** text that is not exactly one JSON value, or a duplicate object key.
+- **Wrong numbers:**
+  - a number with a fraction or exponent (`1.0`, `1e2`);
+  - a number outside the target type (`-1` for `u32`);
+  - an integer map key not in canonical form (`"07"`, `"-0"`).
+- **Wrong struct fields:** a missing field that is not `opt` (a missing `opt` field is `none`),
+  or an unknown field.
+- **Wrong variant:** an unknown variant, or the wrong shape for a variant.
+
+Unexpected input is never ignored.
 
 ---
 
@@ -984,6 +1102,75 @@ This protects against path tricks in IRQ code. It is not an operating-system san
 
 `irq interpret` does not grant directories: run file programs with `irq run`.
 
+### Command-line programs: terminal, environment, clock
+
+The terminal, the environment and the clock are capabilities too. A program receives them
+only as parameters of its entry function, and every function that uses one declares it:
+
+| Capability | Functions | Effect to declare |
+| --- | --- | --- |
+| `Stdout`, `Stderr` | `print(stream, text) -> () \| err(IoError)`, writes `text` exactly (add `"\n"` yourself) | `writes: io` |
+| `Stdin` | `read_line(input) -> opt<str>` (`none` at end of input; the line break is removed), `read_all(input) -> str`; both `\| err(IoError, InvalidData)` | `reads: io` |
+| `Env` | `env_var(env, name) -> opt<str>` (`none` if unset or not Unicode) | `reads: env` |
+| `Clock` | `now_ms(clock) -> i64`, milliseconds since 1970-01-01 UTC | `reads: clock` |
+
+Effects list resources separated by `, `: `reads: clock, env, fs, io`, `writes: fs, io`, or
+`none`. Like files, these effects are checked through every call. A function without
+`writes: io` provably never prints.
+
+A program is a module with `pub fn main`:
+
+- its parameters are only capabilities, plus an optional final `args: list<str>` that
+  receives the command-line arguments;
+- it returns `()`, optionally `| err(...)`.
+
+```irq
+mod greet
+
+pub fn main(env: Env, out: Stdout, err_out: Stderr, args: list<str>) -> () | err(IoError, NoNames)
+  reads: env
+  writes: io
+  body:
+    if len(args) == 0:
+      try print(err_out, "usage: greet NAME...\n")
+      return err(NoNames)
+    let mut greeting: str = "Hello"
+    match env_var(env, "GREETING"):
+      some(g):
+        greeting = g
+      none:
+        greeting = "Hello"
+    for name in args:
+      try print(out, greeting + ", " + name + "!\n")
+    return ok(())
+```
+
+```sh
+irq build --bin greet.irq greet     # a native executable
+./greet Ada Bob                     # Hello, Ada!  Hello, Bob!
+GREETING=Salam ./greet Ada          # Salam, Ada!
+./greet                             # stderr: "usage: greet NAME..." then "error: NoNames"; exit 1
+```
+
+The executable's own output is all that appears on stdout. A declared error prints
+`error: Name` on stderr and exits with 1; a trap prints `trap: Name` and exits with 3.
+
+`irq run` and `irq interpret` run `main` (or any function) the same way. They grant the
+capabilities, pass stdin through, and print the JSON result line after the program's
+output. `examples/cli/` has `wc`, `greet` and `tally`.
+
+To read lines until the end of input:
+
+```text
+let mut done: bool = false
+while not done:
+  match try read_line(input):
+    some(line):
+      ...
+    none:
+      done = true
+```
+
 ---
 
 ## 17. Built-in function reference
@@ -993,7 +1180,11 @@ fallible and needs `try` or `match`.
 
 | Function | Arguments | Result | Fails with |
 | --- | --- | --- | --- |
-| `len(x)` | `list<T>` or `str` | `u64` | |
+| `len(x)` | `list<T>`, `map<K, V>` or `str` | `u64` | |
+| `put(m, k, v)` / `remove(m, k)` | `map<K, V>`, `K`[, `V`] | `map<K, V>` | |
+| `lookup(m, k)` | `map<K, V>`, `K` | `opt<V>` | |
+| `has(m, k)` | `map<K, V>`, `K` | `bool` | |
+| `keys(m)` / `values(m)` | `map<K, V>` | `list<K>` / `list<V>` | |
 | `push(xs, v)` | `list<T>`, `T` | `list<T>` | |
 | `get(xs, i)` | `list<T>`, `u64` | `T` | `OutOfBounds`* |
 | `set(xs, i, v)` | `list<T>`, `u64`, `T` | `list<T>` | `OutOfBounds`* |
@@ -1003,6 +1194,8 @@ fallible and needs `try` or `match`.
 | `slice(s, a, b)` | `str`, `u64`, `u64` | `str` | `OutOfBounds` |
 | `to_str(x)` | integer, `bool` or `str` | `str` | |
 | `parse_i64(s)` | `str` | `i64` | `InvalidNumber` |
+| `encode_json(v)` | any storable value | `str` | |
+| `let x: T = try decode_json(s)` | `str` | `T` from context | `InvalidData` |
 | `to_i32(x)` `to_i64(x)` `to_u32(x)` `to_u64(x)` | any integer | that type | `Overflow` when lossy (§4) |
 | `checked_add/sub/mul(a, b)` | two of the same integer type | that type | `Overflow` |
 | `checked_div/rem(a, b)` | two of the same integer type | that type | `DivisionByZero`, `Overflow` |
@@ -1011,8 +1204,12 @@ fallible and needs `try` or `match`.
 | `list_dir(d, p)` | `Dir`, `str` | `list<str>` | `NotFound`, `Denied`, `InvalidPath` |
 | `path_exists(d, p)` | `Dir`, `str` | `bool` | `Denied`, `InvalidPath` |
 | `subdir(d, p)` | `Dir`, `str` | `Dir` | `NotFound`, `Denied`, `InvalidPath` |
+| `print(o, text)` | `Stdout` or `Stderr`, `str` | `()` | `IoError` |
+| `read_line(i)` / `read_all(i)` | `Stdin` | `opt<str>` / `str` | `IoError`, `InvalidData` |
+| `env_var(e, name)` | `Env`, `str` | `opt<str>` | |
+| `now_ms(c)` | `Clock` | `i64` | |
 
-\* not fallible inside the proven `while i < len(xs):` loop ([§12](#12-lists)).
+\* not fallible inside the proven `while i < len(xs):` loop ([§12](#12-lists-and-maps)).
 
 ---
 
@@ -1082,6 +1279,7 @@ What it means precisely:
 | `irq emit-rust <file.irq>` | print the generated Rust |
 | `irq emit-rust-project <dir>` | print the generated Rust of a project |
 | `irq build <file.irq> <out.rlib>` | compile to a Rust library |
+| `irq build --bin <file.irq> <out>` | compile `pub fn main` into a native command-line program |
 | `irq lsp` | Language Server on stdin/stdout (diagnostics, formatting, go to definition, hover) |
 | `irq prompt` | print the compact language guide for AI models |
 
@@ -1094,13 +1292,15 @@ What it means precisely:
 | `str` | any text (quote it in your shell: `"Ada Lovelace"`) |
 | `()` | `()` |
 | `Dir` | a directory path (`irq run` only) |
-| `list<T>`, `opt<T>`, structs, enums | not accepted; write a small wrapper function that builds them |
+| `Stdout`, `Stderr`, `Stdin`, `Env`, `Clock` | nothing: granted automatically |
+| final `args: list<str>` | all remaining arguments |
+| `list<T>`, `map<K, V>`, `opt<T>`, structs, enums | not accepted; write a small wrapper function that builds them |
 
 ### Results and exit codes
 
 | JSON | Exit code | Meaning |
 | --- | --- | --- |
-| `{"status":"ok","value":...}` | 0 | success; the value as JSON (`()` is `null`, structs are objects, lists are arrays, enums are `"Variant"` or `{"Variant":{...}}`, `opt` is the value or `null`) |
+| `{"status":"ok","value":...}` | 0 | success; the value as JSON (`()` is `null`, structs are objects, lists are arrays, enums are `"Variant"` or `{"Variant":{...}}`, `opt` is the value or `null`, maps are objects in key order) |
 | `{"status":"err","error":"Name"}` | 1 | the function returned a declared error |
 | `{"status":"error","diagnostics":[...]}` | 1 | the program did not compile ([§20](#20-diagnostics)) |
 | `{"status":"usage_error","message":"..."}` | 2 | wrong command, argument count or argument format |
@@ -1189,7 +1389,9 @@ languages, with what the compiler says.
 | --- | --- | --- |
 | `let x = 1` | `let x: i64 = 1` | `E0100 let declaration requires an explicit type` |
 | `x += 1` | `x = x + 1` | `E0100 unsupported statement` |
-| `a && b`, `a \|\| b`, `!a` | `a and b`, `a or b`, `not a` | `E0101 unexpected token after expression` |
+| `a && b`, `a \|\| b`, `!a` | `a and b`, `a or b`, `not a` | `E0101 && does not exist; write and` |
+| `m["k"]`, `xs[i]` | `lookup(m, "k")`, `try get(xs, i)` | `E0101 indexing with [...] does not exist` |
+| `for k in m:` | `for k in keys(m):` | `E0203 ... loop over keys(m) or values(m)` |
 | `for i in 0..n:` | a `while` loop with a counter | `E0101` |
 | `x = 1  # note` | the comment on its own line | `E0002 comments must occupy a line by themselves` |
 | `cond ? a : b` / `a if c else b` | an `if` statement | `E0002` / `E0101` |
@@ -1217,48 +1419,42 @@ languages, with what the compiler says.
 
 ## 22. Cookbook
 
-### A "map": a list of key/value structs
+### Counting with a map
 
 ```irq
 mod inventory
 
-pub struct Entry
-  key: str
-  count: i64
-
-pub fn add(items: list<Entry>, key: str, amount: i64) -> list<Entry>
+pub fn add(stock: map<str, i64>, item: str, amount: i64) -> map<str, i64>
   body:
-    let mut out: list<Entry> = items
-    let mut i: u64 = 0
-    while i < len(out):
-      let e: Entry = get(out, i)
-      if e.key == key:
-        out = set(out, i, Entry(key: key, count: e.count + amount))
-        return out
-      i = i + 1
-    out = push(out, Entry(key: key, count: amount))
+    let mut out: map<str, i64> = stock
+    match lookup(out, item):
+      some(n):
+        out = put(out, item, n + amount)
+      none:
+        out = put(out, item, amount)
     return out
 
-pub fn lookup(items: list<Entry>, key: str) -> i64 | err(NotFound)
+pub fn count_of(stock: map<str, i64>, item: str) -> i64 | err(NotFound)
   body:
-    for e in items:
-      if e.key == key:
-        return ok(e.count)
-    return err(NotFound)
+    match lookup(stock, item):
+      some(n):
+        return ok(n)
+      none:
+        return err(NotFound)
 
 pub fn demo() -> i64 | err(NotFound)
   body:
-    let mut stock: list<Entry> = []
+    let mut stock: map<str, i64> = {}
     stock = add(stock, "apple", 3)
     stock = add(stock, "pear", 1)
     stock = add(stock, "apple", 2)
-    return ok(try lookup(stock, "apple"))
+    return ok(try count_of(stock, "apple"))
 ```
 
 ### A missing value
 
 Use `opt<T>` ([§4](#optional-values-optt)) for "maybe no value": `owner: opt<str>`. Use a
-declared error (`err(NotFound)`, as in `lookup` above) when the caller should know why.
+declared error (`err(NotFound)`, as in `count_of` above) when the caller should know why.
 
 ### Safe accumulation
 
@@ -1345,12 +1541,14 @@ constrained decoding that accepts every valid program.
 10. Comments only on their own lines. Operators are `and`, `or`, `not`.
 11. Prefer `for x in xs:`; when indexing, loop with `while i < len(xs):` so `get`/`set` need
     no `try`.
-12. For a value that may be missing use `opt<T>` (`some(v)` / `none`), never a sentinel like
+12. For values by key use `map<K, V>`; read with `lookup(m, k)` (an `opt<V>`), update with
+    `m = put(m, k, v)`. There is no `m[k]`.
+13. For a value that may be missing use `opt<T>` (`some(v)` / `none`), never a sentinel like
     `-1`, and read it with `match` (`some(v):` then `none:`).
-13. For a fixed set of shapes use an `enum`, and `match` it with one arm per variant in
+14. For a fixed set of shapes use an `enum`, and `match` it with one arm per variant in
     declaration order (no `_`).
-14. Declare `reads: fs` / `writes: fs` when the function (or anything it calls) touches files.
-15. Write precise contracts when they are easy to state; they become runtime checks and can be
+15. Declare `reads: fs` / `writes: fs` when the function (or anything it calls) touches files.
+16. Write precise contracts when they are easy to state; they become runtime checks and can be
     proven by `irq verify`.
 
 **The loop that works:** generate → `irq check` → read `diagnostics` (apply `fixes`, or
@@ -1361,11 +1559,10 @@ syntax that is not in this guide: anything not described here does not exist.
 
 ## 24. Limits and what does not exist
 
-**Not in the language (yet):** floating point, `char`, maps/dictionaries, tuples,
+**Not in the language (yet):** floating point, `char`, tuples,
 generics, closures, traits/interfaces, references, `null`, exceptions, global
-variables, constants, string ordering, hexadecimal literals, multi-line strings, standard
-input/output, network, time, randomness, processes, and an entry point other than "run this
-function".
+variables, constants, string ordering, hexadecimal literals, multi-line strings, network,
+randomness, processes, files other than through `Dir`, and binary data (`bytes`).
 
 **Tooling limits:**
 
@@ -1389,7 +1586,7 @@ The language is pre-1.0: small breaking changes are possible and are listed in
 ```text
 mod name                              use other
 [pub] struct S                        [pub] fn f(a: T, b: U) -> R [| err(E1, E2)]
-  field: T                              reads: fs        writes: fs
+  field: T                              reads: fs, io    writes: io
                                         requires: cond   ensures: cond-with-result
                                         body:
                                           statements
@@ -1401,11 +1598,16 @@ match f(...):  ok(v):  err(e):              try f(...)   ok(v)   err(Name)
 [pub] enum E  /  Variant  /  Variant(f: T)   match e:  Variant:  Variant(v):  (every variant, in order)
 opt<T>  /  some(v)  /  none                  match o:  some(v):  none:
 
-types     i32 i64 u32 u64 bool str () list<T> opt<T> S m.S E m.E Dir
+types     i32 i64 u32 u64 bool str () list<T> map<K, V> opt<T> S m.S E m.E
+caps      Dir Stdout Stderr Stdin Env Clock   (host-granted parameters; never built, stored or compared)
 ops       or | and | == != < <= > >= | + - | * / % | not -x try | f() x.f
 lists     len push get* set* for         strings   len + split char_at code_at slice to_str parse_i64
+maps      {} {k: v} lookup put remove has keys values len   (ordered by key; lookup gives opt<V>)
+json      encode_json(v)   let x: T = try decode_json(text)   (strict; fails with InvalidData)
 ints      to_i32 to_i64 to_u32 to_u64 checked_add/sub/mul/div/rem
 files     read_text write_text list_dir path_exists subdir   (Dir + reads/writes: fs)
+terminal  print read_line read_all (Stdout Stderr Stdin + reads/writes: io)   env_var (Env)   now_ms (Clock)
+program   pub fn main(out: Stdout, ..., args: list<str>) -> () | err(...)    irq build --bin f.irq prog
 errors    Overflow DivisionByZero OutOfBounds InvalidNumber NotFound Denied InvalidPath InvalidData IoError
 traps     Overflow DivisionByZero OutOfBounds ContractViolation (StepLimit in interpret)
 commands  check check-project run interpret run-project verify fmt fix emit-rust build lsp prompt

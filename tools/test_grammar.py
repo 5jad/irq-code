@@ -129,6 +129,7 @@ def main() -> int:
         sorted((ROOT / "bench" / "reference" / "irq").glob("*.irq"))
         + sorted((ROOT / "examples").glob("*.irq"))
         + sorted((ROOT / "examples").glob("*/src/*.irq"))
+        + sorted((ROOT / "examples" / "cli").glob("*.irq"))
     )
     guide = (ROOT / "docs" / "llm" / "irq-llm-guide.md").read_text()
     guide_example = guide[guide.index("## Complete example") :].split("```")[1].lstrip("\n")

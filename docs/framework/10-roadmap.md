@@ -41,24 +41,24 @@
 | المخرجات | شرط الإنهاء |
 | --- | --- |
 | ✅ `enum` + `match` شامل (L1) **منفذ** | كل قاعدة بمثال مقبول ومرفوض (`crates/irq-check/tests/enums.rs`)، ومطابقة المفسّر والـRust تفاضلياً (`examples/enums.irq`) |
-| ✅ `opt<T>` (L3) **منفذ** (`crates/irq-check/tests/options.rs`، `examples/options.irq`)، و`map<K,V>` (L2)، و`bytes` (L4) | نفس الشيء |
-| `encode_json` / `decode_json` (L5) | ذهاب وإياب لكل نوع ينتج نفس القيمة (اختبار خاصية) |
+| ✅ `opt<T>` (L3) و`map<K, V>` (L2) **منفذان** (`crates/irq-check/tests/{options,maps}.rs`، `examples/{options,maps}.irq`)، و`bytes` (L4) | نفس الشيء |
+| ✅ `encode_json` / `decode_json` (L5) **منفذ** | ذهاب وإياب (`examples/json.irq` تفاضلياً)، و28 حالة صعبة متطابقة بين الـbackend والمفسّر |
 | تحديث المواصفة، ودليل النماذج، وGBNF، والدليل الشامل | `tests/docs.rs` و`test_grammar.py` ناجحان |
 
-### W1 · قدرات IO وأدوات CLI
+### W1 · قدرات IO وأدوات CLI ✅ منفذة
 
 | المخرجات | شرط الإنهاء |
 | --- | --- |
-| `Stdin`، و`Stdout`، و`Args`، و`Env`، و`Clock` (L6) | الآثار معلنة ومفروضة عبر الاستدعاءات، باختبارات رفض |
-| نقطة دخول `main` و`irq build --bin` | 3 أدوات CLI مثال (wc، وjq مبسط، وcsv إلى json) تعمل على 3 أنظمة |
+| ✅ `Stdin`، و`Stdout`، و`Stderr`، و`Env`، و`Clock`، و`args: list<str>` (L6) | الآثار معلنة ومفروضة عبر الاستدعاءات، باختبارات رفض (`crates/irq-check/tests/capabilities.rs`) |
+| ✅ نقطة دخول `main` و`irq build --bin` | 3 أدوات CLI مثال (`examples/cli/`: wc، وgreet، وtally بـJSON) يبنيها ويشغّلها اختبار على 3 أنظمة في CI |
 
-### W2 · خادم MVP
+### W2 · خادم MVP · ⏳ W2.1 منفذة ([`../web.md`](../web.md))
 
 | المخرجات | شرط الإنهاء |
 | --- | --- |
 | crate `irq-web-runtime` (HTTP بـRust) | يخدم طلبات ويعزل الـtrap ← 500 |
 | ميزات + توجيه بالملفات (الميزة + الملف = URL) + اسم الدالة = method | `irq web routes` يطابق الملفات، والمخالفات مرفوضة |
-| `Path`/`Query`/`Body` + JSON + `errors.irq` | حالات HTTP تمر على المفسّر والـRust (تفاضلي) |
+| `Path`/`Query`/`Payload` + JSON + `errors.irq` | حالات HTTP تمر على المفسّر والـRust (تفاضلي) |
 | `irq web new/add feature/add route/check/routes/map/explain/dev/build` | مشروع جديد يعمل بأمرين |
 | فرض حدود الميزات، ونقاء `model` و`shared`، والأسماء، وتنبيه `_id: i64` | كل قاعدة في [05](05-project-layout.md) لها اختبار رفض |
 

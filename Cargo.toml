@@ -12,6 +12,7 @@ members = [
   "crates/irq-verify",
   "crates/irq-interp",
   "crates/irq-cli",
+  "crates/irq-web",
 ]
 
 [workspace.package]

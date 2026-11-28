@@ -213,7 +213,7 @@ pub fn quantity(n: u32) -> Quantity | err(InvalidQuantity)
 | --- | --- |
 | `model.irq` | أنواع الـID ← structs ← enums ← دوال نقية عامة ← خاصة |
 | `service.irq` | الدوال العامة (أبجدياً) ← الخاصة |
-| ملف route | `use` ← `Path`/`Query`/`Body` ← `get`/`post`/`put`/`patch`/`delete` ← مساعدات |
+| ملف route | `use` ← `Path`/`Query`/`Payload` ← `get`/`post`/`put`/`patch`/`delete` ← مساعدات |
 | `errors.irq` | دالة `status` واحدة |
 
 ## 11. قواعد الأسماء
@@ -254,7 +254,7 @@ pub fn quantity(n: u32) -> Quantity | err(InvalidQuantity)
      "tables": ["orders"], "public": ["place_order", "cancel_order", "Order", "OrderId"],
      "routes": [
        {"method": "POST", "path": "/orders", "file": "app/orders/routes/index.irq",
-        "input": {"body": "Body{product: ProductId, quantity: Quantity}"}, "output": "Order",
+        "input": {"payload": "Payload{product: ProductId, quantity: Quantity}"}, "output": "Order",
         "errors": {"OutOfStock": 409}, "effects": ["reads: db", "writes: db"], "auth": "user"}
      ]}
   ]

@@ -1,0 +1,23 @@
+# The catalog is fixed until the database arrives (phase W3).
+pub fn catalog() -> list<Product>
+  body:
+    return [Product(id: ProductId(value: 1), name: "tea", price: 3, stock: 10), Product(id: ProductId(value: 2), name: "cake", price: 7, stock: 2), Product(id: ProductId(value: 3), name: "coffee", price: 5, stock: 0)]
+
+pub fn find_product(id: ProductId) -> Product | err(NotFound)
+  body:
+    for p in catalog():
+      if p.id == id:
+        return ok(p)
+    return err(NotFound)
+
+pub fn cheaper_than(limit: opt<u64>) -> list<Product>
+  body:
+    match limit:
+      some(max):
+        let mut out: list<Product> = []
+        for p in catalog():
+          if p.price <= max:
+            out = push(out, p)
+        return out
+      none:
+        return catalog()

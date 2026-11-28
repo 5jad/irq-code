@@ -1,0 +1,5 @@
+pub fn status(error: Error) -> u32
+  body:
+    match error:
+      NotFound:
+        return 404

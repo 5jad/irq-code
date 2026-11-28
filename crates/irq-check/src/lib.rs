@@ -38,8 +38,8 @@ pub struct Signature {
     pub params: Vec<String>,
     pub ret: String,
     pub errors: Vec<String>,
-    pub reads_fs: bool,
-    pub writes_fs: bool,
+    pub reads: Vec<String>,
+    pub writes: Vec<String>,
 }
 
 /// Checking context: all signatures plus the error set of the enclosing function.
@@ -59,10 +59,10 @@ pub struct Ctx {
     pub uses: std::collections::HashSet<String>,
     /// Qualified names of items that exist in an imported module but are private.
     pub private: std::collections::HashSet<String>,
-    /// File-system effects the enclosing function declares (`reads: fs`,
-    /// `writes: fs`). Contracts are checked with both off: they may not do IO.
-    pub reads_fs: bool,
-    pub writes_fs: bool,
+    /// Resources the enclosing function declares (`reads: fs, io`, `writes: io`).
+    /// Contracts are checked with both empty: they may not do IO.
+    pub reads: Vec<String>,
+    pub writes: Vec<String>,
     /// `(index, list)` pairs known to satisfy `index < len(list)` at this point,
     /// established by an enclosing `while index < len(list):`.
     pub in_bounds: std::cell::RefCell<Vec<(String, String)>>,
@@ -114,8 +114,8 @@ pub fn check_with(module: &Module, imports: &[Interface]) -> Result<(), Vec<Chec
             params: f.parameters.iter().map(|p| p.ty.clone()).collect(),
             ret: f.return_type.clone(),
             errors: f.errors.clone(),
-            reads_fs: f.reads_fs,
-            writes_fs: f.writes_fs,
+            reads: f.reads.clone(),
+            writes: f.writes.clone(),
         };
         if sigs.insert(f.name.clone(), signature).is_some() {
             errors.push(err(
@@ -241,8 +241,8 @@ pub fn check_with(module: &Module, imports: &[Interface]) -> Result<(), Vec<Chec
                         params: item.params.clone(),
                         ret: item.ret.clone(),
                         errors: item.errors.clone(),
-                        reads_fs: item.reads_fs,
-                        writes_fs: item.writes_fs,
+                        reads: item.reads.clone(),
+                        writes: item.writes.clone(),
                     },
                 );
             } else {
@@ -258,8 +258,8 @@ pub fn check_with(module: &Module, imports: &[Interface]) -> Result<(), Vec<Chec
         variants,
         uses,
         private,
-        reads_fs: false,
-        writes_fs: false,
+        reads: Vec::new(),
+        writes: Vec::new(),
         errors: Vec::new(),
         in_bounds: std::cell::RefCell::new(Vec::new()),
     };
@@ -310,16 +310,16 @@ pub fn check_with(module: &Module, imports: &[Interface]) -> Result<(), Vec<Chec
         }
         // Contracts are pure boolean expressions over parameters (and `result`).
         ctx.errors.clear();
-        ctx.reads_fs = false;
-        ctx.writes_fs = false;
+        ctx.reads.clear();
+        ctx.writes.clear();
         check_contract(&f.requires, "requires", f, &env, &ctx, &mut errors);
         let mut ensures_env = env.clone();
         ensures_env.insert("result".into(), (f.return_type.clone(), false));
         check_contract(&f.ensures, "ensures", f, &ensures_env, &ctx, &mut errors);
 
         ctx.errors = f.errors.clone();
-        ctx.reads_fs = f.reads_fs;
-        ctx.writes_fs = f.writes_fs;
+        ctx.reads = f.reads.clone();
+        ctx.writes = f.writes.clone();
         let first_body_error = errors.len();
         let returned = check_block(&f.body, f, &env, &ctx, false, &mut errors);
         attach_fixes(f, &ctx, &mut errors[first_body_error..]);
@@ -469,10 +469,17 @@ fn check_contract(
 
 fn supported_type(ty: &str, ctx: &Ctx) -> bool {
     scalar_type(ty)
-        || ty == "Dir"
+        || irq_ast::is_capability(ty)
         || nameable_struct(ty, ctx)
         || list_element(ty).is_some_and(|elem| element_type(elem, ctx))
         || optional_type(ty, ctx)
+        || map_type(ty, ctx)
+}
+
+/// `map<K, V>` with an ordered scalar key and a value a list could hold.
+fn map_type(ty: &str, ctx: &Ctx) -> bool {
+    irq_ast::map_types(ty)
+        .is_some_and(|(key, value)| irq_ast::map_key_type(key) && element_type(value, ctx))
 }
 
 /// `opt<T>` where `T` could be a list element and is not itself optional.
@@ -487,6 +494,7 @@ fn element_type(ty: &str, ctx: &Ctx) -> bool {
         || nameable_struct(ty, ctx)
         || list_element(ty).is_some_and(|inner| element_type(inner, ctx))
         || optional_type(ty, ctx)
+        || map_type(ty, ctx)
 }
 
 /// A struct or enum the source may name: local, or `m.S` with `use m`. Variant
@@ -500,21 +508,39 @@ fn nameable_struct(ty: &str, ctx: &Ctx) -> bool {
 
 /// A call may only perform file-system effects its caller declares.
 fn require_effects(callee: &str, ctx: &Ctx) -> Result<(), String> {
-    let (reads, writes) = if intrinsic_errors(callee).is_some() {
-        irq_ast::intrinsic_effects(callee)
+    let (reads, writes): (Vec<String>, Vec<String>) = if intrinsic_errors(callee).is_some() {
+        let (r, w) = irq_ast::intrinsic_effects(callee);
+        (
+            r.iter().map(|s| (*s).to_owned()).collect(),
+            w.iter().map(|s| (*s).to_owned()).collect(),
+        )
     } else {
         ctx.sigs
             .get(callee)
-            .map_or((false, false), |sig| (sig.reads_fs, sig.writes_fs))
+            .map_or((Vec::new(), Vec::new()), |sig| {
+                (sig.reads.clone(), sig.writes.clone())
+            })
     };
-    if reads && !ctx.reads_fs {
+    let what = |resource: &str| match resource {
+        "fs" => "files",
+        "io" => "the terminal",
+        "env" => "environment variables",
+        _ => "the clock",
+    };
+    if let Some(missing) = reads.iter().find(|r| !ctx.reads.contains(r)) {
         return Err(format!(
-            "`{callee}` reads files; declare `reads: fs` on this function (contracts may not do IO)"
+            "`{callee}` reads {}; declare `reads: {missing}` on this function (contracts may not do IO)",
+            what(missing)
         ));
     }
-    if writes && !ctx.writes_fs {
+    if let Some(missing) = writes.iter().find(|w| !ctx.writes.contains(w)) {
         return Err(format!(
-            "`{callee}` writes files; declare `writes: fs` on this function (contracts may not do IO)"
+            "`{callee}` writes {}; declare `writes: {missing}` on this function (contracts may not do IO)",
+            if missing == "io" {
+                "to the terminal"
+            } else {
+                what(missing)
+            }
         ));
     }
     Ok(())
@@ -532,9 +558,16 @@ fn unsupported_type(position: &str, ty: &str, ctx: &Ctx) -> String {
     {
         return problem;
     }
+    if let Some((key, _)) = irq_ast::map_types(ty)
+        && !irq_ast::map_key_type(key)
+    {
+        return format!(
+            "unsupported {position} type `{ty}`: map keys must be str, i32, i64, u32 or u64"
+        );
+    }
     if position == "return" {
         format!(
-            "unsupported return type `{ty}`; use one of i32, i64, u32, u64, bool, str, (), list<T>, opt<T>, a struct or an enum"
+            "unsupported return type `{ty}`; use one of i32, i64, u32, u64, bool, str, (), list<T>, opt<T>, map<K, V>, a struct or an enum"
         )
     } else {
         format!("unsupported {position} type `{ty}`")
@@ -671,21 +704,32 @@ fn check_structs(module: &Module, ctx: &Ctx, errors: &mut Vec<CheckError>) {
                 format!("duplicate struct `{}`", def.name),
             ));
         }
-        if ctx.sigs.contains_key(&def.name) || is_builtin(&def.name) || def.name == "list" {
+        if ctx.sigs.contains_key(&def.name)
+            || is_builtin(&def.name)
+            || def.name == "list"
+            || irq_ast::is_capability(&def.name)
+        {
             errors.push(struct_error(
                 &def.name,
                 def.line,
                 codes::TYPE_DUPLICATE_FUNCTION,
-                format!("struct `{}` has the same name as a function", def.name),
+                if irq_ast::is_capability(&def.name) {
+                    format!(
+                        "`{}` is a built-in capability type; choose another struct name",
+                        def.name
+                    )
+                } else {
+                    format!("struct `{}` has the same name as a function", def.name)
+                },
             ));
         }
         for (field, ty) in &ctx.structs[&def.name] {
-            if ty == "Dir" {
+            if irq_ast::is_capability(ty) {
                 errors.push(struct_error(
                     &def.name,
                     def.line,
                     codes::TYPE_UNSUPPORTED,
-                    format!("field `{field}`: a `Dir` capability cannot be stored in a struct; pass it as a parameter"),
+                    format!("field `{field}`: a `{ty}` capability cannot be stored in a struct; pass it as a parameter"),
                 ));
                 continue;
             }
@@ -756,12 +800,23 @@ fn check_enums(module: &Module, ctx: &Ctx, errors: &mut Vec<CheckError>) {
                 format!("`{}` is already defined as a struct or enum", def.name),
             ));
         }
-        if ctx.sigs.contains_key(&def.name) || is_builtin(&def.name) || def.name == "list" {
+        if ctx.sigs.contains_key(&def.name)
+            || is_builtin(&def.name)
+            || def.name == "list"
+            || irq_ast::is_capability(&def.name)
+        {
             errors.push(struct_error(
                 &def.name,
                 def.line,
                 codes::TYPE_DUPLICATE_FUNCTION,
-                format!("enum `{}` has the same name as a function", def.name),
+                if irq_ast::is_capability(&def.name) {
+                    format!(
+                        "`{}` is a built-in capability type; choose another enum name",
+                        def.name
+                    )
+                } else {
+                    format!("enum `{}` has the same name as a function", def.name)
+                },
             ));
         }
         for v in &def.variants {
@@ -792,12 +847,12 @@ fn check_enums(module: &Module, ctx: &Ctx, errors: &mut Vec<CheckError>) {
                 ));
             }
             for field in v.fields.iter().flatten() {
-                if field.ty == "Dir" {
+                if irq_ast::is_capability(&field.ty) {
                     errors.push(struct_error(
                         &def.name,
                         v.line,
                         codes::TYPE_UNSUPPORTED,
-                        format!("field `{}.{}`: a `Dir` capability cannot be stored in an enum; pass it as a parameter", v.name, field.name),
+                        format!("field `{}.{}`: a `{}` capability cannot be stored in an enum; pass it as a parameter", v.name, field.name, field.ty),
                     ));
                 } else if !supported_type(&field.ty, ctx) || field.ty == "()" {
                     errors.push(struct_error(
@@ -1066,7 +1121,7 @@ fn check_statement(
                             errors.push(err(
                                 codes::TYPE_MISMATCH,
                                 f,
-                                format!("`for` needs a list, found `{ty}`; for text use `split(s, \"\")`"),
+                                if irq_ast::map_types(&ty).is_some() { format!("`for` needs a list, found `{ty}`; loop over `keys(m)` or `values(m)`") } else { format!("`for` needs a list, found `{ty}`; for text use `split(s, \"\")`") },
                             ));
                             "()".to_owned()
                         }
@@ -1593,9 +1648,11 @@ fn intrinsic(
             .collect()
     };
     let arity = match name {
-        "len" | "to_str" | "parse_i64" => 1,
+        "len" | "to_str" | "parse_i64" | "keys" | "values" | "encode_json" | "decode_json"
+        | "read_line" | "read_all" | "now_ms" => 1,
+        "print" | "env_var" => 2,
         "get" | "push" | "char_at" | "code_at" | "split" | "read_text" | "list_dir"
-        | "path_exists" | "subdir" => 2,
+        | "path_exists" | "subdir" | "remove" | "lookup" | "has" => 2,
         _ => 3,
     };
     if arguments.len() != arity {
@@ -1624,14 +1681,87 @@ fn intrinsic(
             )),
         }
     };
+    let map_arg = || -> Result<(String, String, String), String> {
+        let ty = infer(&arguments[0], env, ctx)?;
+        match irq_ast::map_types(&ty) {
+            Some((key, value)) => Ok((ty.clone(), key.to_owned(), value.to_owned())),
+            None => Err(format!(
+                "argument 1 of `{name}` must be a map, found `{ty}`"
+            )),
+        }
+    };
     let result = match name {
         "len" => {
             let ty = infer(&arguments[0], env, ctx)?;
-            if ty != "str" && list_element(&ty).is_none() {
-                return Err(format!("`len` needs a list or str, found `{ty}`"));
+            if ty != "str" && list_element(&ty).is_none() && irq_ast::map_types(&ty).is_none() {
+                return Err(format!("`len` needs a list, map or str, found `{ty}`"));
             }
             "u64".to_owned()
         }
+        "put" => {
+            let (ty, key, value) = map_arg()?;
+            expect(1, &key)?;
+            expect(2, &value)?;
+            ty
+        }
+        "remove" => {
+            let (ty, key, _) = map_arg()?;
+            expect(1, &key)?;
+            ty
+        }
+        "lookup" => {
+            let (_, key, value) = map_arg()?;
+            expect(1, &key)?;
+            format!("opt<{value}>")
+        }
+        "has" => {
+            let (_, key, _) = map_arg()?;
+            expect(1, &key)?;
+            "bool".to_owned()
+        }
+        "encode_json" => {
+            let ty = infer(&arguments[0], env, ctx)?;
+            if !element_type(&ty, ctx) {
+                return Err(format!("`encode_json` cannot encode a `{ty}`"));
+            }
+            "str".to_owned()
+        }
+        "decode_json" => {
+            return Err(
+                "`decode_json` reads the type it is given: write `let value: T = try decode_json(text)`"
+                    .into(),
+            );
+        }
+        "print" => {
+            let stream = infer(&arguments[0], env, ctx)?;
+            if stream != "Stdout" && stream != "Stderr" {
+                return Err(format!(
+                    "argument 1 of `print` must be a `Stdout` or `Stderr` capability, found `{stream}`"
+                ));
+            }
+            expect(1, "str")?;
+            "()".to_owned()
+        }
+        "read_line" | "read_all" => {
+            expect(0, "Stdin")?;
+            if name == "read_line" {
+                "opt<str>"
+            } else {
+                "str"
+            }
+            .to_owned()
+        }
+        "env_var" => {
+            expect(0, "Env")?;
+            expect(1, "str")?;
+            "opt<str>".to_owned()
+        }
+        "now_ms" => {
+            expect(0, "Clock")?;
+            "i64".to_owned()
+        }
+        "keys" => format!("list<{}>", map_arg()?.1),
+        "values" => format!("list<{}>", map_arg()?.2),
         "get" => {
             let (_, elem) = list_arg()?;
             expect(1, "u64")?;
@@ -1902,6 +2032,30 @@ fn infer(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, Strin
             }
             Ok(format!("list<{elem}>"))
         }
+        Expression::Map(entries) => {
+            let Some(((first_key, first_value), rest)) = entries.split_first() else {
+                return Err(
+                    "an empty map `{}` needs a declared type, e.g. `let m: map<str, i64> = {}`"
+                        .into(),
+                );
+            };
+            let key = infer(first_key, env, ctx)?;
+            if !irq_ast::map_key_type(&key) {
+                return Err(format!(
+                    "map keys must be str or an integer type, found `{key}`"
+                ));
+            }
+            let value = infer(first_value, env, ctx)?;
+            if !element_type(&value, ctx) {
+                return Err(format!("a map cannot hold `{value}` values"));
+            }
+            let ty = format!("map<{key}, {value}>");
+            for (k, v) in rest {
+                check_map_entry(k, v, &key, &value, env, ctx)?;
+            }
+            check_distinct_keys(entries)?;
+            Ok(ty)
+        }
         Expression::Some(inner) => {
             let ty = infer(inner, env, ctx)?;
             if irq_ast::opt_element(&ty).is_some() {
@@ -2089,8 +2243,8 @@ fn infer(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, Strin
                     }
                 }
                 BinaryOp::Equal | BinaryOp::NotEqual => {
-                    if l == "Dir" {
-                        Err("`Dir` capabilities cannot be compared".into())
+                    if irq_ast::is_capability(&l) {
+                        Err(format!("`{l}` capabilities cannot be compared"))
                     } else if l == r {
                         Ok("bool".into())
                     } else {
@@ -2135,6 +2289,69 @@ fn unit_variant(name: &str, ctx: &Ctx) -> Option<Result<String, String>> {
     })
 }
 
+/// `try decode_json(text)` where the context expects `expected`.
+fn decode_json_into(
+    expected: &str,
+    arguments: &[Expression],
+    env: &Env,
+    ctx: &Ctx,
+) -> Result<String, String> {
+    if arguments.len() != 1 {
+        return Err(format!(
+            "built-in `decode_json` expects 1 argument(s), found {}",
+            arguments.len()
+        ));
+    }
+    let found = infer_expected(&arguments[0], "str", env, ctx)?;
+    if found != "str" {
+        return Err(format!(
+            "argument 1 of `decode_json` expects `str`, found `{found}`"
+        ));
+    }
+    if !element_type(expected, ctx) {
+        return Err(format!("`decode_json` cannot produce a `{expected}`"));
+    }
+    if !ctx.errors.iter().any(|e| e == "InvalidData") {
+        return Err(
+            "`decode_json` can fail with InvalidData: add it to this function's `| err(...)`; to handle it here instead, decode in a small `-> T | err(InvalidData)` function and `match` its result"
+                .into(),
+        );
+    }
+    Ok(expected.to_owned())
+}
+
+fn check_map_entry(
+    key: &Expression,
+    value: &Expression,
+    key_ty: &str,
+    value_ty: &str,
+    env: &Env,
+    ctx: &Ctx,
+) -> Result<(), String> {
+    let found = infer_expected(key, key_ty, env, ctx)?;
+    if found != key_ty {
+        return Err(format!("map key has type `{found}`, expected `{key_ty}`"));
+    }
+    let found = infer_expected(value, value_ty, env, ctx)?;
+    if found != value_ty {
+        return Err(format!(
+            "map value has type `{found}`, expected `{value_ty}`"
+        ));
+    }
+    Ok(())
+}
+
+/// A literal map may not repeat a literal key (the later one would silently win).
+fn check_distinct_keys(entries: &[(Expression, Expression)]) -> Result<(), String> {
+    for (i, (key, _)) in entries.iter().enumerate() {
+        let literal = matches!(key, Expression::String(_)) || is_const_integer(key);
+        if literal && entries[..i].iter().any(|(k, _)| k == key) {
+            return Err("a map literal repeats the same key".into());
+        }
+    }
+    Ok(())
+}
+
 fn infer_numeric_pair(
     left: &Expression,
     right: &Expression,
@@ -2145,10 +2362,14 @@ fn infer_numeric_pair(
     let contextual = |e: &Expression| {
         matches!(
             e,
-            Expression::List(_) | Expression::None | Expression::Some(_)
+            Expression::List(_) | Expression::Map(_) | Expression::None | Expression::Some(_)
         )
     };
-    let typed_by_context = |t: &str| list_element(t).is_some() || irq_ast::opt_element(t).is_some();
+    let typed_by_context = |t: &str| {
+        list_element(t).is_some()
+            || irq_ast::opt_element(t).is_some()
+            || irq_ast::map_types(t).is_some()
+    };
     if contextual(right) && !matches!(left, Expression::None) {
         let l = infer(left, env, signatures)?;
         if typed_by_context(&l) {
@@ -2228,6 +2449,19 @@ fn infer_expected(
                 ));
             }
         }
+        return Ok(expected.to_owned());
+    }
+    if let Expression::Try(inner) = expr
+        && let Expression::Call { callee, arguments } = inner.as_ref()
+        && callee == "decode_json"
+    {
+        return decode_json_into(expected, arguments, env, signatures);
+    }
+    if let (Some((key, value)), Expression::Map(entries)) = (irq_ast::map_types(expected), expr) {
+        for (k, v) in entries {
+            check_map_entry(k, v, key, value, env, signatures)?;
+        }
+        check_distinct_keys(entries)?;
         return Ok(expected.to_owned());
     }
     if matches!(expr, Expression::None) && irq_ast::opt_element(expected).is_none() {

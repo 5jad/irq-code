@@ -156,6 +156,8 @@ pub fn demo() -> u64 | err(Overflow)
 | `irq fix file.irq` | Apply the machine fixes from the diagnostics |
 | `irq lsp` | Language server: diagnostics, formatting, go to definition, hover |
 | `irq prompt` | Print the compact guide to put in a model's prompt |
+| `irq build --bin file.irq name` | Build `pub fn main` into a native command-line program |
+| `irq web check/routes/build/serve app/` | HTTP APIs from a folder of features ([`docs/web.md`](docs/web.md)) |
 | `irq emit-rust file.irq`, `irq build file.irq out.rlib` | Inspect or build the generated Rust |
 
 Results are one JSON line, with exit codes `0` ok, `1` declared error or compile error,
@@ -210,12 +212,12 @@ IRQ is **pre-1.0 (0.8)**. The language may still change; changes are recorded in
 [`CHANGELOG.md`](CHANGELOG.md).
 
 - **Works today:** everything described in the [guide](docs/guide.md): integers, `bool`,
-  `str`, lists, structs, enums with exhaustive `match`, `opt<T>` instead of null, modules,
-  explicit errors, contracts, file capabilities, static verification of loop-free code,
+  `str`, lists, key-ordered maps, structs, enums with exhaustive `match`, `opt<T>` instead
+  of null, JSON, modules, explicit errors, contracts, capabilities for files, terminal,
+  environment and clock, command-line programs, static verification of loop-free code,
   formatter, LSP.
-- **Not yet:** floating point, maps, generics, closures, standard input/output,
-  network, loop invariants in `irq verify`. See the [roadmap](TODO.md) and
-  [the road to 1.0](docs/release-1.0.md).
+- **Not yet:** floating point, generics, closures, network, binary data, loop invariants in
+  `irq verify`. See the [roadmap](TODO.md) and [the road to 1.0](docs/release-1.0.md).
 - **Security model:** file access is confined at the language level, not by an OS sandbox.
   Read [`docs/threat-model.md`](docs/threat-model.md) and [`SECURITY.md`](SECURITY.md).
 
@@ -224,6 +226,7 @@ IRQ is **pre-1.0 (0.8)**. The language may still change; changes are recorded in
 | Document | Contents |
 | --- | --- |
 | [Language guide](docs/guide.md) | Learn and use IRQ: every feature, the tools, errors, cookbook |
+| [Web apps](docs/web.md) | `irq-web`: features, routes from files, JSON APIs, the server |
 | [Specification](docs/spec.md) | Condensed normative reference (Arabic) |
 | [Guide for AI models](docs/llm/irq-llm-guide.md) | Compact prompt (`irq prompt`) |
 | [Grammar (EBNF)](docs/implemented-subset.ebnf) · [GBNF](docs/llm/irq.gbnf) | Formal syntax |

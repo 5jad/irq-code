@@ -5,6 +5,49 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **irq-web, first server** (framework phase W2.1). Commands: `irq web check`, `routes`,
+  `build` and `serve`.
+  - **Features:** an app is `app/<feature>/` folders, and each feature is one namespace
+    built from `model`, `service`, `errors` and `routes/`.
+  - **Routes:** the URL is the file path and the function name is the method.
+  - **Inputs:** `Path`, `Query` and `Payload` are typed and checked strictly.
+  - **Responses:** JSON. Each error's status comes from an exhaustive
+    `status(error: Error)`, and a trap becomes `500` with a trace id.
+  - **Server:** a hardened std-only HTTP/1.1 server (limits, timeouts, connection cap).
+  - **Example and docs:** `examples/web/shop` and `docs/web.md`.
+  - Files without a `mod` line are parsed with `irq_parser::parse_unit`.
+- **Command-line programs** (framework phase W1).
+  - New capabilities `Stdout`, `Stderr`, `Stdin`, `Env` and `Clock`, with `print`,
+    `read_line`, `read_all`, `env_var` and `now_ms`.
+  - Effects are now resource lists: `reads: clock, env, fs, io` and `writes: fs, io`,
+    checked through every call.
+  - `pub fn main(..., args: list<str>)` is a program. `irq build --bin` compiles it into a
+    native executable with clean output, errors on stderr and exit codes 0, 1 and 3.
+  - `irq run` and `irq interpret` grant capabilities, pass a trailing `list<str>` the
+    remaining arguments, and now pass stdin and stderr through.
+  - Examples: `examples/cli/{wc,greet,tally}.irq`, built and run by the test suite.
+  - **Breaking:** `print`, `read_line`, `read_all`, `env_var` and `now_ms` are built-in
+    names, and the capability names cannot name a struct or enum.
+- **Language: JSON** (W0-L5). `encode_json(v)` writes any storable value. `decode_json(text)`
+  reads the type its context gives (`let x: T = try decode_json(text)`) and fails with
+  `InvalidData`. Decoding is strict:
+  - integers only, within the target type;
+  - no unknown or duplicate keys;
+  - missing fields only for `opt`;
+  - canonical integer map keys.
+
+  The Rust backend and the interpreter implement the same rules. A 28-case corpus checks
+  that they agree. `put`/`lookup`… and now `encode_json`/`decode_json` are built-in names.
+- **Language: `map<K, V>`** (W0-L2). A map is always ordered by key; keys are `str` or an
+  integer type. Literals are `{}` and `{"a": 1}`, and a literal may not repeat a key.
+  - Reading: `lookup(m, k)` returns `opt<V>`, so a missing key cannot be ignored.
+  - Updating: `put` and `remove`, done in place for `m = put(m, ...)`.
+  - Querying: `has`, `keys`, `values` (both in key order) and `len`.
+  - `irq run` prints maps as JSON objects in key order.
+  - Clearer messages for `m[k]`, `xs[i]`, `&&` and `||`.
+  - **Breaking:** `put`, `remove`, `lookup`, `has`, `keys` and `values` are now built-in and
+    cannot be function names. The guide's "map from a list of structs" recipe now uses
+    `map`.
 - **Language: `opt<T>`** (W0-L3). A value that may be missing is `some(v)` or `none`; there is
   no null. It cannot be used as a `T`: it is read only through `match` with `some(v):` then
   `none:`. `none` takes its type from context. Optionals work in fields, in lists and with

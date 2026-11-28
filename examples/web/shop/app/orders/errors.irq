@@ -1,0 +1,9 @@
+pub fn status(error: Error) -> u32
+  body:
+    match error:
+      InvalidQuantity:
+        return 400
+      NotFound:
+        return 404
+      OutOfStock:
+        return 409

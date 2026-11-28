@@ -59,6 +59,382 @@ fn emit_prelude(tags: BTreeSet<String>, out: &mut String) {
     )
     .unwrap();
     out.push_str(FS_RUNTIME);
+    out.push_str(JSON_RUNTIME);
+    out.push_str(IO_RUNTIME);
+}
+
+/// Terminal, environment and clock capabilities. A value of one of these types
+/// exists only because the host passed it to the entry function.
+const IO_RUNTIME: &str = r#"
+#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct IrqStdout;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct IrqStderr;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct IrqStdin;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct IrqEnv;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct IrqClock;
+
+#[allow(dead_code)]
+fn __rt_print(to_stderr: bool, text: &str) -> Result<(), IrqError> {
+    use std::io::Write;
+    let result = if to_stderr {
+        let mut e = std::io::stderr().lock();
+        e.write_all(text.as_bytes()).and_then(|_| e.flush())
+    } else {
+        let mut o = std::io::stdout().lock();
+        o.write_all(text.as_bytes()).and_then(|_| o.flush())
+    };
+    result.map_err(|_| IrqError::IoError)
+}
+
+/// One line without its line break (`\n` or `\r\n`); `None` at end of input.
+#[allow(dead_code)]
+fn __rt_read_line() -> Result<Option<String>, IrqError> {
+    use std::io::BufRead;
+    let mut bytes = Vec::new();
+    let n = std::io::stdin().lock().read_until(b'\n', &mut bytes).map_err(|_| IrqError::IoError)?;
+    if n == 0 { return Ok(None); }
+    if bytes.last() == Some(&b'\n') { bytes.pop(); if bytes.last() == Some(&b'\r') { bytes.pop(); } }
+    String::from_utf8(bytes).map(Some).map_err(|_| IrqError::InvalidData)
+}
+
+#[allow(dead_code)]
+fn __rt_read_all() -> Result<String, IrqError> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::io::stdin().lock().read_to_end(&mut bytes).map_err(|_| IrqError::IoError)?;
+    String::from_utf8(bytes).map_err(|_| IrqError::InvalidData)
+}
+
+/// `None` when unset, not Unicode, or not a valid variable name.
+#[allow(dead_code)]
+fn __rt_env_var(name: &str) -> Option<String> {
+    if name.is_empty() || name.contains('=') || name.contains('\0') { return None; }
+    std::env::var(name).ok()
+}
+
+/// Milliseconds since 1970-01-01T00:00:00Z.
+#[allow(dead_code)]
+fn __rt_now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| <i64 as ::std::convert::TryFrom<u128>>::try_from(d.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+"#;
+
+const JSON_RUNTIME: &str = r#"/// JSON runtime behind `encode_json`/`decode_json`. Same rules as the reference
+/// interpreter (crates/irq-interp/src/json.rs); differential tests compare them.
+#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq)]
+pub enum IrqJsonValue { Null, Bool(bool), Int(String), Real, Str(String), Arr(Vec<IrqJsonValue>), Obj(Vec<(String, IrqJsonValue)>) }
+
+#[allow(dead_code)]
+pub trait IrqJson: Sized {
+    fn irq_json(&self, out: &mut String);
+    fn irq_from_json(v: &IrqJsonValue) -> Option<Self>;
+}
+
+#[allow(dead_code)]
+pub trait IrqJsonKey: Sized + Ord {
+    fn irq_key(&self) -> String;
+    fn irq_from_key(k: &str) -> Option<Self>;
+}
+
+#[allow(dead_code)]
+fn __rt_json_str(s: &str, out: &mut String) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+macro_rules! __irq_json_int {
+    ($($t:ty),*) => {$(
+        impl IrqJson for $t {
+            fn irq_json(&self, out: &mut String) { out.push_str(&self.to_string()); }
+            fn irq_from_json(v: &IrqJsonValue) -> Option<Self> {
+                match v { IrqJsonValue::Int(text) => text.parse::<i128>().ok().and_then(|n| <$t as ::std::convert::TryFrom<i128>>::try_from(n).ok()), _ => None }
+            }
+        }
+        impl IrqJsonKey for $t {
+            fn irq_key(&self) -> String { self.to_string() }
+            fn irq_from_key(k: &str) -> Option<Self> {
+                let n: i128 = k.parse().ok()?;
+                if n.to_string() != k { return None; }
+                <$t as ::std::convert::TryFrom<i128>>::try_from(n).ok()
+            }
+        }
+    )*};
+}
+__irq_json_int!(i32, i64, u32, u64);
+
+impl IrqJson for bool {
+    fn irq_json(&self, out: &mut String) { out.push_str(if *self { "true" } else { "false" }); }
+    fn irq_from_json(v: &IrqJsonValue) -> Option<Self> { match v { IrqJsonValue::Bool(b) => Some(*b), _ => None } }
+}
+impl IrqJson for String {
+    fn irq_json(&self, out: &mut String) { __rt_json_str(self, out); }
+    fn irq_from_json(v: &IrqJsonValue) -> Option<Self> { match v { IrqJsonValue::Str(s) => Some(s.clone()), _ => None } }
+}
+impl IrqJsonKey for String {
+    fn irq_key(&self) -> String { self.clone() }
+    fn irq_from_key(k: &str) -> Option<Self> { Some(k.to_string()) }
+}
+impl<T: IrqJson> IrqJson for Vec<T> {
+    fn irq_json(&self, out: &mut String) {
+        out.push('[');
+        for (i, item) in self.iter().enumerate() { if i > 0 { out.push(','); } item.irq_json(out); }
+        out.push(']');
+    }
+    fn irq_from_json(v: &IrqJsonValue) -> Option<Self> {
+        match v { IrqJsonValue::Arr(items) => items.iter().map(T::irq_from_json).collect(), _ => None }
+    }
+}
+impl<T: IrqJson> IrqJson for Option<T> {
+    fn irq_json(&self, out: &mut String) { match self { Some(v) => v.irq_json(out), None => out.push_str("null") } }
+    fn irq_from_json(v: &IrqJsonValue) -> Option<Self> {
+        match v { IrqJsonValue::Null => Some(None), other => T::irq_from_json(other).map(Some) }
+    }
+}
+impl<K: IrqJsonKey, V: IrqJson> IrqJson for ::std::collections::BTreeMap<K, V> {
+    fn irq_json(&self, out: &mut String) {
+        out.push('{');
+        for (i, (k, v)) in self.iter().enumerate() {
+            if i > 0 { out.push(','); }
+            __rt_json_str(&k.irq_key(), out);
+            out.push(':');
+            v.irq_json(out);
+        }
+        out.push('}');
+    }
+    fn irq_from_json(v: &IrqJsonValue) -> Option<Self> {
+        let IrqJsonValue::Obj(entries) = v else { return None };
+        let mut map = ::std::collections::BTreeMap::new();
+        for (k, v) in entries { map.insert(K::irq_from_key(k)?, V::irq_from_json(v)?); }
+        Some(map)
+    }
+}
+
+/// A struct field from a JSON object: missing is allowed only for `opt` fields.
+#[allow(dead_code)]
+fn __rt_json_field<T: IrqJson>(entries: &[(String, IrqJsonValue)], name: &str) -> Option<T> {
+    match entries.iter().find(|(k, _)| k == name) {
+        Some((_, v)) => T::irq_from_json(v),
+        // Only `Option<_>` decodes `null`, so only `opt` fields may be missing.
+        None => T::irq_from_json(&IrqJsonValue::Null),
+    }
+}
+
+#[allow(dead_code)]
+fn __rt_json_decode<T: IrqJson>(text: &str) -> Result<T, IrqError> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut p = __RtJsonParser { chars, pos: 0 };
+    p.ws();
+    let value = p.value(0).ok_or(IrqError::InvalidData)?;
+    p.ws();
+    if p.pos != p.chars.len() { return Err(IrqError::InvalidData); }
+    T::irq_from_json(&value).ok_or(IrqError::InvalidData)
+}
+
+#[allow(dead_code)]
+fn __rt_json_encode<T: IrqJson>(value: &T) -> String { let mut out = String::new(); value.irq_json(&mut out); out }
+
+struct __RtJsonParser { chars: Vec<char>, pos: usize }
+
+#[allow(dead_code)]
+impl __RtJsonParser {
+    fn peek(&self) -> Option<char> { self.chars.get(self.pos).copied() }
+    fn ws(&mut self) { while matches!(self.peek(), Some(' ' | '\t' | '\n' | '\r')) { self.pos += 1; } }
+    fn eat(&mut self, word: &str) -> bool {
+        let w: Vec<char> = word.chars().collect();
+        if self.chars.get(self.pos..self.pos + w.len()) == Some(&w[..]) { self.pos += w.len(); true } else { false }
+    }
+    fn value(&mut self, depth: usize) -> Option<IrqJsonValue> {
+        if depth > 128 { return None; }
+        match self.peek()? {
+            'n' => self.eat("null").then_some(IrqJsonValue::Null),
+            't' => self.eat("true").then_some(IrqJsonValue::Bool(true)),
+            'f' => self.eat("false").then_some(IrqJsonValue::Bool(false)),
+            '"' => self.string().map(IrqJsonValue::Str),
+            '[' => {
+                self.pos += 1;
+                let mut items = Vec::new();
+                self.ws();
+                if self.peek()? == ']' { self.pos += 1; return Some(IrqJsonValue::Arr(items)); }
+                loop {
+                    self.ws();
+                    items.push(self.value(depth + 1)?);
+                    self.ws();
+                    match self.peek()? {
+                        ',' => self.pos += 1,
+                        ']' => { self.pos += 1; return Some(IrqJsonValue::Arr(items)); }
+                        _ => return None,
+                    }
+                }
+            }
+            '{' => {
+                self.pos += 1;
+                let mut entries: Vec<(String, IrqJsonValue)> = Vec::new();
+                self.ws();
+                if self.peek()? == '}' { self.pos += 1; return Some(IrqJsonValue::Obj(entries)); }
+                loop {
+                    self.ws();
+                    let key = self.string()?;
+                    if entries.iter().any(|(k, _)| *k == key) { return None; }
+                    self.ws();
+                    if self.peek()? != ':' { return None; }
+                    self.pos += 1;
+                    self.ws();
+                    entries.push((key, self.value(depth + 1)?));
+                    self.ws();
+                    match self.peek()? {
+                        ',' => self.pos += 1,
+                        '}' => { self.pos += 1; return Some(IrqJsonValue::Obj(entries)); }
+                        _ => return None,
+                    }
+                }
+            }
+            '-' | '0'..='9' => self.number(),
+            _ => None,
+        }
+    }
+    fn digits(&mut self) { while matches!(self.peek(), Some('0'..='9')) { self.pos += 1; } }
+    fn number(&mut self) -> Option<IrqJsonValue> {
+        let start = self.pos;
+        if self.peek() == Some('-') { self.pos += 1; }
+        match self.peek()? { '0' => self.pos += 1, '1'..='9' => self.digits(), _ => return None }
+        let mut real = false;
+        if self.peek() == Some('.') {
+            real = true;
+            self.pos += 1;
+            if !matches!(self.peek(), Some('0'..='9')) { return None; }
+            self.digits();
+        }
+        if matches!(self.peek(), Some('e' | 'E')) {
+            real = true;
+            self.pos += 1;
+            if matches!(self.peek(), Some('+' | '-')) { self.pos += 1; }
+            if !matches!(self.peek(), Some('0'..='9')) { return None; }
+            self.digits();
+        }
+        Some(if real { IrqJsonValue::Real } else { IrqJsonValue::Int(self.chars[start..self.pos].iter().collect()) })
+    }
+    fn hex4(&mut self) -> Option<u32> {
+        let digits: String = self.chars.get(self.pos..self.pos + 4)?.iter().collect();
+        self.pos += 4;
+        if !digits.chars().all(|c| c.is_ascii_hexdigit()) { return None; }
+        u32::from_str_radix(&digits, 16).ok()
+    }
+    fn string(&mut self) -> Option<String> {
+        if self.peek()? != '"' { return None; }
+        self.pos += 1;
+        let mut out = String::new();
+        loop {
+            let c = self.peek()?;
+            self.pos += 1;
+            match c {
+                '"' => return Some(out),
+                '\\' => {
+                    let e = self.peek()?;
+                    self.pos += 1;
+                    match e {
+                        '"' => out.push('"'), '\\' => out.push('\\'), '/' => out.push('/'),
+                        'b' => out.push('\u{8}'), 'f' => out.push('\u{c}'), 'n' => out.push('\n'),
+                        'r' => out.push('\r'), 't' => out.push('\t'),
+                        'u' => {
+                            let first = self.hex4()?;
+                            let code = if (0xD800..0xDC00).contains(&first) {
+                                if !self.eat("\\u") { return None; }
+                                let second = self.hex4()?;
+                                if !(0xDC00..0xE000).contains(&second) { return None; }
+                                0x10000 + ((first - 0xD800) << 10) + (second - 0xDC00)
+                            } else { first };
+                            out.push(char::from_u32(code)?);
+                        }
+                        _ => return None,
+                    }
+                }
+                c if (c as u32) < 0x20 => return None,
+                c => out.push(c),
+            }
+        }
+    }
+}
+
+"#;
+
+/// `IrqJson` for a struct (also a variant payload): an object with every field,
+/// in declaration order; decoding rejects unknown fields and needs every non-`opt` one.
+fn emit_struct_json(path: &str, fields: &[(String, Type)], out: &mut String) {
+    let mut encode = String::from("out.push('{');");
+    for (i, (name, _)) in fields.iter().enumerate() {
+        if i > 0 {
+            encode.push_str(" out.push(',');");
+        }
+        write!(
+            encode,
+            " __rt_json_str(\"{name}\", out); out.push(':'); self.__irq_{name}.irq_json(out);"
+        )
+        .unwrap();
+    }
+    encode.push_str(" out.push('}');");
+    let names: Vec<String> = fields.iter().map(|(n, _)| format!("\"{n}\"")).collect();
+    let decoded: Vec<String> = fields
+        .iter()
+        .map(|(n, _)| format!("__irq_{n}: __rt_json_field(entries, \"{n}\")?"))
+        .collect();
+    writeln!(
+        out,
+        "impl IrqJson for {path} {{\n    fn irq_json(&self, out: &mut String) {{ {encode} }}\n    fn irq_from_json(v: &IrqJsonValue) -> Option<Self> {{\n        let IrqJsonValue::Obj(entries) = v else {{ return None }};\n        if entries.iter().any(|(k, _)| !matches!(k.as_str(), {})) {{ return None; }}\n        Some(Self {{ {} }})\n    }}\n}}\n",
+        names.join(" | "),
+        decoded.join(", ")
+    )
+    .unwrap();
+}
+
+/// `IrqJson` for an enum: `"V"` for a variant without fields, `{"V":{...}}` otherwise.
+fn emit_enum_json(def: &irq_hir::EnumDef, out: &mut String) {
+    let path = enum_path(&def.name);
+    let mut encode = Vec::new();
+    let mut unit = Vec::new();
+    let mut payload = Vec::new();
+    for (variant, fields) in &def.variants {
+        match fields {
+            None => {
+                encode.push(format!(
+                    "Self::__irqv_{variant} => __rt_json_str(\"{variant}\", out)"
+                ));
+                unit.push(format!("\"{variant}\" => Some(Self::__irqv_{variant})"));
+            }
+            Some(_) => {
+                let ty = struct_path(&irq_ast::payload_type(&def.name, variant));
+                encode.push(format!(
+                    "Self::__irqv_{variant}(p) => {{ out.push('{{'); __rt_json_str(\"{variant}\", out); out.push(':'); p.irq_json(out); out.push('}}'); }}"
+                ));
+                payload.push(format!(
+                    "\"{variant}\" => Some(Self::__irqv_{variant}(<{ty} as IrqJson>::irq_from_json(inner)?))"
+                ));
+            }
+        }
+    }
+    unit.push("_ => None".into());
+    payload.push("_ => None".into());
+    writeln!(
+        out,
+        "impl IrqJson for {path} {{\n    fn irq_json(&self, out: &mut String) {{ match self {{ {} }} }}\n    fn irq_from_json(v: &IrqJsonValue) -> Option<Self> {{\n        match v {{\n            IrqJsonValue::Str(s) => match s.as_str() {{ {} }},\n            IrqJsonValue::Obj(entries) if entries.len() == 1 => {{ let (k, inner) = &entries[0]; let _ = inner; match k.as_str() {{ {} }} }}\n            _ => None,\n        }}\n    }}\n}}\n",
+        encode.join(", "),
+        unit.join(", "),
+        payload.join(", ")
+    )
+    .unwrap();
 }
 
 /// File-system runtime behind the `Dir` capability. Every path is relative and is
@@ -222,6 +598,7 @@ fn emit_items(module: &Module, out: &mut String) -> Result<(), CodegenError> {
             fields.join(", ")
         )
         .unwrap();
+        emit_struct_json(&struct_path(&def.name), &def.fields, out);
     }
     for def in &module.enums {
         let mut variants = Vec::new();
@@ -241,6 +618,7 @@ fn emit_items(module: &Module, out: &mut String) -> Result<(), CodegenError> {
                         rust_fields.join(", ")
                     )
                     .unwrap();
+                    emit_struct_json(&struct_path(&payload), fields, out);
                     variants.push(format!("__irqv_{variant}({})", struct_path(&payload)));
                 }
             }
@@ -252,6 +630,7 @@ fn emit_items(module: &Module, out: &mut String) -> Result<(), CodegenError> {
             variants.join(", ")
         )
         .unwrap();
+        emit_enum_json(def, out);
     }
     for function in &module.functions {
         emit_function(function, out)?;
@@ -291,7 +670,50 @@ pub fn emit_project(modules: &[Module]) -> Result<String, CodegenError> {
 /// or `{"status":"trap","trap":"Overflow"}`.
 pub fn emit_runner(module: &Module, entry: &str) -> Result<String, CodegenError> {
     let library = emit(module)?;
-    runner(library, &[(String::new(), module)], module, entry, "")
+    runner(
+        library,
+        &[(String::new(), module)],
+        module,
+        entry,
+        "",
+        false,
+    )
+}
+
+/// Emits a command-line program whose `main` calls IRQ `pub fn main`. Its
+/// parameters may only be capabilities and an optional trailing `args: list<str>`;
+/// it returns `()`, optionally `| err(...)`. Output is the program's own; a declared
+/// error prints `error: Name` to stderr (exit 1), a trap `trap: Name` (exit 3).
+pub fn emit_program(module: &Module) -> Result<String, CodegenError> {
+    let main = module
+        .functions
+        .iter()
+        .find(|f| f.name == "main")
+        .ok_or_else(|| CodegenError("a program needs `pub fn main(...) -> ()`".into()))?;
+    if main.return_type != Type::Unit {
+        return Err(CodegenError(format!(
+            "`main` must return `()`, found `{}`",
+            irq_type(&main.return_type)
+        )));
+    }
+    for (index, (name, ty)) in main.parameters.iter().enumerate() {
+        let last = index + 1 == main.parameters.len();
+        let args = matches!(ty, Type::List(e) if **e == Type::Str) && last;
+        if !matches!(ty, Type::Cap(_)) && !args {
+            return Err(CodegenError(format!(
+                "`main` parameter `{name}`: only capabilities (Stdout, Stderr, Stdin, Env, Clock) and a final `args: list<str>` are allowed"
+            )));
+        }
+    }
+    let library = emit(module)?;
+    runner(
+        library,
+        &[(String::new(), module)],
+        module,
+        "main",
+        "",
+        true,
+    )
 }
 
 /// Like `emit_runner`, for `entry` in module `module_name` of a project.
@@ -315,6 +737,7 @@ pub fn emit_project_runner(
         module,
         entry,
         &format!("__irqm_{module_name}::"),
+        false,
     )
 }
 
@@ -324,6 +747,7 @@ fn runner(
     module: &Module,
     entry: &str,
     entry_path: &str,
+    binary: bool,
 ) -> Result<String, CodegenError> {
     let function = module
         .functions
@@ -392,40 +816,68 @@ fn runner(
             .unwrap();
         }
     }
+    // Capabilities are granted by the host; a trailing `list<str>` takes the
+    // remaining arguments; every other parameter takes one argument.
+    let rest = matches!(function.parameters.last(), Some((_, Type::List(e))) if **e == Type::Str);
+    let from_argv = function
+        .parameters
+        .iter()
+        .filter(|(_, ty)| !matches!(ty, Type::Cap(_)))
+        .count()
+        - usize::from(rest);
     out.push_str("fn main() {\n    let args: Vec<String> = std::env::args().skip(1).collect();\n");
-    writeln!(
-        out,
-        "    if args.len() != {} {{ __rt_usage(\"expected {} argument(s)\"); }}",
-        function.parameters.len(),
-        function.parameters.len()
-    )
-    .unwrap();
+    if rest {
+        writeln!(
+            out,
+            "    if args.len() < {from_argv} {{ __rt_usage(\"expected at least {from_argv} argument(s)\"); }}"
+        )
+        .unwrap();
+    } else {
+        writeln!(
+            out,
+            "    if args.len() != {from_argv} {{ __rt_usage(\"expected {from_argv} argument(s)\"); }}"
+        )
+        .unwrap();
+    }
     let mut call_args = Vec::new();
+    let mut next = 0usize;
     for (index, (name, ty)) in function.parameters.iter().enumerate() {
+        let is_rest = rest && index + 1 == function.parameters.len();
+        let at = next;
         let parse = match ty {
+            Type::Cap(cap) => format!("Irq{cap}"),
+            _ if is_rest => format!("args[{at}..].to_vec()"),
             Type::I32 | Type::I64 | Type::U32 | Type::U64 => format!(
-                "args[{index}].parse::<{}>().unwrap_or_else(|_| __rt_usage(\"argument `{name}` must be {}\"))",
+                "args[{at}].parse::<{}>().unwrap_or_else(|_| __rt_usage(\"argument `{name}` must be {}\"))",
                 rust_type(ty),
                 rust_type(ty)
             ),
             Type::Bool => format!(
-                "match args[{index}].as_str() {{ \"true\" => true, \"false\" => false, _ => __rt_usage(\"argument `{name}` must be true or false\") }}"
+                "match args[{at}].as_str() {{ \"true\" => true, \"false\" => false, _ => __rt_usage(\"argument `{name}` must be true or false\") }}"
             ),
-            Type::Str => format!("args[{index}].clone()"),
+            Type::Str => format!("args[{at}].clone()"),
             Type::Unit => format!(
-                "if args[{index}] == \"()\" {{ () }} else {{ __rt_usage(\"argument `{name}` must be ()\") }}"
+                "if args[{at}] == \"()\" {{ () }} else {{ __rt_usage(\"argument `{name}` must be ()\") }}"
             ),
             // The host grants a directory by naming it on the command line.
             Type::Dir => format!(
-                "IrqDir::grant(&args[{index}]).unwrap_or_else(|m| __rt_usage(&format!(\"argument `{name}`: {{m}}\")))"
+                "IrqDir::grant(&args[{at}]).unwrap_or_else(|m| __rt_usage(&format!(\"argument `{name}`: {{m}}\")))"
             ),
-            Type::Error | Type::List(_) | Type::Struct(_) | Type::Enum(_) | Type::Opt(_) => {
+            Type::Error
+            | Type::List(_)
+            | Type::Struct(_)
+            | Type::Enum(_)
+            | Type::Opt(_)
+            | Type::Map(..) => {
                 return Err(CodegenError(format!(
                     "`irq run` cannot pass a `{}` argument; call this function from another IRQ function",
                     irq_type(ty)
                 )));
             }
         };
+        if !matches!(ty, Type::Cap(_)) {
+            next += 1;
+        }
         writeln!(out, "    let __arg{index}: {} = {parse};", rust_type(ty)).unwrap();
         call_args.push(format!("__arg{index}"));
     }
@@ -435,7 +887,14 @@ fn runner(
         call_args.join(", ")
     )
     .unwrap();
-    if function.is_fallible() {
+    if binary {
+        // A command-line program: its own output only; status on stderr and exit code.
+        if function.is_fallible() {
+            out.push_str("    match outcome {\n        Ok(Ok(_)) => {}\n        Ok(Err(error)) => { eprintln!(\"error: {:?}\", error); std::process::exit(1); }\n        Err(trap) => { eprintln!(\"trap: {:?}\", trap); std::process::exit(3); }\n    }\n");
+        } else {
+            out.push_str("    match outcome {\n        Ok(_) => {}\n        Err(trap) => { eprintln!(\"trap: {:?}\", trap); std::process::exit(3); }\n    }\n");
+        }
+    } else if function.is_fallible() {
         out.push_str(
             "    match outcome {\n        Ok(Ok(value)) => { println!(\"{{\\\"status\\\":\\\"ok\\\",\\\"value\\\":{}}}\", __RtJson::json(&value)); }\n        Ok(Err(error)) => { println!(\"{{\\\"status\\\":\\\"err\\\",\\\"error\\\":\\\"{:?}\\\"}}\", error); std::process::exit(1); }\n        Err(trap) => { println!(\"{{\\\"status\\\":\\\"trap\\\",\\\"trap\\\":\\\"{:?}\\\"}}\", trap); std::process::exit(3); }\n    }\n",
         );
@@ -489,6 +948,16 @@ impl __RtJson for u32 { fn json(&self) -> String { self.to_string() } }
 impl __RtJson for u64 { fn json(&self) -> String { self.to_string() } }
 impl __RtJson for bool { fn json(&self) -> String { self.to_string() } }
 impl __RtJson for () { fn json(&self) -> String { "null".to_string() } }
+/// JSON object keys are strings: a str key as itself, an integer key as its digits.
+trait __RtKey { fn key(&self) -> String; }
+impl __RtKey for String { fn key(&self) -> String { __RtJson::json(self) } }
+impl __RtKey for i32 { fn key(&self) -> String { format!("\"{}\"", self) } }
+impl __RtKey for i64 { fn key(&self) -> String { format!("\"{}\"", self) } }
+impl __RtKey for u32 { fn key(&self) -> String { format!("\"{}\"", self) } }
+impl __RtKey for u64 { fn key(&self) -> String { format!("\"{}\"", self) } }
+impl<K: __RtKey, V: __RtJson> __RtJson for ::std::collections::BTreeMap<K, V> {
+    fn json(&self) -> String { format!("{{{}}}", self.iter().map(|(k, v)| format!("{}:{}", k.key(), v.json())).collect::<Vec<_>>().join(",")) }
+}
 impl<T: __RtJson> __RtJson for Option<T> {
     fn json(&self) -> String { match self { Some(v) => v.json(), None => "null".to_string() } }
 }
@@ -796,6 +1265,21 @@ fn emit_expr(expr: &Expression) -> Result<String, CodegenError> {
         ExpressionKind::Integer(n) => Ok(format!("{n}{}", rust_type(&expr.ty))),
         ExpressionKind::Boolean(v) => Ok(v.to_string()),
         ExpressionKind::String(v) => Ok(format!("String::from({v:?})")),
+        ExpressionKind::Map(entries) => {
+            let mut code = format!(
+                "{{ let mut __tmp_m: {} = ::std::collections::BTreeMap::new();",
+                rust_type(&expr.ty)
+            );
+            for (key, value) in entries {
+                code.push_str(&format!(
+                    " __tmp_m.insert({}, {});",
+                    emit_expr(key)?,
+                    emit_expr(value)?
+                ));
+            }
+            code.push_str(" __tmp_m }");
+            Ok(code)
+        }
         ExpressionKind::Some(value) => Ok(format!("Some({})", emit_expr(value)?)),
         ExpressionKind::None => Ok(format!(
             "None::<{}>",
@@ -967,6 +1451,7 @@ fn irq_type(ty: &Type) -> String {
         Type::List(elem) => format!("list<{}>", irq_type(elem)),
         Type::Struct(name) | Type::Enum(name) => name.clone(),
         Type::Opt(inner) => format!("opt<{}>", irq_type(inner)),
+        Type::Map(key, value) => format!("map<{}, {}>", irq_type(key), irq_type(value)),
         Type::Dir => "Dir".into(),
         Type::Str => "str".into(),
         Type::Error => "error".into(),
@@ -988,6 +1473,12 @@ fn rust_type(ty: &Type) -> String {
         Type::Struct(name) => struct_path(name),
         Type::Enum(name) => enum_path(name),
         Type::Opt(inner) => format!("Option<{}>", rust_type(inner)),
+        Type::Cap(cap) => format!("Irq{cap}"),
+        Type::Map(key, value) => format!(
+            "::std::collections::BTreeMap<{}, {}>",
+            rust_type(key),
+            rust_type(value)
+        ),
         Type::Dir => "IrqDir".into(),
     }
 }
@@ -1016,6 +1507,48 @@ fn emit_intrinsic(name: &str, args: &[Expression], ty: &Type) -> Result<String, 
             rust_type(ty),
             emit_expr(&args[0])?,
             index(1)?
+        ),
+        "put" => format!(
+            "{{ let mut __tmp_m: {} = {}; __tmp_m.insert({}, {}); __tmp_m }}",
+            rust_type(ty),
+            emit_expr(&args[0])?,
+            index(1)?,
+            index(2)?
+        ),
+        "remove" => format!(
+            "{{ let mut __tmp_m: {} = {}; __tmp_m.remove(&{}); __tmp_m }}",
+            rust_type(ty),
+            emit_expr(&args[0])?,
+            index(1)?
+        ),
+        "lookup" => format!("({}).get(&{}).cloned()", emit_borrow(&args[0])?, index(1)?),
+        "has" => format!("({}).contains_key(&{})", emit_borrow(&args[0])?, index(1)?),
+        "keys" => format!(
+            "({}).keys().cloned().collect::<Vec<_>>()",
+            emit_borrow(&args[0])?
+        ),
+        "values" => format!(
+            "({}).values().cloned().collect::<Vec<_>>()",
+            emit_borrow(&args[0])?
+        ),
+        "print" => format!(
+            "__rt_print({}, &{})",
+            if args[0].ty == Type::Cap("Stderr".into()) {
+                "true"
+            } else {
+                "false"
+            },
+            index(1)?
+        ),
+        "read_line" => "__rt_read_line()".to_owned(),
+        "read_all" => "__rt_read_all()".to_owned(),
+        "env_var" => format!("__rt_env_var(&{})", index(1)?),
+        "now_ms" => "__rt_now_ms()".to_owned(),
+        "encode_json" => format!("__rt_json_encode({})", emit_borrow(&args[0])?),
+        "decode_json" => format!(
+            "__rt_json_decode::<{}>({})",
+            rust_type(ty),
+            emit_borrow(&args[0])?
         ),
         "to_str" => format!("({}).to_string()", emit_expr(&args[0])?),
         "split" => format!(
@@ -1070,11 +1603,24 @@ fn emit_intrinsic(name: &str, args: &[Expression], ty: &Type) -> Result<String, 
     })
 }
 
-/// `xs = push(xs, v)` and `xs = try set(xs, i, v)` update the local in place
-/// instead of copying the list.
+/// `xs = push(xs, v)`, `xs = try set(xs, i, v)`, `m = put(m, k, v)` and
+/// `m = remove(m, k)` update the local in place instead of copying it.
 fn emit_in_place_update(name: &str, value: &Expression) -> Result<Option<String>, CodegenError> {
     let is_self = |e: &Expression| matches!(&e.kind, ExpressionKind::Local(n) if n == name);
     match &value.kind {
+        ExpressionKind::Intrinsic { name: op, args, .. } if op == "put" && is_self(&args[0]) => {
+            Ok(Some(format!(
+                "{{ let __tmp_k = {}; let __tmp_v = {}; __irq_{name}.insert(__tmp_k, __tmp_v); }}",
+                emit_expr(&args[1])?,
+                emit_expr(&args[2])?
+            )))
+        }
+        ExpressionKind::Intrinsic { name: op, args, .. } if op == "remove" && is_self(&args[0]) => {
+            Ok(Some(format!(
+                "{{ let __tmp_k = {}; __irq_{name}.remove(&__tmp_k); }}",
+                emit_expr(&args[1])?
+            )))
+        }
         ExpressionKind::Intrinsic { name: op, args, .. } if op == "push" && is_self(&args[0]) => {
             Ok(Some(format!(
                 "{{ let __tmp_v = {}; __irq_{name}.push(__tmp_v); }}",

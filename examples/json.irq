@@ -1,0 +1,64 @@
+mod json
+
+# `encode_json(v)` writes any value as JSON. `decode_json(text)` reads the type the
+# context asks for, strictly, and fails with `InvalidData`.
+
+pub enum Shape
+  Dot
+  Box(width: u32, height: u32)
+
+pub struct Drawing
+  id: i64
+  shapes: list<Shape>
+  title: opt<str>
+  counts: map<str, u32>
+
+pub fn drawing(n: u32) -> Drawing
+  requires: n <= 1000
+  body:
+    let mut shapes: list<Shape> = []
+    let mut i: u32 = 0
+    while i < n % 5:
+      if i % 2 == 0:
+        shapes = push(shapes, Dot)
+      else:
+        shapes = push(shapes, Box(width: i, height: n))
+      i = i + 1
+    let mut title: opt<str> = none
+    if n % 3 == 0:
+      title = some("t" + to_str(n))
+    return Drawing(id: to_i64(n), shapes: shapes, title: title, counts: {"shapes": i, "n": n})
+
+pub fn encoded(n: u32) -> str
+  requires: n <= 1000
+  body:
+    return encode_json(drawing(n))
+
+pub fn decode_drawing(text: str) -> Drawing | err(InvalidData)
+  body:
+    return ok(try decode_json(text))
+
+pub fn survives_roundtrip(n: u32) -> bool
+  requires: n <= 1000
+  body:
+    match decode_drawing(encode_json(drawing(n))):
+      ok(d):
+        return d == drawing(n)
+      err(e):
+        return false
+
+pub fn sum_list(n: u32) -> i64
+  requires: n <= 1000
+  body:
+    match decode_numbers("[" + to_str(n) + ", -" + to_str(n) + ", 7]"):
+      ok(xs):
+        let mut total: i64 = 0
+        for x in xs:
+          total = total + x
+        return total
+      err(e):
+        return -1
+
+pub fn decode_numbers(text: str) -> list<i64> | err(InvalidData)
+  body:
+    return ok(try decode_json(text))

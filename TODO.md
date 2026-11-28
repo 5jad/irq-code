@@ -88,7 +88,9 @@
 - [x] `struct` بدلالة القيمة: بناء بأسماء الحقول، قراءة وكتابة متداخلة، مساواة، رفض الاحتواء الذاتي المباشر (IRQ 0.5).
 - [x] `enum` بقيم مرفقة مع `match` شامل بترتيب التعريف وبلا `_` (W0-L1، [`docs/spec.md` §13](docs/spec.md)).
 - [x] `opt<T>` بـ`some(v)`/`none` يُقرأ بـ`match` فقط (W0-L3، [`docs/spec.md` §14](docs/spec.md)).
-- [ ] `map<K,V>`. مؤجل: `list` من struct تكفي حالياً.
+- [x] `map<K, V>` مرتبة بالمفتاح، و`lookup` يعطي `opt<V>` (W0-L2، [`docs/spec.md` §15](docs/spec.md)).
+- [x] `encode_json` و`decode_json` (النوع من السياق، قراءة صارمة) (W0-L5، [`docs/spec.md` §16](docs/spec.md)).
+- [x] برامج سطر الأوامر: قدرات `Stdout`/`Stderr`/`Stdin`/`Env`/`Clock`، والآثار قوائم موارد، و`main`، و`irq build --bin` (W1، [`docs/spec.md` §17](docs/spec.md)).
 - [ ] `Result<T,E>` كنوع محلي، إذا أثبت الـbenchmark الحاجة إليه.
 
 ## المرحلة G — الوحدات والمشاريع
@@ -179,4 +181,12 @@
 
 ## إطار العمل `irq-web` — مقترح، مشروط ببوابة المرحلة C
 
-الدراسة الكاملة في [`docs/framework/`](docs/framework/00-README.md). عند إقرارها تُنقل مراحلها W0–W5 إلى هنا.
+الدراسة الكاملة في [`docs/framework/`](docs/framework/00-README.md).
+
+- [x] W0: `enum`، و`opt`، و`map`، وJSON (`bytes` مؤجل).
+- [x] W1: برامج سطر الأوامر.
+- [x] W2.1: أول خادم: ميزات، وroutes من الملفات، و`Path`/`Query`/`Payload`، وJSON، و`errors.irq`، و`irq web check/routes/build/serve` ([`docs/web.md`](docs/web.md)).
+- [ ] W2.2: `shared/`، و`irq web new/add/map/explain`، و`dev` بالمفسّر، ومسار الحقل في أخطاء 400.
+- [ ] W3: قاعدة البيانات (`Db`، وSQL حرفي، وملكية الجداول، وmigrations، واختبارات HTTP كبيانات).
+- [ ] W4: `auth:`، والأمان، والأدوات المتقدمة.
+- [ ] W5: تطبيقات مرجعية وbenchmark الإطار.

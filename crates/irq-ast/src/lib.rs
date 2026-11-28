@@ -48,8 +48,9 @@ pub struct InterfaceFn {
     pub ret: String,
     pub errors: Vec<String>,
     pub public: bool,
-    pub reads_fs: bool,
-    pub writes_fs: bool,
+    /// Resources read / written (sorted): `fs`, `io`, `env`, `clock`.
+    pub reads: Vec<String>,
+    pub writes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,8 +91,8 @@ pub fn interface(module: &Module) -> Interface {
                 ret: qualify_type(&f.return_type, module),
                 errors: f.errors.clone(),
                 public: f.public,
-                reads_fs: f.reads_fs,
-                writes_fs: f.writes_fs,
+                reads: f.reads.clone(),
+                writes: f.writes.clone(),
             })
             .collect(),
         structs: module
@@ -182,10 +183,11 @@ pub struct Function {
     pub requires: Expression,
     /// Postcondition over `result`, checked at runtime on every successful return.
     pub ensures: Expression,
-    /// `reads: fs` — the function (or something it calls) reads files.
-    pub reads_fs: bool,
-    /// `writes: fs` — the function (or something it calls) writes files.
-    pub writes_fs: bool,
+    /// `reads: fs, io` — resources the function (or something it calls) reads,
+    /// sorted and distinct. Empty for `reads: none` or no section.
+    pub reads: Vec<String>,
+    /// `writes: fs` — resources the function (or something it calls) writes.
+    pub writes: Vec<String>,
     pub body: Vec<Stmt>,
 }
 
@@ -315,6 +317,8 @@ pub enum Expression {
     None,
     /// `[a, b, c]`: a list literal. `[]` needs its type from context.
     List(Vec<Expression>),
+    /// `{key: value, ...}`: a map literal. `{}` needs its type from context.
+    Map(Vec<(Expression, Expression)>),
     /// `Point(x: 1, y: 2)`: a struct value with every field named exactly once.
     Construct {
         name: String,
@@ -400,7 +404,27 @@ pub const INTRINSICS: &[(&str, &[&str])] = &[
     ("code_at", &["OutOfBounds"]),
     ("slice", &["OutOfBounds"]),
     ("parse_i64", &["InvalidNumber"]),
+    ("put", &[]),
+    ("remove", &[]),
+    ("lookup", &[]),
+    ("has", &[]),
+    ("keys", &[]),
+    ("values", &[]),
+    ("encode_json", &[]),
+    ("decode_json", &["InvalidData"]),
+    ("print", &["IoError"]),
+    ("read_line", &["IoError", "InvalidData"]),
+    ("read_all", &["IoError", "InvalidData"]),
+    ("env_var", &[]),
+    ("now_ms", &[]),
 ];
+
+/// Capability types: granted by the host, never built, stored or compared.
+pub const CAPABILITIES: &[&str] = &["Dir", "Stdout", "Stderr", "Stdin", "Env", "Clock"];
+
+pub fn is_capability(ty: &str) -> bool {
+    CAPABILITIES.contains(&ty)
+}
 
 pub fn intrinsic_errors(name: &str) -> Option<&'static [&'static str]> {
     INTRINSICS
@@ -422,12 +446,21 @@ pub const BUILTIN_ERROR_TAGS: &[&str] = &[
     "IoError",
 ];
 
-/// File-system effect of an intrinsic: `(reads, writes)`.
-pub fn intrinsic_effects(name: &str) -> (bool, bool) {
+/// Resources a function may declare in `reads:`.
+pub const READ_RESOURCES: &[&str] = &["clock", "env", "fs", "io"];
+/// Resources a function may declare in `writes:`.
+pub const WRITE_RESOURCES: &[&str] = &["fs", "io"];
+
+/// Effects of an intrinsic: `(reads, writes)` resources.
+pub fn intrinsic_effects(name: &str) -> (&'static [&'static str], &'static [&'static str]) {
     match name {
-        "read_text" | "list_dir" | "path_exists" | "subdir" => (true, false),
-        "write_text" => (false, true),
-        _ => (false, false),
+        "read_text" | "list_dir" | "path_exists" | "subdir" => (&["fs"], &[]),
+        "write_text" => (&[], &["fs"]),
+        "print" => (&[], &["io"]),
+        "read_line" | "read_all" => (&["io"], &[]),
+        "env_var" => (&["env"], &[]),
+        "now_ms" => (&["clock"], &[]),
+        _ => (&[], &[]),
     }
 }
 
@@ -435,6 +468,27 @@ pub fn intrinsic_effects(name: &str) -> (bool, bool) {
 pub fn opt_element(ty: &str) -> Option<&str> {
     ty.strip_prefix("opt<")
         .and_then(|rest| rest.strip_suffix('>'))
+}
+
+/// The key and value types of `map<K, V>`, if `ty` is a map type.
+pub fn map_types(ty: &str) -> Option<(&str, &str)> {
+    let inner = ty.strip_prefix("map<")?.strip_suffix('>')?;
+    // Split at the top-level ", " (the value type may itself contain commas).
+    let mut depth = 0;
+    for (i, c) in inner.char_indices() {
+        match c {
+            '<' => depth += 1,
+            '>' => depth -= 1,
+            ',' if depth == 0 => return Some((&inner[..i], inner[i + 1..].trim_start())),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Types allowed as map keys: ordered, comparable scalars.
+pub fn map_key_type(ty: &str) -> bool {
+    matches!(ty, "str" | "i32" | "i64" | "u32" | "u64")
 }
 
 /// The element type of `list<T>`, if `ty` is a list type.

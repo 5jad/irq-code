@@ -51,7 +51,20 @@ fn to_json(value: &Value) -> Json {
                 .collect(),
         ),
         Value::Error(tag) => json!(tag),
+        Value::Map(entries) => Json::Object(
+            entries
+                .iter()
+                .map(|(k, v)| {
+                    let key = match k {
+                        Value::Str(s) => s.clone(),
+                        other => to_json(other).to_string(),
+                    };
+                    (key, to_json(v))
+                })
+                .collect(),
+        ),
         Value::Opt(Some(value)) => to_json(value),
+        Value::Cap(_) => Json::Null,
         Value::Opt(None) => Json::Null,
         Value::Enum {
             variant,
@@ -196,7 +209,8 @@ fn rust_type(ty: &Type) -> String {
 fn printable(ty: &Type) -> bool {
     match ty {
         Type::List(e) | Type::Opt(e) => printable(e),
-        Type::Struct(_) | Type::Enum(_) | Type::Dir | Type::Error => false,
+        Type::Map(k, v) => printable(k) && printable(v),
+        Type::Struct(_) | Type::Enum(_) | Type::Dir | Type::Cap(_) | Type::Error => false,
         _ => true,
     }
 }
@@ -226,6 +240,13 @@ impl Out for String {
         s.push('"'); s
     }
 }
+trait Key { fn key(&self) -> String; }
+impl Key for String { fn key(&self) -> String { self.out() } }
+impl Key for i32 { fn key(&self) -> String { format!("\"{}\"", self) } }
+impl Key for i64 { fn key(&self) -> String { format!("\"{}\"", self) } }
+impl Key for u32 { fn key(&self) -> String { format!("\"{}\"", self) } }
+impl Key for u64 { fn key(&self) -> String { format!("\"{}\"", self) } }
+impl<K: Key, V: Out> Out for ::std::collections::BTreeMap<K, V> { fn out(&self) -> String { format!("{{{}}}", self.iter().map(|(k, v)| format!("{}:{}", k.key(), v.out())).collect::<Vec<_>>().join(",")) } }
 impl<T: Out> Out for Option<T> { fn out(&self) -> String { match self { Some(v) => v.out(), None => "null".into() } } }
 impl<T: Out> Out for Vec<T> { fn out(&self) -> String { format!("[{}]", self.iter().map(|v| v.out()).collect::<Vec<_>>().join(",")) } }
 fn ok<T: Out>(v: T) { println!("{{\"ok\":{}}}", v.out()); }

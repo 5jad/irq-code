@@ -80,7 +80,7 @@ fn list_and_string_rules() {
     );
     assert_rejects(
         "mod c\nfn f() -> u64\n  body:\n    let xs: list<i32> = []\n    return len(xs) + len(5)\n",
-        "`len` needs a list or str",
+        "`len` needs a list, map or str",
     );
     assert_rejects(
         "mod c\nfn f() -> u64\n  body:\n    let xs: list<u64> = [1, true]\n    return len(xs)\n",

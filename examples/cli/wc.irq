@@ -1,0 +1,25 @@
+mod wc
+
+# Counts lines, words and characters on standard input, like `wc`.
+# Build: irq build --bin examples/cli/wc.irq wc   Run: echo "a b" | ./wc
+
+pub fn main(input: Stdin, out: Stdout) -> () | err(IoError, InvalidData)
+  reads: io
+  writes: io
+  body:
+    let mut lines: u64 = 0
+    let mut words: u64 = 0
+    let mut chars: u64 = 0
+    let mut done: bool = false
+    while not done:
+      match try read_line(input):
+        some(line):
+          lines = lines + 1
+          chars = chars + len(line) + 1
+          for w in split(line, " "):
+            if len(w) > 0:
+              words = words + 1
+        none:
+          done = true
+    try print(out, to_str(lines) + " " + to_str(words) + " " + to_str(chars) + "\n")
+    return ok(())
