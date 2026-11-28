@@ -96,7 +96,7 @@ pub struct User
 نوع للبيانات الثنائية (صور، ملفات، أجسام طلبات غير نصية)، مع تحويل صريح:
 `to_bytes(s)`، و`to_text(b)` الذي يفشل بـ`InvalidData` إذا لم تكن UTF-8.
 
-### L5 · JSON من الأنواع
+### L5 · JSON من الأنواع · **منفذ**
 
 **المبدأ:** النوع يحدد الشكل، والفك يأخذ نوعه من السياق (مثل الأرقام الحرفية اليوم):
 
@@ -105,7 +105,7 @@ let user: User = try decode_json(text)
 let text: str = encode_json(user)
 ```
 
-- `decode_json` يفشل بـ`InvalidData`. ورسالة الخطأ تحمل مسار الحقل (`$.phone`) وسببه.
+- `decode_json` يفشل بـ`InvalidData`، والقراءة صارمة (انظر [`../guide.md` §13](../guide.md#13-strings-and-json)). مسار الحقل وسببه (`$.phone`) **مؤجل إلى W2**، حيث يحتاجه رد 400.
 - لا `any` ولا JSON ديناميكي في البداية: كل JSON له struct. هذا يجبر التطبيق على شكل بيانات صريح.
 
 ### L6 · قدرات IO (خطوة CLI)

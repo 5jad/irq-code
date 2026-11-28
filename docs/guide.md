@@ -22,7 +22,7 @@
 10. [Errors: declared, explicit, never silent](#10-errors-declared-explicit-never-silent)
 11. [Contracts](#11-contracts)
 12. [Lists and maps](#12-lists-and-maps)
-13. [Strings](#13-strings)
+13. [Strings and JSON](#13-strings-and-json)
 14. [Structs and enums](#14-structs-and-enums)
 15. [Modules and projects](#15-modules-and-projects)
 16. [Files and capabilities](#16-files-and-capabilities)
@@ -755,7 +755,7 @@ pub fn report(text: str) -> str
 
 ---
 
-## 13. Strings
+## 13. Strings and JSON
 
 - `str` holds Unicode text. `len(s)` counts **characters** (code points), and every position
   is a character position. `len("عالم") == 4`.
@@ -798,6 +798,70 @@ pub fn sum_csv(line: str) -> i64 | err(InvalidNumber, Overflow)
 ```
 
 `irq run text.irq initials "Ada Lovelace"` → `{"status":"ok","value":"AL"}`.
+
+### JSON
+
+`encode_json(value)` writes any value as JSON text. `decode_json(text)` reads JSON into the
+type the context asks for and fails with `InvalidData`:
+
+```irq
+mod api
+
+pub enum Status
+  Pending
+  Shipped(tracking: str)
+
+pub struct Order
+  id: i64
+  items: list<str>
+  note: opt<str>
+  status: Status
+
+pub fn parse_order(text: str) -> Order | err(InvalidData)
+  body:
+    return ok(try decode_json(text))
+
+pub fn reply(text: str) -> str
+  body:
+    match parse_order(text):
+      ok(order):
+        return encode_json(order)
+      err(e):
+        return "{\"error\": \"InvalidData\"}"
+```
+
+```text
+$ irq run api.irq reply '{"id": 7, "items": ["tea"], "status": {"Shipped": {"tracking": "Z9"}}}'
+{"status":"ok","value":"{\"id\":7,\"items\":[\"tea\"],\"note\":null,\"status\":{\"Shipped\":{\"tracking\":\"Z9\"}}}"}
+```
+
+**The type comes from context**, like `[]` and `none`: write
+`let x: T = try decode_json(text)`, `return ok(try decode_json(text))`, or an assignment. A
+bare `decode_json(...)`, or `match decode_json(...)`, has no type and is rejected. To handle
+the error locally, decode in a small `-> T | err(InvalidData)` function and `match` its result,
+as above.
+
+| IRQ value | JSON |
+| --- | --- |
+| integers, `bool`, `str` | number, `true`/`false`, string |
+| `list<T>` | array |
+| struct | object with every field, in declaration order |
+| `opt<T>` | the value, or `null` |
+| `map<K, V>` | object in key order; integer keys are strings (`{"3": ...}`) |
+| enum variant without fields / with fields | `"Pending"` / `{"Shipped": {"tracking": "Z9"}}` |
+
+**Decoding is strict.** Each of these is `InvalidData`:
+
+- **Malformed text:** text that is not exactly one JSON value, or a duplicate object key.
+- **Wrong numbers:**
+  - a number with a fraction or exponent (`1.0`, `1e2`);
+  - a number outside the target type (`-1` for `u32`);
+  - an integer map key not in canonical form (`"07"`, `"-0"`).
+- **Wrong struct fields:** a missing field that is not `opt` (a missing `opt` field is `none`),
+  or an unknown field.
+- **Wrong variant:** an unknown variant, or the wrong shape for a variant.
+
+Unexpected input is never ignored.
 
 ---
 
@@ -1061,6 +1125,8 @@ fallible and needs `try` or `match`.
 | `slice(s, a, b)` | `str`, `u64`, `u64` | `str` | `OutOfBounds` |
 | `to_str(x)` | integer, `bool` or `str` | `str` | |
 | `parse_i64(s)` | `str` | `i64` | `InvalidNumber` |
+| `encode_json(v)` | any storable value | `str` | |
+| `let x: T = try decode_json(s)` | `str` | `T` from context | `InvalidData` |
 | `to_i32(x)` `to_i64(x)` `to_u32(x)` `to_u64(x)` | any integer | that type | `Overflow` when lossy (§4) |
 | `checked_add/sub/mul(a, b)` | two of the same integer type | that type | `Overflow` |
 | `checked_div/rem(a, b)` | two of the same integer type | that type | `DivisionByZero`, `Overflow` |
@@ -1461,6 +1527,7 @@ types     i32 i64 u32 u64 bool str () list<T> map<K, V> opt<T> S m.S E m.E Dir
 ops       or | and | == != < <= > >= | + - | * / % | not -x try | f() x.f
 lists     len push get* set* for         strings   len + split char_at code_at slice to_str parse_i64
 maps      {} {k: v} lookup put remove has keys values len   (ordered by key; lookup gives opt<V>)
+json      encode_json(v)   let x: T = try decode_json(text)   (strict; fails with InvalidData)
 ints      to_i32 to_i64 to_u32 to_u64 checked_add/sub/mul/div/rem
 files     read_text write_text list_dir path_exists subdir   (Dir + reads/writes: fs)
 errors    Overflow DivisionByZero OutOfBounds InvalidNumber NotFound Denied InvalidPath InvalidData IoError

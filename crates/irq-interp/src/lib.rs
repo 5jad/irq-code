@@ -12,6 +12,8 @@
 
 #![forbid(unsafe_code)]
 
+mod json;
+
 use irq_ast::{BinaryOp, UnaryOp};
 use irq_hir::{ErrorValue, Expression, ExpressionKind, Function, Module, Statement, Type};
 use std::collections::HashMap;
@@ -501,7 +503,9 @@ impl<'m> Machine<'m> {
                     Err("Overflow".into())
                 })
             }
-            ExpressionKind::Intrinsic { name, args, .. } => self.intrinsic(name, args, env),
+            ExpressionKind::Intrinsic { name, args, .. } => {
+                self.intrinsic(name, args, &expr.ty, env)
+            }
             _ => Err(Trap::Unsupported("`try`/`match` on a non-call".into()).into()),
         }
     }
@@ -545,7 +549,7 @@ impl<'m> Machine<'m> {
                 name,
                 args,
                 fallible,
-            } => match self.intrinsic(name, args, env)? {
+            } => match self.intrinsic(name, args, &expr.ty, env)? {
                 Ok(value) => value,
                 // A proven `get`/`set` that is out of bounds traps, as in the backend.
                 Err(_) if !fallible => return Err(Trap::OutOfBounds.into()),
@@ -702,6 +706,7 @@ impl<'m> Machine<'m> {
         &mut self,
         name: &str,
         args: &[Expression],
+        ty: &Type,
         env: &mut Env,
     ) -> Result<Result<Value, String>, Exit> {
         // `get(xs, i)` and `len(xs)` read a local list without copying it.
@@ -734,6 +739,16 @@ impl<'m> Machine<'m> {
                 Value::Map(entries) => entries.len() as i128,
                 other => unreachable!("len of {other:?}"),
             }),
+            "encode_json" => Value::Str(json::encode(&values[0])),
+            "decode_json" => {
+                let Value::Str(text) = &values[0] else {
+                    unreachable!("checked str")
+                };
+                match json::decode(text, ty, self.module) {
+                    Some(value) => value,
+                    None => return Ok(Err("InvalidData".into())),
+                }
+            }
             "put" | "remove" => {
                 let Value::Map(mut entries) = values[0].clone() else {
                     unreachable!()

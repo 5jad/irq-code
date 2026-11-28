@@ -1208,6 +1208,17 @@ mod formatting {
                         err_binding: err_binding.clone(),
                         err_body: strip(err_body),
                     },
+                    Statement::MatchEnum { scrutinee, arms } => Statement::MatchEnum {
+                        scrutinee: scrutinee.clone(),
+                        arms: arms
+                            .iter()
+                            .map(|arm| irq_ast::EnumArm {
+                                line: 0,
+                                body: strip(&arm.body),
+                                ..arm.clone()
+                            })
+                            .collect(),
+                    },
                     other => other.clone(),
                 },
             })
@@ -1221,6 +1232,12 @@ mod formatting {
         }
         for u in &mut m.uses {
             u.line = 0;
+        }
+        for e in &mut m.enums {
+            e.line = 0;
+            for v in &mut e.variants {
+                v.line = 0;
+            }
         }
         m.functions = m
             .functions

@@ -1608,7 +1608,7 @@ fn intrinsic(
             .collect()
     };
     let arity = match name {
-        "len" | "to_str" | "parse_i64" | "keys" | "values" => 1,
+        "len" | "to_str" | "parse_i64" | "keys" | "values" | "encode_json" | "decode_json" => 1,
         "get" | "push" | "char_at" | "code_at" | "split" | "read_text" | "list_dir"
         | "path_exists" | "subdir" | "remove" | "lookup" | "has" => 2,
         _ => 3,
@@ -1676,6 +1676,19 @@ fn intrinsic(
             let (_, key, _) = map_arg()?;
             expect(1, &key)?;
             "bool".to_owned()
+        }
+        "encode_json" => {
+            let ty = infer(&arguments[0], env, ctx)?;
+            if !element_type(&ty, ctx) {
+                return Err(format!("`encode_json` cannot encode a `{ty}`"));
+            }
+            "str".to_owned()
+        }
+        "decode_json" => {
+            return Err(
+                "`decode_json` reads the type it is given: write `let value: T = try decode_json(text)`"
+                    .into(),
+            );
         }
         "keys" => format!("list<{}>", map_arg()?.1),
         "values" => format!("list<{}>", map_arg()?.2),
@@ -2206,6 +2219,37 @@ fn unit_variant(name: &str, ctx: &Ctx) -> Option<Result<String, String>> {
     })
 }
 
+/// `try decode_json(text)` where the context expects `expected`.
+fn decode_json_into(
+    expected: &str,
+    arguments: &[Expression],
+    env: &Env,
+    ctx: &Ctx,
+) -> Result<String, String> {
+    if arguments.len() != 1 {
+        return Err(format!(
+            "built-in `decode_json` expects 1 argument(s), found {}",
+            arguments.len()
+        ));
+    }
+    let found = infer_expected(&arguments[0], "str", env, ctx)?;
+    if found != "str" {
+        return Err(format!(
+            "argument 1 of `decode_json` expects `str`, found `{found}`"
+        ));
+    }
+    if !element_type(expected, ctx) {
+        return Err(format!("`decode_json` cannot produce a `{expected}`"));
+    }
+    if !ctx.errors.iter().any(|e| e == "InvalidData") {
+        return Err(
+            "`decode_json` can fail with InvalidData: add it to this function's `| err(...)`; to handle it here instead, decode in a small `-> T | err(InvalidData)` function and `match` its result"
+                .into(),
+        );
+    }
+    Ok(expected.to_owned())
+}
+
 fn check_map_entry(
     key: &Expression,
     value: &Expression,
@@ -2336,6 +2380,12 @@ fn infer_expected(
             }
         }
         return Ok(expected.to_owned());
+    }
+    if let Expression::Try(inner) = expr
+        && let Expression::Call { callee, arguments } = inner.as_ref()
+        && callee == "decode_json"
+    {
+        return decode_json_into(expected, arguments, env, signatures);
     }
     if let (Some((key, value)), Expression::Map(entries)) = (irq_ast::map_types(expected), expr) {
         for (k, v) in entries {

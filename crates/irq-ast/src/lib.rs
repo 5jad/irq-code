@@ -408,6 +408,8 @@ pub const INTRINSICS: &[(&str, &[&str])] = &[
     ("has", &[]),
     ("keys", &[]),
     ("values", &[]),
+    ("encode_json", &[]),
+    ("decode_json", &["InvalidData"]),
 ];
 
 pub fn intrinsic_errors(name: &str) -> Option<&'static [&'static str]> {

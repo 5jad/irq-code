@@ -59,6 +59,323 @@ fn emit_prelude(tags: BTreeSet<String>, out: &mut String) {
     )
     .unwrap();
     out.push_str(FS_RUNTIME);
+    out.push_str(JSON_RUNTIME);
+}
+
+const JSON_RUNTIME: &str = r#"/// JSON runtime behind `encode_json`/`decode_json`. Same rules as the reference
+/// interpreter (crates/irq-interp/src/json.rs); differential tests compare them.
+#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq)]
+pub enum IrqJsonValue { Null, Bool(bool), Int(String), Real, Str(String), Arr(Vec<IrqJsonValue>), Obj(Vec<(String, IrqJsonValue)>) }
+
+#[allow(dead_code)]
+pub trait IrqJson: Sized {
+    fn irq_json(&self, out: &mut String);
+    fn irq_from_json(v: &IrqJsonValue) -> Option<Self>;
+}
+
+#[allow(dead_code)]
+pub trait IrqJsonKey: Sized + Ord {
+    fn irq_key(&self) -> String;
+    fn irq_from_key(k: &str) -> Option<Self>;
+}
+
+#[allow(dead_code)]
+fn __rt_json_str(s: &str, out: &mut String) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+macro_rules! __irq_json_int {
+    ($($t:ty),*) => {$(
+        impl IrqJson for $t {
+            fn irq_json(&self, out: &mut String) { out.push_str(&self.to_string()); }
+            fn irq_from_json(v: &IrqJsonValue) -> Option<Self> {
+                match v { IrqJsonValue::Int(text) => text.parse::<i128>().ok().and_then(|n| <$t as ::std::convert::TryFrom<i128>>::try_from(n).ok()), _ => None }
+            }
+        }
+        impl IrqJsonKey for $t {
+            fn irq_key(&self) -> String { self.to_string() }
+            fn irq_from_key(k: &str) -> Option<Self> {
+                let n: i128 = k.parse().ok()?;
+                if n.to_string() != k { return None; }
+                <$t as ::std::convert::TryFrom<i128>>::try_from(n).ok()
+            }
+        }
+    )*};
+}
+__irq_json_int!(i32, i64, u32, u64);
+
+impl IrqJson for bool {
+    fn irq_json(&self, out: &mut String) { out.push_str(if *self { "true" } else { "false" }); }
+    fn irq_from_json(v: &IrqJsonValue) -> Option<Self> { match v { IrqJsonValue::Bool(b) => Some(*b), _ => None } }
+}
+impl IrqJson for String {
+    fn irq_json(&self, out: &mut String) { __rt_json_str(self, out); }
+    fn irq_from_json(v: &IrqJsonValue) -> Option<Self> { match v { IrqJsonValue::Str(s) => Some(s.clone()), _ => None } }
+}
+impl IrqJsonKey for String {
+    fn irq_key(&self) -> String { self.clone() }
+    fn irq_from_key(k: &str) -> Option<Self> { Some(k.to_string()) }
+}
+impl<T: IrqJson> IrqJson for Vec<T> {
+    fn irq_json(&self, out: &mut String) {
+        out.push('[');
+        for (i, item) in self.iter().enumerate() { if i > 0 { out.push(','); } item.irq_json(out); }
+        out.push(']');
+    }
+    fn irq_from_json(v: &IrqJsonValue) -> Option<Self> {
+        match v { IrqJsonValue::Arr(items) => items.iter().map(T::irq_from_json).collect(), _ => None }
+    }
+}
+impl<T: IrqJson> IrqJson for Option<T> {
+    fn irq_json(&self, out: &mut String) { match self { Some(v) => v.irq_json(out), None => out.push_str("null") } }
+    fn irq_from_json(v: &IrqJsonValue) -> Option<Self> {
+        match v { IrqJsonValue::Null => Some(None), other => T::irq_from_json(other).map(Some) }
+    }
+}
+impl<K: IrqJsonKey, V: IrqJson> IrqJson for ::std::collections::BTreeMap<K, V> {
+    fn irq_json(&self, out: &mut String) {
+        out.push('{');
+        for (i, (k, v)) in self.iter().enumerate() {
+            if i > 0 { out.push(','); }
+            __rt_json_str(&k.irq_key(), out);
+            out.push(':');
+            v.irq_json(out);
+        }
+        out.push('}');
+    }
+    fn irq_from_json(v: &IrqJsonValue) -> Option<Self> {
+        let IrqJsonValue::Obj(entries) = v else { return None };
+        let mut map = ::std::collections::BTreeMap::new();
+        for (k, v) in entries { map.insert(K::irq_from_key(k)?, V::irq_from_json(v)?); }
+        Some(map)
+    }
+}
+
+/// A struct field from a JSON object: missing is allowed only for `opt` fields.
+#[allow(dead_code)]
+fn __rt_json_field<T: IrqJson>(entries: &[(String, IrqJsonValue)], name: &str) -> Option<T> {
+    match entries.iter().find(|(k, _)| k == name) {
+        Some((_, v)) => T::irq_from_json(v),
+        // Only `Option<_>` decodes `null`, so only `opt` fields may be missing.
+        None => T::irq_from_json(&IrqJsonValue::Null),
+    }
+}
+
+#[allow(dead_code)]
+fn __rt_json_decode<T: IrqJson>(text: &str) -> Result<T, IrqError> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut p = __RtJsonParser { chars, pos: 0 };
+    p.ws();
+    let value = p.value(0).ok_or(IrqError::InvalidData)?;
+    p.ws();
+    if p.pos != p.chars.len() { return Err(IrqError::InvalidData); }
+    T::irq_from_json(&value).ok_or(IrqError::InvalidData)
+}
+
+#[allow(dead_code)]
+fn __rt_json_encode<T: IrqJson>(value: &T) -> String { let mut out = String::new(); value.irq_json(&mut out); out }
+
+struct __RtJsonParser { chars: Vec<char>, pos: usize }
+
+#[allow(dead_code)]
+impl __RtJsonParser {
+    fn peek(&self) -> Option<char> { self.chars.get(self.pos).copied() }
+    fn ws(&mut self) { while matches!(self.peek(), Some(' ' | '\t' | '\n' | '\r')) { self.pos += 1; } }
+    fn eat(&mut self, word: &str) -> bool {
+        let w: Vec<char> = word.chars().collect();
+        if self.chars.get(self.pos..self.pos + w.len()) == Some(&w[..]) { self.pos += w.len(); true } else { false }
+    }
+    fn value(&mut self, depth: usize) -> Option<IrqJsonValue> {
+        if depth > 128 { return None; }
+        match self.peek()? {
+            'n' => self.eat("null").then_some(IrqJsonValue::Null),
+            't' => self.eat("true").then_some(IrqJsonValue::Bool(true)),
+            'f' => self.eat("false").then_some(IrqJsonValue::Bool(false)),
+            '"' => self.string().map(IrqJsonValue::Str),
+            '[' => {
+                self.pos += 1;
+                let mut items = Vec::new();
+                self.ws();
+                if self.peek()? == ']' { self.pos += 1; return Some(IrqJsonValue::Arr(items)); }
+                loop {
+                    self.ws();
+                    items.push(self.value(depth + 1)?);
+                    self.ws();
+                    match self.peek()? {
+                        ',' => self.pos += 1,
+                        ']' => { self.pos += 1; return Some(IrqJsonValue::Arr(items)); }
+                        _ => return None,
+                    }
+                }
+            }
+            '{' => {
+                self.pos += 1;
+                let mut entries: Vec<(String, IrqJsonValue)> = Vec::new();
+                self.ws();
+                if self.peek()? == '}' { self.pos += 1; return Some(IrqJsonValue::Obj(entries)); }
+                loop {
+                    self.ws();
+                    let key = self.string()?;
+                    if entries.iter().any(|(k, _)| *k == key) { return None; }
+                    self.ws();
+                    if self.peek()? != ':' { return None; }
+                    self.pos += 1;
+                    self.ws();
+                    entries.push((key, self.value(depth + 1)?));
+                    self.ws();
+                    match self.peek()? {
+                        ',' => self.pos += 1,
+                        '}' => { self.pos += 1; return Some(IrqJsonValue::Obj(entries)); }
+                        _ => return None,
+                    }
+                }
+            }
+            '-' | '0'..='9' => self.number(),
+            _ => None,
+        }
+    }
+    fn digits(&mut self) { while matches!(self.peek(), Some('0'..='9')) { self.pos += 1; } }
+    fn number(&mut self) -> Option<IrqJsonValue> {
+        let start = self.pos;
+        if self.peek() == Some('-') { self.pos += 1; }
+        match self.peek()? { '0' => self.pos += 1, '1'..='9' => self.digits(), _ => return None }
+        let mut real = false;
+        if self.peek() == Some('.') {
+            real = true;
+            self.pos += 1;
+            if !matches!(self.peek(), Some('0'..='9')) { return None; }
+            self.digits();
+        }
+        if matches!(self.peek(), Some('e' | 'E')) {
+            real = true;
+            self.pos += 1;
+            if matches!(self.peek(), Some('+' | '-')) { self.pos += 1; }
+            if !matches!(self.peek(), Some('0'..='9')) { return None; }
+            self.digits();
+        }
+        Some(if real { IrqJsonValue::Real } else { IrqJsonValue::Int(self.chars[start..self.pos].iter().collect()) })
+    }
+    fn hex4(&mut self) -> Option<u32> {
+        let digits: String = self.chars.get(self.pos..self.pos + 4)?.iter().collect();
+        self.pos += 4;
+        if !digits.chars().all(|c| c.is_ascii_hexdigit()) { return None; }
+        u32::from_str_radix(&digits, 16).ok()
+    }
+    fn string(&mut self) -> Option<String> {
+        if self.peek()? != '"' { return None; }
+        self.pos += 1;
+        let mut out = String::new();
+        loop {
+            let c = self.peek()?;
+            self.pos += 1;
+            match c {
+                '"' => return Some(out),
+                '\\' => {
+                    let e = self.peek()?;
+                    self.pos += 1;
+                    match e {
+                        '"' => out.push('"'), '\\' => out.push('\\'), '/' => out.push('/'),
+                        'b' => out.push('\u{8}'), 'f' => out.push('\u{c}'), 'n' => out.push('\n'),
+                        'r' => out.push('\r'), 't' => out.push('\t'),
+                        'u' => {
+                            let first = self.hex4()?;
+                            let code = if (0xD800..0xDC00).contains(&first) {
+                                if !self.eat("\\u") { return None; }
+                                let second = self.hex4()?;
+                                if !(0xDC00..0xE000).contains(&second) { return None; }
+                                0x10000 + ((first - 0xD800) << 10) + (second - 0xDC00)
+                            } else { first };
+                            out.push(char::from_u32(code)?);
+                        }
+                        _ => return None,
+                    }
+                }
+                c if (c as u32) < 0x20 => return None,
+                c => out.push(c),
+            }
+        }
+    }
+}
+
+"#;
+
+/// `IrqJson` for a struct (also a variant payload): an object with every field,
+/// in declaration order; decoding rejects unknown fields and needs every non-`opt` one.
+fn emit_struct_json(path: &str, fields: &[(String, Type)], out: &mut String) {
+    let mut encode = String::from("out.push('{');");
+    for (i, (name, _)) in fields.iter().enumerate() {
+        if i > 0 {
+            encode.push_str(" out.push(',');");
+        }
+        write!(
+            encode,
+            " __rt_json_str(\"{name}\", out); out.push(':'); self.__irq_{name}.irq_json(out);"
+        )
+        .unwrap();
+    }
+    encode.push_str(" out.push('}');");
+    let names: Vec<String> = fields.iter().map(|(n, _)| format!("\"{n}\"")).collect();
+    let decoded: Vec<String> = fields
+        .iter()
+        .map(|(n, _)| format!("__irq_{n}: __rt_json_field(entries, \"{n}\")?"))
+        .collect();
+    writeln!(
+        out,
+        "impl IrqJson for {path} {{\n    fn irq_json(&self, out: &mut String) {{ {encode} }}\n    fn irq_from_json(v: &IrqJsonValue) -> Option<Self> {{\n        let IrqJsonValue::Obj(entries) = v else {{ return None }};\n        if entries.iter().any(|(k, _)| !matches!(k.as_str(), {})) {{ return None; }}\n        Some(Self {{ {} }})\n    }}\n}}\n",
+        names.join(" | "),
+        decoded.join(", ")
+    )
+    .unwrap();
+}
+
+/// `IrqJson` for an enum: `"V"` for a variant without fields, `{"V":{...}}` otherwise.
+fn emit_enum_json(def: &irq_hir::EnumDef, out: &mut String) {
+    let path = enum_path(&def.name);
+    let mut encode = Vec::new();
+    let mut unit = Vec::new();
+    let mut payload = Vec::new();
+    for (variant, fields) in &def.variants {
+        match fields {
+            None => {
+                encode.push(format!(
+                    "Self::__irqv_{variant} => __rt_json_str(\"{variant}\", out)"
+                ));
+                unit.push(format!("\"{variant}\" => Some(Self::__irqv_{variant})"));
+            }
+            Some(_) => {
+                let ty = struct_path(&irq_ast::payload_type(&def.name, variant));
+                encode.push(format!(
+                    "Self::__irqv_{variant}(p) => {{ out.push('{{'); __rt_json_str(\"{variant}\", out); out.push(':'); p.irq_json(out); out.push('}}'); }}"
+                ));
+                payload.push(format!(
+                    "\"{variant}\" => Some(Self::__irqv_{variant}(<{ty} as IrqJson>::irq_from_json(inner)?))"
+                ));
+            }
+        }
+    }
+    unit.push("_ => None".into());
+    payload.push("_ => None".into());
+    writeln!(
+        out,
+        "impl IrqJson for {path} {{\n    fn irq_json(&self, out: &mut String) {{ match self {{ {} }} }}\n    fn irq_from_json(v: &IrqJsonValue) -> Option<Self> {{\n        match v {{\n            IrqJsonValue::Str(s) => match s.as_str() {{ {} }},\n            IrqJsonValue::Obj(entries) if entries.len() == 1 => {{ let (k, inner) = &entries[0]; let _ = inner; match k.as_str() {{ {} }} }}\n            _ => None,\n        }}\n    }}\n}}\n",
+        encode.join(", "),
+        unit.join(", "),
+        payload.join(", ")
+    )
+    .unwrap();
 }
 
 /// File-system runtime behind the `Dir` capability. Every path is relative and is
@@ -222,6 +539,7 @@ fn emit_items(module: &Module, out: &mut String) -> Result<(), CodegenError> {
             fields.join(", ")
         )
         .unwrap();
+        emit_struct_json(&struct_path(&def.name), &def.fields, out);
     }
     for def in &module.enums {
         let mut variants = Vec::new();
@@ -241,6 +559,7 @@ fn emit_items(module: &Module, out: &mut String) -> Result<(), CodegenError> {
                         rust_fields.join(", ")
                     )
                     .unwrap();
+                    emit_struct_json(&struct_path(&payload), fields, out);
                     variants.push(format!("__irqv_{variant}({})", struct_path(&payload)));
                 }
             }
@@ -252,6 +571,7 @@ fn emit_items(module: &Module, out: &mut String) -> Result<(), CodegenError> {
             variants.join(", ")
         )
         .unwrap();
+        emit_enum_json(def, out);
     }
     for function in &module.functions {
         emit_function(function, out)?;
@@ -1074,6 +1394,12 @@ fn emit_intrinsic(name: &str, args: &[Expression], ty: &Type) -> Result<String, 
         ),
         "values" => format!(
             "({}).values().cloned().collect::<Vec<_>>()",
+            emit_borrow(&args[0])?
+        ),
+        "encode_json" => format!("__rt_json_encode({})", emit_borrow(&args[0])?),
+        "decode_json" => format!(
+            "__rt_json_decode::<{}>({})",
+            rust_type(ty),
             emit_borrow(&args[0])?
         ),
         "to_str" => format!("({}).to_string()", emit_expr(&args[0])?),

@@ -99,6 +99,13 @@ match lookup(stock, "cake"):                  # lookup gives opt<V>: no m[k] exi
 Also `has(m, k) -> bool`, `keys(m) -> list<K>`, `values(m) -> list<V>` (key order), `len(m)`.
 Do not `for` over a map: loop over `keys(m)` or `values(m)`.
 
+## JSON
+`encode_json(v) -> str` writes any value. `decode_json(text)` reads the type the context
+gives, only as `let x: T = try decode_json(text)` or `return ok(try decode_json(text))`, in a
+function that declares `| err(InvalidData)`. Decoding is strict: no unknown or missing fields
+(except `opt` fields, which become `none`), integers only. JSON shapes: struct = object,
+`opt` = value or null, map = object, enum = `"Variant"` or `{"Variant": {...}}`.
+
 ## Enums
 ```
 enum Status                            # one variant per line, 2 spaces

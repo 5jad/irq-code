@@ -42,7 +42,7 @@
 | --- | --- |
 | ✅ `enum` + `match` شامل (L1) **منفذ** | كل قاعدة بمثال مقبول ومرفوض (`crates/irq-check/tests/enums.rs`)، ومطابقة المفسّر والـRust تفاضلياً (`examples/enums.irq`) |
 | ✅ `opt<T>` (L3) و`map<K, V>` (L2) **منفذان** (`crates/irq-check/tests/{options,maps}.rs`، `examples/{options,maps}.irq`)، و`bytes` (L4) | نفس الشيء |
-| `encode_json` / `decode_json` (L5) | ذهاب وإياب لكل نوع ينتج نفس القيمة (اختبار خاصية) |
+| ✅ `encode_json` / `decode_json` (L5) **منفذ** | ذهاب وإياب (`examples/json.irq` تفاضلياً)، و28 حالة صعبة متطابقة بين الـbackend والمفسّر |
 | تحديث المواصفة، ودليل النماذج، وGBNF، والدليل الشامل | `tests/docs.rs` و`test_grammar.py` ناجحان |
 
 ### W1 · قدرات IO وأدوات CLI

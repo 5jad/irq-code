@@ -944,3 +944,86 @@ fn enum_and_opt_values_print_the_same_from_run_and_interpret() {
     }
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// `decode_json` follows the same strict rules in the Rust backend and in the
+/// reference interpreter: one program decodes a corpus of tricky inputs, and both
+/// must produce exactly the same results (re-encoded value, or `err`).
+#[test]
+fn json_decoding_agrees_between_backend_and_interpreter() {
+    let root = temp_project();
+    let file = root.join("corpus.irq");
+    let cases = [
+        r#"{\"id\": 1, \"tags\": [\"a\"], \"score\": null, \"kind\": \"Small\"}"#,
+        r#"{\"id\": 1, \"tags\": [], \"kind\": {\"Big\": {\"size\": 9}}}"#,
+        r#"{\"id\": 1, \"tags\": []}"#,
+        r#"{\"id\": 1, \"tags\": [], \"kind\": \"Small\", \"x\": 0}"#,
+        r#"{\"id\": 1, \"id\": 2, \"tags\": [], \"kind\": \"Small\"}"#,
+        r#"{\"id\": -9223372036854775808, \"tags\": [], \"kind\": \"Small\"}"#,
+        r#"{\"id\": 9223372036854775808, \"tags\": [], \"kind\": \"Small\"}"#,
+        r#"{\"id\": 1.0, \"tags\": [], \"kind\": \"Small\"}"#,
+        r#"{\"id\": 1e2, \"tags\": [], \"kind\": \"Small\"}"#,
+        r#"{\"id\": 01, \"tags\": [], \"kind\": \"Small\"}"#,
+        r#"{\"id\": -0, \"tags\": [], \"kind\": \"Small\"}"#,
+        r#"{\"id\": 1, \"tags\": [\"\\u00e9\\n\\t\\\"\\\\\\/\"], \"kind\": \"Small\"}"#,
+        r#"{\"id\": 1, \"tags\": [\"\\ud83d\\ude00\"], \"kind\": \"Small\"}"#,
+        r#"{\"id\": 1, \"tags\": [\"\\ud83d\"], \"kind\": \"Small\"}"#,
+        r#"{\"id\": 1, \"tags\": [\"\\x\"], \"kind\": \"Small\"}"#,
+        r#"{\"id\": 1, \"tags\": [\"a\nb\"], \"kind\": \"Small\"}"#,
+        r#"{\"id\": 1, \"tags\": [], \"kind\": {\"Big\": {\"size\": 9}, \"Small\": 1}}"#,
+        r#"{\"id\": 1, \"tags\": [], \"kind\": {\"Small\": {}}}"#,
+        r#"{\"id\": 1, \"tags\": [], \"kind\": \"Big\"}"#,
+        r#"  {\"id\":1,\"tags\":[],\"kind\":\"Small\"}  "#,
+        r#"{\"id\": 1, \"tags\": [], \"kind\": \"Small\"} x"#,
+        r#"{\"id\": 1, \"tags\": [,], \"kind\": \"Small\"}"#,
+        r#"{\"id\": 1, \"tags\": [], \"kind\": \"Small\",}"#,
+        r#"{\"id\": true, \"tags\": [], \"kind\": \"Small\"}"#,
+        r#"{\"id\": 1, \"tags\": [], \"score\": 5, \"kind\": \"Small\"}"#,
+        r#"[]"#,
+        r#""#,
+        r#"nul"#,
+    ];
+    let literals: Vec<String> = cases.iter().map(|c| format!("\"{c}\"")).collect();
+    std::fs::write(
+        &file,
+        format!(
+            "mod corpus\n\npub enum Kind\n  Small\n  Big(size: u32)\n\npub struct Item\n  id: i64\n  tags: list<str>\n  score: opt<i32>\n  kind: Kind\n\npub fn one(text: str) -> Item | err(InvalidData)\n  body:\n    return ok(try decode_json(text))\n\npub fn all() -> list<str>\n  body:\n    let mut out: list<str> = []\n    for text in [{}]:\n      match one(text):\n        ok(item):\n          out = push(out, encode_json(item))\n        err(e):\n          out = push(out, \"err\")\n    return out\n",
+            literals.join(", ")
+        ),
+    )
+    .unwrap();
+    let mut results = Vec::new();
+    for command in ["run", "interpret"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+            .arg(command)
+            .arg(&file)
+            .arg("all")
+            .output()
+            .unwrap();
+        let response: Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stdout)));
+        assert_eq!(response["status"], "ok", "{command}: {response}");
+        results.push(response["value"].clone());
+    }
+    assert_eq!(results[0], results[1], "backend and interpreter disagree");
+    let accepted: Vec<bool> = results[0]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r != "err")
+        .collect();
+    let expected = [
+        true, true, false, false, false, true, false, false, false, false, true, true, true, false,
+        false, false, false, false, false, true, false, false, false, false, true, false, false,
+        false,
+    ];
+    assert_eq!(accepted, expected, "{}", results[0]);
+    assert_eq!(
+        results[0][0],
+        r#"{"id":1,"tags":["a"],"score":null,"kind":"Small"}"#
+    );
+    assert_eq!(
+        results[0][12],
+        r#"{"id":1,"tags":["😀"],"score":null,"kind":"Small"}"#
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}

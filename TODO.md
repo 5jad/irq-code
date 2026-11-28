@@ -89,6 +89,7 @@
 - [x] `enum` بقيم مرفقة مع `match` شامل بترتيب التعريف وبلا `_` (W0-L1، [`docs/spec.md` §13](docs/spec.md)).
 - [x] `opt<T>` بـ`some(v)`/`none` يُقرأ بـ`match` فقط (W0-L3، [`docs/spec.md` §14](docs/spec.md)).
 - [x] `map<K, V>` مرتبة بالمفتاح، و`lookup` يعطي `opt<V>` (W0-L2، [`docs/spec.md` §15](docs/spec.md)).
+- [x] `encode_json` و`decode_json` (النوع من السياق، قراءة صارمة) (W0-L5، [`docs/spec.md` §16](docs/spec.md)).
 - [ ] `Result<T,E>` كنوع محلي، إذا أثبت الـbenchmark الحاجة إليه.
 
 ## المرحلة G — الوحدات والمشاريع

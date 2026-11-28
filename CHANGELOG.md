@@ -5,6 +5,16 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **Language: JSON** (W0-L5). `encode_json(v)` writes any storable value. `decode_json(text)`
+  reads the type its context gives (`let x: T = try decode_json(text)`) and fails with
+  `InvalidData`. Decoding is strict:
+  - integers only, within the target type;
+  - no unknown or duplicate keys;
+  - missing fields only for `opt`;
+  - canonical integer map keys.
+
+  The Rust backend and the interpreter implement the same rules. A 28-case corpus checks
+  that they agree. `put`/`lookup`… and now `encode_json`/`decode_json` are built-in names.
 - **Language: `map<K, V>`** (W0-L2). A map is always ordered by key; keys are `str` or an
   integer type. Literals are `{}` and `{"a": 1}`, and a literal may not repeat a key.
   - Reading: `lookup(m, k)` returns `opt<V>`, so a missing key cannot be ignored.
