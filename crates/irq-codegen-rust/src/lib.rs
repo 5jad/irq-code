@@ -419,7 +419,12 @@ fn runner(
             Type::Dir => format!(
                 "IrqDir::grant(&args[{index}]).unwrap_or_else(|m| __rt_usage(&format!(\"argument `{name}`: {{m}}\")))"
             ),
-            Type::Error | Type::List(_) | Type::Struct(_) | Type::Enum(_) | Type::Opt(_) => {
+            Type::Error
+            | Type::List(_)
+            | Type::Struct(_)
+            | Type::Enum(_)
+            | Type::Opt(_)
+            | Type::Map(..) => {
                 return Err(CodegenError(format!(
                     "`irq run` cannot pass a `{}` argument; call this function from another IRQ function",
                     irq_type(ty)
@@ -489,6 +494,16 @@ impl __RtJson for u32 { fn json(&self) -> String { self.to_string() } }
 impl __RtJson for u64 { fn json(&self) -> String { self.to_string() } }
 impl __RtJson for bool { fn json(&self) -> String { self.to_string() } }
 impl __RtJson for () { fn json(&self) -> String { "null".to_string() } }
+/// JSON object keys are strings: a str key as itself, an integer key as its digits.
+trait __RtKey { fn key(&self) -> String; }
+impl __RtKey for String { fn key(&self) -> String { __RtJson::json(self) } }
+impl __RtKey for i32 { fn key(&self) -> String { format!("\"{}\"", self) } }
+impl __RtKey for i64 { fn key(&self) -> String { format!("\"{}\"", self) } }
+impl __RtKey for u32 { fn key(&self) -> String { format!("\"{}\"", self) } }
+impl __RtKey for u64 { fn key(&self) -> String { format!("\"{}\"", self) } }
+impl<K: __RtKey, V: __RtJson> __RtJson for ::std::collections::BTreeMap<K, V> {
+    fn json(&self) -> String { format!("{{{}}}", self.iter().map(|(k, v)| format!("{}:{}", k.key(), v.json())).collect::<Vec<_>>().join(",")) }
+}
 impl<T: __RtJson> __RtJson for Option<T> {
     fn json(&self) -> String { match self { Some(v) => v.json(), None => "null".to_string() } }
 }
@@ -796,6 +811,21 @@ fn emit_expr(expr: &Expression) -> Result<String, CodegenError> {
         ExpressionKind::Integer(n) => Ok(format!("{n}{}", rust_type(&expr.ty))),
         ExpressionKind::Boolean(v) => Ok(v.to_string()),
         ExpressionKind::String(v) => Ok(format!("String::from({v:?})")),
+        ExpressionKind::Map(entries) => {
+            let mut code = format!(
+                "{{ let mut __tmp_m: {} = ::std::collections::BTreeMap::new();",
+                rust_type(&expr.ty)
+            );
+            for (key, value) in entries {
+                code.push_str(&format!(
+                    " __tmp_m.insert({}, {});",
+                    emit_expr(key)?,
+                    emit_expr(value)?
+                ));
+            }
+            code.push_str(" __tmp_m }");
+            Ok(code)
+        }
         ExpressionKind::Some(value) => Ok(format!("Some({})", emit_expr(value)?)),
         ExpressionKind::None => Ok(format!(
             "None::<{}>",
@@ -967,6 +997,7 @@ fn irq_type(ty: &Type) -> String {
         Type::List(elem) => format!("list<{}>", irq_type(elem)),
         Type::Struct(name) | Type::Enum(name) => name.clone(),
         Type::Opt(inner) => format!("opt<{}>", irq_type(inner)),
+        Type::Map(key, value) => format!("map<{}, {}>", irq_type(key), irq_type(value)),
         Type::Dir => "Dir".into(),
         Type::Str => "str".into(),
         Type::Error => "error".into(),
@@ -988,6 +1019,11 @@ fn rust_type(ty: &Type) -> String {
         Type::Struct(name) => struct_path(name),
         Type::Enum(name) => enum_path(name),
         Type::Opt(inner) => format!("Option<{}>", rust_type(inner)),
+        Type::Map(key, value) => format!(
+            "::std::collections::BTreeMap<{}, {}>",
+            rust_type(key),
+            rust_type(value)
+        ),
         Type::Dir => "IrqDir".into(),
     }
 }
@@ -1016,6 +1052,29 @@ fn emit_intrinsic(name: &str, args: &[Expression], ty: &Type) -> Result<String, 
             rust_type(ty),
             emit_expr(&args[0])?,
             index(1)?
+        ),
+        "put" => format!(
+            "{{ let mut __tmp_m: {} = {}; __tmp_m.insert({}, {}); __tmp_m }}",
+            rust_type(ty),
+            emit_expr(&args[0])?,
+            index(1)?,
+            index(2)?
+        ),
+        "remove" => format!(
+            "{{ let mut __tmp_m: {} = {}; __tmp_m.remove(&{}); __tmp_m }}",
+            rust_type(ty),
+            emit_expr(&args[0])?,
+            index(1)?
+        ),
+        "lookup" => format!("({}).get(&{}).cloned()", emit_borrow(&args[0])?, index(1)?),
+        "has" => format!("({}).contains_key(&{})", emit_borrow(&args[0])?, index(1)?),
+        "keys" => format!(
+            "({}).keys().cloned().collect::<Vec<_>>()",
+            emit_borrow(&args[0])?
+        ),
+        "values" => format!(
+            "({}).values().cloned().collect::<Vec<_>>()",
+            emit_borrow(&args[0])?
         ),
         "to_str" => format!("({}).to_string()", emit_expr(&args[0])?),
         "split" => format!(
@@ -1070,11 +1129,24 @@ fn emit_intrinsic(name: &str, args: &[Expression], ty: &Type) -> Result<String, 
     })
 }
 
-/// `xs = push(xs, v)` and `xs = try set(xs, i, v)` update the local in place
-/// instead of copying the list.
+/// `xs = push(xs, v)`, `xs = try set(xs, i, v)`, `m = put(m, k, v)` and
+/// `m = remove(m, k)` update the local in place instead of copying it.
 fn emit_in_place_update(name: &str, value: &Expression) -> Result<Option<String>, CodegenError> {
     let is_self = |e: &Expression| matches!(&e.kind, ExpressionKind::Local(n) if n == name);
     match &value.kind {
+        ExpressionKind::Intrinsic { name: op, args, .. } if op == "put" && is_self(&args[0]) => {
+            Ok(Some(format!(
+                "{{ let __tmp_k = {}; let __tmp_v = {}; __irq_{name}.insert(__tmp_k, __tmp_v); }}",
+                emit_expr(&args[1])?,
+                emit_expr(&args[2])?
+            )))
+        }
+        ExpressionKind::Intrinsic { name: op, args, .. } if op == "remove" && is_self(&args[0]) => {
+            Ok(Some(format!(
+                "{{ let __tmp_k = {}; __irq_{name}.remove(&__tmp_k); }}",
+                emit_expr(&args[1])?
+            )))
+        }
         ExpressionKind::Intrinsic { name: op, args, .. } if op == "push" && is_self(&args[0]) => {
             Ok(Some(format!(
                 "{{ let __tmp_v = {}; __irq_{name}.push(__tmp_v); }}",

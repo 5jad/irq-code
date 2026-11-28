@@ -5,6 +5,16 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **Language: `map<K, V>`** (W0-L2). A map is always ordered by key; keys are `str` or an
+  integer type. Literals are `{}` and `{"a": 1}`, and a literal may not repeat a key.
+  - Reading: `lookup(m, k)` returns `opt<V>`, so a missing key cannot be ignored.
+  - Updating: `put` and `remove`, done in place for `m = put(m, ...)`.
+  - Querying: `has`, `keys`, `values` (both in key order) and `len`.
+  - `irq run` prints maps as JSON objects in key order.
+  - Clearer messages for `m[k]`, `xs[i]`, `&&` and `||`.
+  - **Breaking:** `put`, `remove`, `lookup`, `has`, `keys` and `values` are now built-in and
+    cannot be function names. The guide's "map from a list of structs" recipe now uses
+    `map`.
 - **Language: `opt<T>`** (W0-L3). A value that may be missing is `some(v)` or `none`; there is
   no null. It cannot be used as a `T`: it is read only through `match` with `some(v):` then
   `none:`. `none` takes its type from context. Optionals work in fields, in lists and with

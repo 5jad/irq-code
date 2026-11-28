@@ -315,6 +315,8 @@ pub enum Expression {
     None,
     /// `[a, b, c]`: a list literal. `[]` needs its type from context.
     List(Vec<Expression>),
+    /// `{key: value, ...}`: a map literal. `{}` needs its type from context.
+    Map(Vec<(Expression, Expression)>),
     /// `Point(x: 1, y: 2)`: a struct value with every field named exactly once.
     Construct {
         name: String,
@@ -400,6 +402,12 @@ pub const INTRINSICS: &[(&str, &[&str])] = &[
     ("code_at", &["OutOfBounds"]),
     ("slice", &["OutOfBounds"]),
     ("parse_i64", &["InvalidNumber"]),
+    ("put", &[]),
+    ("remove", &[]),
+    ("lookup", &[]),
+    ("has", &[]),
+    ("keys", &[]),
+    ("values", &[]),
 ];
 
 pub fn intrinsic_errors(name: &str) -> Option<&'static [&'static str]> {
@@ -435,6 +443,27 @@ pub fn intrinsic_effects(name: &str) -> (bool, bool) {
 pub fn opt_element(ty: &str) -> Option<&str> {
     ty.strip_prefix("opt<")
         .and_then(|rest| rest.strip_suffix('>'))
+}
+
+/// The key and value types of `map<K, V>`, if `ty` is a map type.
+pub fn map_types(ty: &str) -> Option<(&str, &str)> {
+    let inner = ty.strip_prefix("map<")?.strip_suffix('>')?;
+    // Split at the top-level ", " (the value type may itself contain commas).
+    let mut depth = 0;
+    for (i, c) in inner.char_indices() {
+        match c {
+            '<' => depth += 1,
+            '>' => depth -= 1,
+            ',' if depth == 0 => return Some((&inner[..i], inner[i + 1..].trim_start())),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Types allowed as map keys: ordered, comparable scalars.
+pub fn map_key_type(ty: &str) -> bool {
+    matches!(ty, "str" | "i32" | "i64" | "u32" | "u64")
 }
 
 /// The element type of `list<T>`, if `ty` is a list type.

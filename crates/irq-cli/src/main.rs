@@ -647,6 +647,20 @@ fn interpret(module: &irq_hir::Module, function: &str, args: &[String]) -> ExitC
                     .join(",")
             ),
             Value::Error(tag) => format!("{tag:?}"),
+            Value::Map(entries) => format!(
+                "{{{}}}",
+                entries
+                    .iter()
+                    .map(|(k, v)| {
+                        let key = match k {
+                            Value::Str(s) => format!("{s:?}"),
+                            other => format!("\"{}\"", json(other)),
+                        };
+                        format!("{key}:{}", json(v))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
             Value::Opt(Some(value)) => json(value),
             Value::Opt(None) => "null".into(),
             Value::Enum {

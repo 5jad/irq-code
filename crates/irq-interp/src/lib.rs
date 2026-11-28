@@ -27,6 +27,8 @@ pub enum Value {
     Struct(Vec<(String, Value)>),
     /// An `opt<T>` value.
     Opt(Option<Box<Value>>),
+    /// A `map<K, V>`: entries sorted by key, keys distinct.
+    Map(Vec<(Value, Value)>),
     /// An enum value: the variant and, if it has fields, its payload (a `Struct`).
     Enum {
         variant: String,
@@ -149,7 +151,35 @@ fn in_place_shape<'e>(
         return None;
     };
     let is_self = matches!(&args.first()?.kind, ExpressionKind::Local(n) if n == name);
-    (is_self && (op == "push" || op == "set")).then_some((op.as_str(), args.as_slice(), under_try))
+    (is_self && matches!(op.as_str(), "push" | "set" | "put" | "remove")).then_some((
+        op.as_str(),
+        args.as_slice(),
+        under_try,
+    ))
+}
+
+/// Map keys are integers or strings; strings order by code point, like Rust's
+/// `String` (UTF-8 byte order is code point order).
+fn key_order(a: &Value, b: &Value) -> std::cmp::Ordering {
+    match (a, b) {
+        (Value::Int(x), Value::Int(y)) => x.cmp(y),
+        (Value::Str(x), Value::Str(y)) => x.cmp(y),
+        _ => unreachable!("checked: map keys are integers or str"),
+    }
+}
+
+/// Inserts or replaces `key` in sorted `entries`.
+fn map_put(entries: &mut Vec<(Value, Value)>, key: Value, value: Value) {
+    match entries.binary_search_by(|(k, _)| key_order(k, &key)) {
+        Ok(i) => entries[i].1 = value,
+        Err(i) => entries.insert(i, (key, value)),
+    }
+}
+
+fn map_remove(entries: &mut Vec<(Value, Value)>, key: &Value) {
+    if let Ok(i) = entries.binary_search_by(|(k, _)| key_order(k, key)) {
+        entries.remove(i);
+    }
 }
 
 /// Division truncating toward zero, failing like IRQ's checked operators.
@@ -404,6 +434,13 @@ impl<'m> Machine<'m> {
         env: &mut Env,
     ) -> Result<(), Exit> {
         let rest = self.args(&args[1..], env)?;
+        if let Some(Value::Map(entries)) = env.get_mut(name) {
+            match op {
+                "put" => map_put(entries, rest[0].clone(), rest[1].clone()),
+                _ => map_remove(entries, &rest[0]),
+            }
+            return Ok(());
+        }
         let Some(Value::List(items)) = env.get_mut(name) else {
             unreachable!("checked list")
         };
@@ -520,6 +557,15 @@ impl<'m> Machine<'m> {
                     .map(|i| self.expr(i, env))
                     .collect::<Result<_, _>>()?,
             ),
+            ExpressionKind::Map(entries) => {
+                let mut map = Vec::new();
+                for (key, value) in entries {
+                    let key = self.expr(key, env)?;
+                    let value = self.expr(value, env)?;
+                    map_put(&mut map, key, value);
+                }
+                Value::Map(map)
+            }
             ExpressionKind::Some(value) => Value::Opt(Some(Box::new(self.expr(value, env)?))),
             ExpressionKind::None => Value::Opt(None),
             ExpressionKind::Variant { variant, fields } => {
@@ -685,8 +731,45 @@ impl<'m> Machine<'m> {
             "len" => Value::Int(match &values[0] {
                 Value::Str(s) => s.chars().count() as i128,
                 Value::List(items) => items.len() as i128,
+                Value::Map(entries) => entries.len() as i128,
                 other => unreachable!("len of {other:?}"),
             }),
+            "put" | "remove" => {
+                let Value::Map(mut entries) = values[0].clone() else {
+                    unreachable!()
+                };
+                if name == "put" {
+                    map_put(&mut entries, values[1].clone(), values[2].clone());
+                } else {
+                    map_remove(&mut entries, &values[1]);
+                }
+                Value::Map(entries)
+            }
+            "lookup" | "has" => {
+                let Value::Map(entries) = &values[0] else {
+                    unreachable!()
+                };
+                let found = entries
+                    .binary_search_by(|(k, _)| key_order(k, &values[1]))
+                    .ok()
+                    .map(|i| entries[i].1.clone());
+                if name == "has" {
+                    Value::Bool(found.is_some())
+                } else {
+                    Value::Opt(found.map(Box::new))
+                }
+            }
+            "keys" | "values" => {
+                let Value::Map(entries) = &values[0] else {
+                    unreachable!()
+                };
+                Value::List(
+                    entries
+                        .iter()
+                        .map(|(k, v)| if name == "keys" { k.clone() } else { v.clone() })
+                        .collect(),
+                )
+            }
             "push" => {
                 let Value::List(mut items) = values[0].clone() else {
                     unreachable!()

@@ -36,9 +36,22 @@ pub fn parse_expression(source: &str) -> Result<Expression, ParseError> {
     };
     let expr = p.expression(0)?;
     if !matches!(p.peek(), TokenKind::Eof | TokenKind::Newline) {
-        return Err(p.err("unexpected token after expression"));
+        return Err(p.err(trailing_token_message(p.peek())));
     }
     Ok(expr)
+}
+
+/// Explains a token left after a complete expression, naming the IRQ spelling of
+/// what other languages write there.
+pub(crate) fn trailing_token_message(kind: &TokenKind) -> &'static str {
+    match kind {
+        TokenKind::LBracket => {
+            "indexing with `[...]` does not exist; use `get(xs, i)` for a list or `lookup(m, k)` for a map"
+        }
+        TokenKind::Amp => "`&&` does not exist; write `and`",
+        TokenKind::Pipe => "`||` does not exist; write `or`",
+        _ => "unexpected token after expression",
+    }
 }
 
 pub(crate) struct ExprParser<'a> {
@@ -158,6 +171,42 @@ impl ExprParser<'_> {
                     return Err(self.err("expected `]` to close the list"));
                 }
                 Expression::List(elements)
+            }
+            TokenKind::LBrace => {
+                let mut entries = Vec::new();
+                if !matches!(self.peek(), TokenKind::RBrace) {
+                    loop {
+                        let key = self.expression(0)?;
+                        if !matches!(self.peek(), TokenKind::Colon) {
+                            return Err(self.err("a map entry is written `key: value`"));
+                        }
+                        let colon = self.tokens[self.pos].span;
+                        if self.tokens[self.pos - 1].span.end != colon.start {
+                            return Err(self.err("write `key: value` with no space before `:`"));
+                        }
+                        self.take();
+                        let next = self.tokens[self.pos].span;
+                        self.require_spaces(colon.end, next.start, "expected a space after `:`")?;
+                        let value = self.expression(0)?;
+                        entries.push((key, value));
+                        if matches!(self.peek(), TokenKind::Comma) {
+                            let comma = self.tokens[self.pos].span;
+                            self.take();
+                            let next = self.tokens[self.pos].span;
+                            self.require_spaces(
+                                comma.end,
+                                next.start,
+                                "expected a space after `,`",
+                            )?;
+                            continue;
+                        }
+                        break;
+                    }
+                }
+                if !matches!(self.take(), TokenKind::RBrace) {
+                    return Err(self.err("expected `}` to close the map"));
+                }
+                Expression::Map(entries)
             }
             TokenKind::LParen => {
                 if matches!(self.peek(), TokenKind::RParen) {
@@ -979,6 +1028,8 @@ mod differential {
                 || l.starts_with("enum ")
                 || l.starts_with("pub enum ")
                 || l.contains("opt<")
+                || l.contains("map<")
+                || l.contains('{')
                 || l.contains("some(")
                 || l.contains("none")
         }) {

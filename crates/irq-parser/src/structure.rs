@@ -227,7 +227,7 @@ impl<'t> Parser<'_, 't> {
         };
         let expr = parser.expression(0)?;
         if !matches!(parser.peek(), TokenKind::Eof) {
-            return Err(parser.err("unexpected token after expression"));
+            return Err(parser.err(crate::trailing_token_message(parser.peek())));
         }
         Ok(expr)
     }
@@ -597,6 +597,28 @@ impl<'t> Parser<'_, 't> {
                 let close = tokens.get(i + 1)?;
                 (matches!(close.kind, TokenKind::RParen) && self.adjacent(tok, close))
                     .then(|| ("()".to_owned(), i + 2))
+            }
+            TokenKind::Ident(name) if name == "map" => {
+                // `map<K, V>`: no spaces except one after the comma.
+                let open = tokens.get(i + 1)?;
+                if !matches!(open.kind, TokenKind::Lt) || !self.adjacent(tok, open) {
+                    return Some((name.clone(), i + 1));
+                }
+                if !self.adjacent(open, tokens.get(i + 2)?) {
+                    return None;
+                }
+                let (key, after_key) = self.parse_type(tokens, i + 2)?;
+                let comma = tokens.get(after_key)?;
+                if !matches!(comma.kind, TokenKind::Comma)
+                    || !self.adjacent(&tokens[after_key - 1], comma)
+                    || self.gap(comma, tokens.get(after_key + 1)?) != " "
+                {
+                    return None;
+                }
+                let (value, next) = self.parse_type(tokens, after_key + 1)?;
+                let close = tokens.get(next)?;
+                (matches!(close.kind, TokenKind::Gt) && self.adjacent(&tokens[next - 1], close))
+                    .then(|| (format!("map<{key}, {value}>"), next + 1))
             }
             TokenKind::Ident(name) if name == "list" || name == "opt" => {
                 let open = tokens.get(i + 1)?;

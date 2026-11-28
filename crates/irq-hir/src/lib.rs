@@ -29,6 +29,8 @@ pub enum Type {
     Enum(String),
     /// `opt<T>`: a value or nothing.
     Opt(Box<Type>),
+    /// `map<K, V>`, ordered by key.
+    Map(Box<Type>, Box<Type>),
 }
 
 impl Type {
@@ -42,6 +44,13 @@ impl Type {
             "bool" => Ok(Self::Bool),
             "str" => Ok(Self::Str),
             "Dir" => Ok(Self::Dir),
+            other if irq_ast::map_types(other).is_some() => {
+                let (key, value) = irq_ast::map_types(other).unwrap_or_default();
+                Ok(Self::Map(
+                    Box::new(Self::parse(key)?),
+                    Box::new(Self::parse(value)?),
+                ))
+            }
             other if irq_ast::opt_element(other).is_some() => Ok(Self::Opt(Box::new(Self::parse(
                 irq_ast::opt_element(other).unwrap_or_default(),
             )?))),
@@ -236,6 +245,8 @@ pub enum ExpressionKind {
     Try(Box<Expression>),
     /// `[a, b]`; the element type is in `Expression::ty`.
     List(Vec<Expression>),
+    /// `{k: v, ...}`; the map type is in `Expression::ty`.
+    Map(Vec<(Expression, Expression)>),
     /// An enum value: `Variant` or `Variant(field: value, ...)`; the enum is `Expression::ty`.
     Variant {
         variant: String,
@@ -715,6 +726,31 @@ fn lower_expr(
                 .clone(),
             ExpressionKind::Local(name.clone()),
         ),
+        E::Map(entries) => {
+            let (key, value) = match hint {
+                Some(Type::Map(k, v)) => ((**k).clone(), (**v).clone()),
+                _ => match entries.first() {
+                    Some((k, v)) => (
+                        expression_type(k, locals, signatures)?,
+                        expression_type(v, locals, signatures)?,
+                    ),
+                    None => return Err(LowerError("untyped empty map".into())),
+                },
+            };
+            let entries = entries
+                .iter()
+                .map(|(k, v)| {
+                    Ok((
+                        lower_expr(k, Some(&key), locals, signatures)?,
+                        lower_expr(v, Some(&value), locals, signatures)?,
+                    ))
+                })
+                .collect::<Result<Vec<_>, LowerError>>()?;
+            (
+                Type::Map(Box::new(key), Box::new(value)),
+                ExpressionKind::Map(entries),
+            )
+        }
         E::Some(inner) => {
             let inner_hint = match hint {
                 Some(Type::Opt(t)) => Some((**t).clone()),
@@ -804,10 +840,16 @@ fn lower_expr(
                 Type::List(elem) => Some((**elem).clone()),
                 _ => None,
             };
+            let (map_key, map_value) = match &first.ty {
+                Type::Map(k, v) => (Some((**k).clone()), Some((**v).clone())),
+                _ => (None, None),
+            };
             let mut args = vec![first.clone()];
             for (index, argument) in arguments.iter().enumerate().skip(1) {
                 let arg_hint = match (callee.as_str(), index) {
                     ("push", 1) | ("set", 2) => elem.clone(),
+                    ("put" | "remove" | "lookup" | "has", 1) => map_key.clone(),
+                    ("put", 2) => map_value.clone(),
                     ("split", _)
                     | ("read_text", _)
                     | ("write_text", _)
@@ -821,7 +863,17 @@ fn lower_expr(
             let ty = match callee.as_str() {
                 "len" => Type::U64,
                 "get" => elem.ok_or_else(|| LowerError("`get` needs a list".into()))?,
-                "push" | "set" => first.ty.clone(),
+                "push" | "set" | "put" | "remove" => first.ty.clone(),
+                "has" => Type::Bool,
+                "lookup" => Type::Opt(Box::new(
+                    map_value.ok_or_else(|| LowerError("`lookup` needs a map".into()))?,
+                )),
+                "keys" => Type::List(Box::new(
+                    map_key.ok_or_else(|| LowerError("`keys` needs a map".into()))?,
+                )),
+                "values" => Type::List(Box::new(
+                    map_value.ok_or_else(|| LowerError("`values` needs a map".into()))?,
+                )),
                 "code_at" => Type::U32,
                 "parse_i64" => Type::I64,
                 "split" | "list_dir" => Type::List(Box::new(Type::Str)),
@@ -928,7 +980,7 @@ fn lower_expr(
             );
             let logical = matches!(op, BinaryOp::And | BinaryOp::Or);
             let left_is_literal = (is_const_expr(left)
-                || matches!(**left, E::List(_) | E::None | E::Some(_)))
+                || matches!(**left, E::List(_) | E::Map(_) | E::None | E::Some(_)))
                 && !matches!(**right, E::None);
             let inferred_hint = if logical {
                 Some(Type::Bool)
@@ -987,6 +1039,7 @@ fn type_name(ty: &Type) -> &'static str {
         Type::Struct(_) => "struct",
         Type::Enum(_) => "enum",
         Type::Opt(_) => "opt",
+        Type::Map(..) => "map",
         Type::Dir => "Dir",
     }
 }
@@ -1058,7 +1111,20 @@ fn expression_type(
                     Type::List(elem) => *elem,
                     _ => return Err(LowerError("`get` needs a list".into())),
                 },
-                "push" | "set" => expression_type(&arguments[0], locals, signatures)?,
+                "push" | "set" | "put" | "remove" => {
+                    expression_type(&arguments[0], locals, signatures)?
+                }
+                "has" => Type::Bool,
+                "lookup" | "keys" | "values" => {
+                    match expression_type(&arguments[0], locals, signatures)? {
+                        Type::Map(k, v) => match callee.as_str() {
+                            "lookup" => Type::Opt(v),
+                            "keys" => Type::List(k),
+                            _ => Type::List(v),
+                        },
+                        _ => return Err(LowerError(format!("`{callee}` needs a map"))),
+                    }
+                }
                 _ => Type::Str,
             })
         }
@@ -1083,6 +1149,13 @@ fn expression_type(
             inner, locals, signatures,
         )?))),
         ast::Expression::None => Err(LowerError("untyped `none`".into())),
+        ast::Expression::Map(entries) => match entries.first() {
+            Some((k, v)) => Ok(Type::Map(
+                Box::new(expression_type(k, locals, signatures)?),
+                Box::new(expression_type(v, locals, signatures)?),
+            )),
+            None => Err(LowerError("untyped empty map".into())),
+        },
         ast::Expression::Ok(inner) => expression_type(inner, locals, signatures),
         ast::Expression::Err(_) => Ok(Type::Error),
         ast::Expression::Unary { op, value } => {

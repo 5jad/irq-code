@@ -61,20 +61,22 @@ pub fn area(s: Shape) -> i64
 - الفروع **بترتيب التعريف**، وكل فرع يربط اسماً واحداً لحقول الـvariant (`Circle(c):` ثم `c.radius`)، مثل `ok(v):`. السبب: اللغة لا تسمح بإعادة تعريف اسم، فربط كل حقل باسمه كان سيصطدم بالمتغيرات الموجودة.
 - `match` الحالي على النتائج (`ok`/`err`) يبقى كما هو.
 
-### L2 · `map<K, V>`
+### L2 · `map<K, V>` · **منفذ**
+
+الصياغة المنفذة (انظر [`../guide.md` §12](../guide.md#12-lists-and-maps)):
 
 ```irq
 let mut counts: map<str, i64> = {}
 counts = put(counts, "apple", 3)
-match get_key(counts, "apple"):
-  ok(n):
+match lookup(counts, "apple"):
+  some(n):
     return n
-  err(missing):
+  none:
     return 0
 ```
 
 - المفاتيح `str` أو أعداد صحيحة فقط، والترتيب ثابت (مرتب بالمفتاح) حتى تكون النتائج حتمية.
-- القراءة تفشل بـ`NotFound` كخطأ معلن، بنفس أسلوب `get` في القوائم.
+- القراءة بـ`lookup` تعطي `opt<V>` (بعد تنفيذ L3)، فغياب المفتاح لا يُنسى. هذا أوضح من خطأ `NotFound` الذي كان مقترحاً.
 
 ### L3 · `opt<T>` · **منفذ**
 

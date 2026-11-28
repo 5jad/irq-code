@@ -473,6 +473,13 @@ fn supported_type(ty: &str, ctx: &Ctx) -> bool {
         || nameable_struct(ty, ctx)
         || list_element(ty).is_some_and(|elem| element_type(elem, ctx))
         || optional_type(ty, ctx)
+        || map_type(ty, ctx)
+}
+
+/// `map<K, V>` with an ordered scalar key and a value a list could hold.
+fn map_type(ty: &str, ctx: &Ctx) -> bool {
+    irq_ast::map_types(ty)
+        .is_some_and(|(key, value)| irq_ast::map_key_type(key) && element_type(value, ctx))
 }
 
 /// `opt<T>` where `T` could be a list element and is not itself optional.
@@ -487,6 +494,7 @@ fn element_type(ty: &str, ctx: &Ctx) -> bool {
         || nameable_struct(ty, ctx)
         || list_element(ty).is_some_and(|inner| element_type(inner, ctx))
         || optional_type(ty, ctx)
+        || map_type(ty, ctx)
 }
 
 /// A struct or enum the source may name: local, or `m.S` with `use m`. Variant
@@ -532,9 +540,16 @@ fn unsupported_type(position: &str, ty: &str, ctx: &Ctx) -> String {
     {
         return problem;
     }
+    if let Some((key, _)) = irq_ast::map_types(ty)
+        && !irq_ast::map_key_type(key)
+    {
+        return format!(
+            "unsupported {position} type `{ty}`: map keys must be str, i32, i64, u32 or u64"
+        );
+    }
     if position == "return" {
         format!(
-            "unsupported return type `{ty}`; use one of i32, i64, u32, u64, bool, str, (), list<T>, opt<T>, a struct or an enum"
+            "unsupported return type `{ty}`; use one of i32, i64, u32, u64, bool, str, (), list<T>, opt<T>, map<K, V>, a struct or an enum"
         )
     } else {
         format!("unsupported {position} type `{ty}`")
@@ -1066,7 +1081,7 @@ fn check_statement(
                             errors.push(err(
                                 codes::TYPE_MISMATCH,
                                 f,
-                                format!("`for` needs a list, found `{ty}`; for text use `split(s, \"\")`"),
+                                if irq_ast::map_types(&ty).is_some() { format!("`for` needs a list, found `{ty}`; loop over `keys(m)` or `values(m)`") } else { format!("`for` needs a list, found `{ty}`; for text use `split(s, \"\")`") },
                             ));
                             "()".to_owned()
                         }
@@ -1593,9 +1608,9 @@ fn intrinsic(
             .collect()
     };
     let arity = match name {
-        "len" | "to_str" | "parse_i64" => 1,
+        "len" | "to_str" | "parse_i64" | "keys" | "values" => 1,
         "get" | "push" | "char_at" | "code_at" | "split" | "read_text" | "list_dir"
-        | "path_exists" | "subdir" => 2,
+        | "path_exists" | "subdir" | "remove" | "lookup" | "has" => 2,
         _ => 3,
     };
     if arguments.len() != arity {
@@ -1624,14 +1639,46 @@ fn intrinsic(
             )),
         }
     };
+    let map_arg = || -> Result<(String, String, String), String> {
+        let ty = infer(&arguments[0], env, ctx)?;
+        match irq_ast::map_types(&ty) {
+            Some((key, value)) => Ok((ty.clone(), key.to_owned(), value.to_owned())),
+            None => Err(format!(
+                "argument 1 of `{name}` must be a map, found `{ty}`"
+            )),
+        }
+    };
     let result = match name {
         "len" => {
             let ty = infer(&arguments[0], env, ctx)?;
-            if ty != "str" && list_element(&ty).is_none() {
-                return Err(format!("`len` needs a list or str, found `{ty}`"));
+            if ty != "str" && list_element(&ty).is_none() && irq_ast::map_types(&ty).is_none() {
+                return Err(format!("`len` needs a list, map or str, found `{ty}`"));
             }
             "u64".to_owned()
         }
+        "put" => {
+            let (ty, key, value) = map_arg()?;
+            expect(1, &key)?;
+            expect(2, &value)?;
+            ty
+        }
+        "remove" => {
+            let (ty, key, _) = map_arg()?;
+            expect(1, &key)?;
+            ty
+        }
+        "lookup" => {
+            let (_, key, value) = map_arg()?;
+            expect(1, &key)?;
+            format!("opt<{value}>")
+        }
+        "has" => {
+            let (_, key, _) = map_arg()?;
+            expect(1, &key)?;
+            "bool".to_owned()
+        }
+        "keys" => format!("list<{}>", map_arg()?.1),
+        "values" => format!("list<{}>", map_arg()?.2),
         "get" => {
             let (_, elem) = list_arg()?;
             expect(1, "u64")?;
@@ -1902,6 +1949,30 @@ fn infer(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, Strin
             }
             Ok(format!("list<{elem}>"))
         }
+        Expression::Map(entries) => {
+            let Some(((first_key, first_value), rest)) = entries.split_first() else {
+                return Err(
+                    "an empty map `{}` needs a declared type, e.g. `let m: map<str, i64> = {}`"
+                        .into(),
+                );
+            };
+            let key = infer(first_key, env, ctx)?;
+            if !irq_ast::map_key_type(&key) {
+                return Err(format!(
+                    "map keys must be str or an integer type, found `{key}`"
+                ));
+            }
+            let value = infer(first_value, env, ctx)?;
+            if !element_type(&value, ctx) {
+                return Err(format!("a map cannot hold `{value}` values"));
+            }
+            let ty = format!("map<{key}, {value}>");
+            for (k, v) in rest {
+                check_map_entry(k, v, &key, &value, env, ctx)?;
+            }
+            check_distinct_keys(entries)?;
+            Ok(ty)
+        }
         Expression::Some(inner) => {
             let ty = infer(inner, env, ctx)?;
             if irq_ast::opt_element(&ty).is_some() {
@@ -2135,6 +2206,38 @@ fn unit_variant(name: &str, ctx: &Ctx) -> Option<Result<String, String>> {
     })
 }
 
+fn check_map_entry(
+    key: &Expression,
+    value: &Expression,
+    key_ty: &str,
+    value_ty: &str,
+    env: &Env,
+    ctx: &Ctx,
+) -> Result<(), String> {
+    let found = infer_expected(key, key_ty, env, ctx)?;
+    if found != key_ty {
+        return Err(format!("map key has type `{found}`, expected `{key_ty}`"));
+    }
+    let found = infer_expected(value, value_ty, env, ctx)?;
+    if found != value_ty {
+        return Err(format!(
+            "map value has type `{found}`, expected `{value_ty}`"
+        ));
+    }
+    Ok(())
+}
+
+/// A literal map may not repeat a literal key (the later one would silently win).
+fn check_distinct_keys(entries: &[(Expression, Expression)]) -> Result<(), String> {
+    for (i, (key, _)) in entries.iter().enumerate() {
+        let literal = matches!(key, Expression::String(_)) || is_const_integer(key);
+        if literal && entries[..i].iter().any(|(k, _)| k == key) {
+            return Err("a map literal repeats the same key".into());
+        }
+    }
+    Ok(())
+}
+
 fn infer_numeric_pair(
     left: &Expression,
     right: &Expression,
@@ -2145,10 +2248,14 @@ fn infer_numeric_pair(
     let contextual = |e: &Expression| {
         matches!(
             e,
-            Expression::List(_) | Expression::None | Expression::Some(_)
+            Expression::List(_) | Expression::Map(_) | Expression::None | Expression::Some(_)
         )
     };
-    let typed_by_context = |t: &str| list_element(t).is_some() || irq_ast::opt_element(t).is_some();
+    let typed_by_context = |t: &str| {
+        list_element(t).is_some()
+            || irq_ast::opt_element(t).is_some()
+            || irq_ast::map_types(t).is_some()
+    };
     if contextual(right) && !matches!(left, Expression::None) {
         let l = infer(left, env, signatures)?;
         if typed_by_context(&l) {
@@ -2228,6 +2335,13 @@ fn infer_expected(
                 ));
             }
         }
+        return Ok(expected.to_owned());
+    }
+    if let (Some((key, value)), Expression::Map(entries)) = (irq_ast::map_types(expected), expr) {
+        for (k, v) in entries {
+            check_map_entry(k, v, key, value, env, signatures)?;
+        }
+        check_distinct_keys(entries)?;
         return Ok(expected.to_owned());
     }
     if matches!(expr, Expression::None) && irq_ast::opt_element(expected).is_none() {

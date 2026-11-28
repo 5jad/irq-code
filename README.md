@@ -210,10 +210,10 @@ IRQ is **pre-1.0 (0.8)**. The language may still change; changes are recorded in
 [`CHANGELOG.md`](CHANGELOG.md).
 
 - **Works today:** everything described in the [guide](docs/guide.md): integers, `bool`,
-  `str`, lists, structs, enums with exhaustive `match`, `opt<T>` instead of null, modules,
-  explicit errors, contracts, file capabilities, static verification of loop-free code,
-  formatter, LSP.
-- **Not yet:** floating point, maps, generics, closures, standard input/output,
+  `str`, lists, key-ordered maps, structs, enums with exhaustive `match`, `opt<T>` instead
+  of null, modules, explicit errors, contracts, file capabilities, static verification of
+  loop-free code, formatter, LSP.
+- **Not yet:** floating point, generics, closures, standard input/output,
   network, loop invariants in `irq verify`. See the [roadmap](TODO.md) and
   [the road to 1.0](docs/release-1.0.md).
 - **Security model:** file access is confined at the language level, not by an OS sandbox.

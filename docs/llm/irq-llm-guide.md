@@ -22,8 +22,8 @@ mod <name>
 
 ## Types
 `i32` `i64` `u32` `u64` `bool` `str` `()`, your structs and enums, `list<T>` where T is any of
-those except `()` (lists may nest: `list<list<i64>>`), and `opt<T>` (below). Nothing else: no
-floats, maps, references, null, or generics. For a map, use a `list` of a struct.
+those except `()` (lists may nest: `list<list<i64>>`), `map<K, V>` and `opt<T>` (below).
+Nothing else: no floats, references, null, or generics.
 - Integer literals take the type their context expects. Two operands must have the same type.
 - Convert integers explicitly with `to_i32(x)`, `to_i64(x)`, `to_u32(x)`, `to_u64(x)`.
   Lossless conversions (`u32`->`u64`, `i32`->`i64`, `u32`->`i64`) are plain calls. Every other
@@ -84,6 +84,20 @@ match phone:
     return "no phone"
 ```
 `x == none` tests for a missing value. `T` is not `()`, `Dir` or another `opt`.
+
+## Maps: `map<K, V>` (ordered by key; K is str or an integer type)
+```
+let mut stock: map<str, i64> = {"tea": 3}     # {} for empty (type from context)
+stock = put(stock, "cake", 7)                 # add or replace; same variable = in place
+stock = remove(stock, "tea")                  # no error if missing
+match lookup(stock, "cake"):                  # lookup gives opt<V>: no m[k] exists
+  some(n):
+    return n
+  none:
+    return 0
+```
+Also `has(m, k) -> bool`, `keys(m) -> list<K>`, `values(m) -> list<V>` (key order), `len(m)`.
+Do not `for` over a map: loop over `keys(m)` or `values(m)`.
 
 ## Enums
 ```

@@ -905,15 +905,15 @@ mod lsp_session {
     }
 }
 
-/// Enum results print as `"Variant"` or `{"Variant":{fields}}`, and `opt<T>` as the
-/// value or `null`, the same from the Rust backend and the reference interpreter.
+/// Enum results print as `"Variant"` or `{"Variant":{fields}}`, `opt<T>` as the
+/// value or `null`, and maps as objects in key order, the same from the Rust backend and the reference interpreter.
 #[test]
 fn enum_and_opt_values_print_the_same_from_run_and_interpret() {
     let root = temp_project();
     let file = root.join("light.irq");
     std::fs::write(
         &file,
-        "mod light\n\npub enum Signal\n  Off\n  On(level: u32, label: str)\n\npub struct Lamp\n  id: i64\n  signal: Signal\n\npub fn signal(level: u32) -> Signal\n  body:\n    if level == 0:\n      return Off\n    return On(level: level, label: \"lit\")\n\npub fn lamps() -> list<Lamp>\n  body:\n    return [Lamp(id: 1, signal: Off), Lamp(id: 2, signal: signal(7))]\n\npub fn brightest(level: u32) -> opt<u32>\n  body:\n    if level == 0:\n      return none\n    return some(level * 10)\n",
+        "mod light\n\npub enum Signal\n  Off\n  On(level: u32, label: str)\n\npub struct Lamp\n  id: i64\n  signal: Signal\n\npub fn signal(level: u32) -> Signal\n  body:\n    if level == 0:\n      return Off\n    return On(level: level, label: \"lit\")\n\npub fn lamps() -> list<Lamp>\n  body:\n    return [Lamp(id: 1, signal: Off), Lamp(id: 2, signal: signal(7))]\n\npub fn brightest(level: u32) -> opt<u32>\n  body:\n    if level == 0:\n      return none\n    return some(level * 10)\n\npub fn index() -> map<u32, str>\n  body:\n    return {20: \"b\", 3: \"a\"}\n\npub fn names() -> map<str, list<i64>>\n  body:\n    return {\"zed\": [], \"amy\": [1, 2]}\n",
     )
     .unwrap();
     for (args, expected) in [
@@ -928,6 +928,8 @@ fn enum_and_opt_values_print_the_same_from_run_and_interpret() {
         ),
         (vec!["brightest", "0"], serde_json::Value::Null),
         (vec!["brightest", "4"], serde_json::json!(40)),
+        (vec!["index"], serde_json::json!({"3": "a", "20": "b"})),
+        (vec!["names"], serde_json::json!({"amy": [1, 2], "zed": []})),
     ] {
         for command in ["run", "interpret"] {
             let output = Command::new(env!("CARGO_BIN_EXE_irq"))

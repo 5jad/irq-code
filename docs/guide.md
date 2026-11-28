@@ -21,7 +21,7 @@
 9. [Functions](#9-functions)
 10. [Errors: declared, explicit, never silent](#10-errors-declared-explicit-never-silent)
 11. [Contracts](#11-contracts)
-12. [Lists](#12-lists)
+12. [Lists and maps](#12-lists-and-maps)
 13. [Strings](#13-strings)
 14. [Structs and enums](#14-structs-and-enums)
 15. [Modules and projects](#15-modules-and-projects)
@@ -192,10 +192,11 @@ use <other_module>             # zero or more, right after `mod`
 | `list<T>` | `[a, b, c]` | `T` is any type except `()` and `Dir`; lists nest: `list<list<i64>>` |
 | `S` / `m.S` | `S(field: value, ...)` | a struct you define, or one exported by module `m` |
 | `E` / `m.E` | `Variant`, `Variant(field: value, ...)` | an enum you define: one of several variants ([§14](#14-structs-and-enums)) |
+| `map<K, V>` | `{}`, `{"a": 1}` | values by key, ordered by key ([§12](#12-lists-and-maps)) |
 | `opt<T>` | `some(value)`, `none` | a value that may be missing; read it with `match` ([below](#optional-values-optt)) |
 | `Dir` | — | a directory capability; only the host can create one ([§16](#16-files-and-capabilities)) |
 
-There are **no** floats, chars, maps, tuples, generics, references or `null`. Use the patterns in [§22](#22-cookbook) instead.
+There are **no** floats, chars, tuples, generics, references or `null`. Use the patterns in [§22](#22-cookbook) instead.
 
 ### Value semantics
 
@@ -614,7 +615,7 @@ pub fn port_or_default(text: str) -> u32
 ### Trap names
 
 `Overflow`, `DivisionByZero`, `OutOfBounds` (only from a proven-in-bounds access that the
-compiler generated, see [§12](#12-lists)), `ContractViolation`, and, in the interpreter,
+compiler generated, see [§12](#12-lists-and-maps)), `ContractViolation`, and, in the interpreter,
 `StepLimit` (the program ran too long). `ContractViolation` cannot be declared as an error.
 
 ---
@@ -651,7 +652,7 @@ Good contracts are short, precise, and state exactly what callers rely on:
 
 ---
 
-## 12. Lists
+## 12. Lists and maps
 
 ```text
 let mut xs: list<i64> = []          # empty list: the type is required
@@ -698,6 +699,59 @@ pub fn evens(xs: list<i64>) -> list<i64>
 ```
 
 Nested lists work the same way: `list<list<str>>`, `get(grid, row)` returns a `list<str>`.
+
+### Maps
+
+A `map<K, V>` stores values by key. Keys are `str` or an integer type (`i32`, `i64`, `u32`,
+`u64`); values are anything a list can hold. A map is **always ordered by key**, so `keys`,
+`values`, `for` loops over them, and printed output are the same on every run.
+
+```irq
+mod wordcount
+
+pub fn count_words(text: str) -> map<str, i64>
+  body:
+    let mut counts: map<str, i64> = {}
+    for word in split(text, " "):
+      if len(word) > 0:
+        match lookup(counts, word):
+          some(n):
+            counts = put(counts, word, n + 1)
+          none:
+            counts = put(counts, word, 1)
+    return counts
+
+pub fn report(text: str) -> str
+  body:
+    let counts: map<str, i64> = count_words(text)
+    let mut out: str = ""
+    for word in keys(counts):
+      match lookup(counts, word):
+        some(n):
+          out = out + word + "=" + to_str(n) + " "
+        none:
+          out = out + word + "=? "
+    return out
+```
+
+`irq run wordcount.irq count_words "b a b"` → `{"status":"ok","value":{"a":1,"b":2}}`.
+
+| Call | Result | Notes |
+| --- | --- | --- |
+| `{}` / `{"a": 1, "b": 2}` | a map | `{}` takes its type from context; a literal may not repeat a key |
+| `lookup(m, k)` | `opt<V>` | the only way to read a value: a missing key is `none` |
+| `put(m, k, v)` | the map with `k` set to `v` | adds or replaces |
+| `remove(m, k)` | the map without `k` | no error if `k` is absent |
+| `has(m, k)` | `bool` | |
+| `keys(m)` / `values(m)` | `list<K>` / `list<V>` | in key order |
+| `len(m)` | `u64` | number of entries |
+
+- Write `m = put(m, k, v)` and `m = remove(m, k)` (the same variable on both sides): the
+  compiler updates the map in place.
+- There is no `m[k]`: use `lookup`. You cannot `for` over a map directly: loop over
+  `keys(m)` or `values(m)`.
+- `==` / `!=` compare maps entry by entry; there is no `<`.
+- `irq run` prints a map as a JSON object; integer keys become strings (`{"3":"a"}`).
 
 ---
 
@@ -993,7 +1047,11 @@ fallible and needs `try` or `match`.
 
 | Function | Arguments | Result | Fails with |
 | --- | --- | --- | --- |
-| `len(x)` | `list<T>` or `str` | `u64` | |
+| `len(x)` | `list<T>`, `map<K, V>` or `str` | `u64` | |
+| `put(m, k, v)` / `remove(m, k)` | `map<K, V>`, `K`[, `V`] | `map<K, V>` | |
+| `lookup(m, k)` | `map<K, V>`, `K` | `opt<V>` | |
+| `has(m, k)` | `map<K, V>`, `K` | `bool` | |
+| `keys(m)` / `values(m)` | `map<K, V>` | `list<K>` / `list<V>` | |
 | `push(xs, v)` | `list<T>`, `T` | `list<T>` | |
 | `get(xs, i)` | `list<T>`, `u64` | `T` | `OutOfBounds`* |
 | `set(xs, i, v)` | `list<T>`, `u64`, `T` | `list<T>` | `OutOfBounds`* |
@@ -1012,7 +1070,7 @@ fallible and needs `try` or `match`.
 | `path_exists(d, p)` | `Dir`, `str` | `bool` | `Denied`, `InvalidPath` |
 | `subdir(d, p)` | `Dir`, `str` | `Dir` | `NotFound`, `Denied`, `InvalidPath` |
 
-\* not fallible inside the proven `while i < len(xs):` loop ([§12](#12-lists)).
+\* not fallible inside the proven `while i < len(xs):` loop ([§12](#12-lists-and-maps)).
 
 ---
 
@@ -1094,13 +1152,13 @@ What it means precisely:
 | `str` | any text (quote it in your shell: `"Ada Lovelace"`) |
 | `()` | `()` |
 | `Dir` | a directory path (`irq run` only) |
-| `list<T>`, `opt<T>`, structs, enums | not accepted; write a small wrapper function that builds them |
+| `list<T>`, `map<K, V>`, `opt<T>`, structs, enums | not accepted; write a small wrapper function that builds them |
 
 ### Results and exit codes
 
 | JSON | Exit code | Meaning |
 | --- | --- | --- |
-| `{"status":"ok","value":...}` | 0 | success; the value as JSON (`()` is `null`, structs are objects, lists are arrays, enums are `"Variant"` or `{"Variant":{...}}`, `opt` is the value or `null`) |
+| `{"status":"ok","value":...}` | 0 | success; the value as JSON (`()` is `null`, structs are objects, lists are arrays, enums are `"Variant"` or `{"Variant":{...}}`, `opt` is the value or `null`, maps are objects in key order) |
 | `{"status":"err","error":"Name"}` | 1 | the function returned a declared error |
 | `{"status":"error","diagnostics":[...]}` | 1 | the program did not compile ([§20](#20-diagnostics)) |
 | `{"status":"usage_error","message":"..."}` | 2 | wrong command, argument count or argument format |
@@ -1189,7 +1247,9 @@ languages, with what the compiler says.
 | --- | --- | --- |
 | `let x = 1` | `let x: i64 = 1` | `E0100 let declaration requires an explicit type` |
 | `x += 1` | `x = x + 1` | `E0100 unsupported statement` |
-| `a && b`, `a \|\| b`, `!a` | `a and b`, `a or b`, `not a` | `E0101 unexpected token after expression` |
+| `a && b`, `a \|\| b`, `!a` | `a and b`, `a or b`, `not a` | `E0101 && does not exist; write and` |
+| `m["k"]`, `xs[i]` | `lookup(m, "k")`, `try get(xs, i)` | `E0101 indexing with [...] does not exist` |
+| `for k in m:` | `for k in keys(m):` | `E0203 ... loop over keys(m) or values(m)` |
 | `for i in 0..n:` | a `while` loop with a counter | `E0101` |
 | `x = 1  # note` | the comment on its own line | `E0002 comments must occupy a line by themselves` |
 | `cond ? a : b` / `a if c else b` | an `if` statement | `E0002` / `E0101` |
@@ -1217,48 +1277,42 @@ languages, with what the compiler says.
 
 ## 22. Cookbook
 
-### A "map": a list of key/value structs
+### Counting with a map
 
 ```irq
 mod inventory
 
-pub struct Entry
-  key: str
-  count: i64
-
-pub fn add(items: list<Entry>, key: str, amount: i64) -> list<Entry>
+pub fn add(stock: map<str, i64>, item: str, amount: i64) -> map<str, i64>
   body:
-    let mut out: list<Entry> = items
-    let mut i: u64 = 0
-    while i < len(out):
-      let e: Entry = get(out, i)
-      if e.key == key:
-        out = set(out, i, Entry(key: key, count: e.count + amount))
-        return out
-      i = i + 1
-    out = push(out, Entry(key: key, count: amount))
+    let mut out: map<str, i64> = stock
+    match lookup(out, item):
+      some(n):
+        out = put(out, item, n + amount)
+      none:
+        out = put(out, item, amount)
     return out
 
-pub fn lookup(items: list<Entry>, key: str) -> i64 | err(NotFound)
+pub fn count_of(stock: map<str, i64>, item: str) -> i64 | err(NotFound)
   body:
-    for e in items:
-      if e.key == key:
-        return ok(e.count)
-    return err(NotFound)
+    match lookup(stock, item):
+      some(n):
+        return ok(n)
+      none:
+        return err(NotFound)
 
 pub fn demo() -> i64 | err(NotFound)
   body:
-    let mut stock: list<Entry> = []
+    let mut stock: map<str, i64> = {}
     stock = add(stock, "apple", 3)
     stock = add(stock, "pear", 1)
     stock = add(stock, "apple", 2)
-    return ok(try lookup(stock, "apple"))
+    return ok(try count_of(stock, "apple"))
 ```
 
 ### A missing value
 
 Use `opt<T>` ([§4](#optional-values-optt)) for "maybe no value": `owner: opt<str>`. Use a
-declared error (`err(NotFound)`, as in `lookup` above) when the caller should know why.
+declared error (`err(NotFound)`, as in `count_of` above) when the caller should know why.
 
 ### Safe accumulation
 
@@ -1345,12 +1399,14 @@ constrained decoding that accepts every valid program.
 10. Comments only on their own lines. Operators are `and`, `or`, `not`.
 11. Prefer `for x in xs:`; when indexing, loop with `while i < len(xs):` so `get`/`set` need
     no `try`.
-12. For a value that may be missing use `opt<T>` (`some(v)` / `none`), never a sentinel like
+12. For values by key use `map<K, V>`; read with `lookup(m, k)` (an `opt<V>`), update with
+    `m = put(m, k, v)`. There is no `m[k]`.
+13. For a value that may be missing use `opt<T>` (`some(v)` / `none`), never a sentinel like
     `-1`, and read it with `match` (`some(v):` then `none:`).
-13. For a fixed set of shapes use an `enum`, and `match` it with one arm per variant in
+14. For a fixed set of shapes use an `enum`, and `match` it with one arm per variant in
     declaration order (no `_`).
-14. Declare `reads: fs` / `writes: fs` when the function (or anything it calls) touches files.
-15. Write precise contracts when they are easy to state; they become runtime checks and can be
+15. Declare `reads: fs` / `writes: fs` when the function (or anything it calls) touches files.
+16. Write precise contracts when they are easy to state; they become runtime checks and can be
     proven by `irq verify`.
 
 **The loop that works:** generate → `irq check` → read `diagnostics` (apply `fixes`, or
@@ -1361,7 +1417,7 @@ syntax that is not in this guide: anything not described here does not exist.
 
 ## 24. Limits and what does not exist
 
-**Not in the language (yet):** floating point, `char`, maps/dictionaries, tuples,
+**Not in the language (yet):** floating point, `char`, tuples,
 generics, closures, traits/interfaces, references, `null`, exceptions, global
 variables, constants, string ordering, hexadecimal literals, multi-line strings, standard
 input/output, network, time, randomness, processes, and an entry point other than "run this
@@ -1401,9 +1457,10 @@ match f(...):  ok(v):  err(e):              try f(...)   ok(v)   err(Name)
 [pub] enum E  /  Variant  /  Variant(f: T)   match e:  Variant:  Variant(v):  (every variant, in order)
 opt<T>  /  some(v)  /  none                  match o:  some(v):  none:
 
-types     i32 i64 u32 u64 bool str () list<T> opt<T> S m.S E m.E Dir
+types     i32 i64 u32 u64 bool str () list<T> map<K, V> opt<T> S m.S E m.E Dir
 ops       or | and | == != < <= > >= | + - | * / % | not -x try | f() x.f
 lists     len push get* set* for         strings   len + split char_at code_at slice to_str parse_i64
+maps      {} {k: v} lookup put remove has keys values len   (ordered by key; lookup gives opt<V>)
 ints      to_i32 to_i64 to_u32 to_u64 checked_add/sub/mul/div/rem
 files     read_text write_text list_dir path_exists subdir   (Dir + reads/writes: fs)
 errors    Overflow DivisionByZero OutOfBounds InvalidNumber NotFound Denied InvalidPath InvalidData IoError

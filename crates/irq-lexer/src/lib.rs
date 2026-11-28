@@ -31,6 +31,8 @@ pub enum TokenKind {
     RParen,
     LBracket,
     RBracket,
+    LBrace,
+    RBrace,
     Dot,
     Arrow,
     Eq,
@@ -350,6 +352,8 @@ fn single(c: char, i: &mut usize, col: &mut usize) -> Option<TokenKind> {
         ')' => TokenKind::RParen,
         '[' => TokenKind::LBracket,
         ']' => TokenKind::RBracket,
+        '{' => TokenKind::LBrace,
+        '}' => TokenKind::RBrace,
         '.' => TokenKind::Dot,
         '=' => TokenKind::Eq,
         '<' => TokenKind::Lt,
@@ -471,7 +475,7 @@ mod tests {
 
     #[test]
     fn lexes_every_supported_punctuation_and_operator() {
-        let tokens = lex(" : , ( ) [ ] -> = == != < <= > >= + - * / % | & ").unwrap();
+        let tokens = lex(" : , ( ) [ ] { } -> = == != < <= > >= + - * / % | & ").unwrap();
         let kinds: Vec<TokenKind> = tokens.into_iter().map(|token| token.kind).collect();
         assert_eq!(
             kinds,
@@ -482,6 +486,8 @@ mod tests {
                 TokenKind::RParen,
                 TokenKind::LBracket,
                 TokenKind::RBracket,
+                TokenKind::LBrace,
+                TokenKind::RBrace,
                 TokenKind::Arrow,
                 TokenKind::Eq,
                 TokenKind::EqEq,
