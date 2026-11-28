@@ -161,10 +161,10 @@ fn checked_in_schema_matches_response_contract_version() {
 }
 
 fn temp_project() -> PathBuf {
-    let unique = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    // Tests run in parallel, and clocks can be coarse (macOS): a counter keeps
+    // every project directory unique within the process.
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let unique = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let root =
         std::env::temp_dir().join(format!("irq_cli_project_{}_{}", std::process::id(), unique));
     std::fs::create_dir_all(root.join("src")).unwrap();

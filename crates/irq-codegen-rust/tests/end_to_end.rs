@@ -76,7 +76,7 @@ fn compile_and_run(name: &str, generated: &str, harness: &str) {
     let id = std::process::id();
     let base = std::env::temp_dir().join(format!("irq_codegen_{name}_{id}"));
     let source_path = base.with_extension("rs");
-    let binary_path = base.with_extension("bin");
+    let binary_path = base.with_extension(if cfg!(windows) { "exe" } else { "bin" });
     fs::write(&source_path, format!("{generated}\n{harness}")).unwrap();
     let compile = Command::new("rustc")
         .arg("--test")

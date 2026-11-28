@@ -543,7 +543,7 @@ fn compile_and_run(generated: String, args: &[String], sources: &SourceMap) -> E
         return ExitCode::FAILURE;
     }
     let source_path = work.join("main.rs");
-    let binary_path = work.join("program");
+    let binary_path = work.join(format!("program{}", std::env::consts::EXE_SUFFIX));
     let result = (|| {
         fs::write(&source_path, generated)
             .map_err(|e| (codes::IO_ERROR, "io_error", e.to_string()))?;

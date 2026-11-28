@@ -297,7 +297,7 @@ fn backend_agrees_with_the_interpreter_on_random_inputs() {
     main.push_str("}\n");
     program.push_str(&main);
     let src = work.join("all.rs");
-    let bin = work.join("all");
+    let bin = work.join(format!("all{}", std::env::consts::EXE_SUFFIX));
     std::fs::write(&src, &program).unwrap();
     let compile = Command::new("rustc")
         .args(["--edition", "2021", "-C", "opt-level=1", "-A", "warnings"])
