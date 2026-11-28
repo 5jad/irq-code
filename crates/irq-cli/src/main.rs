@@ -11,7 +11,13 @@ mod lsp;
 use irq_diagnostics::{ByteSpan, Diagnostic, Label, SourceMap, codes, render_json};
 
 fn main() -> ExitCode {
-    let args: Vec<String> = env::args().collect();
+    let mut args: Vec<String> = env::args().collect();
+    // `irq build --bin <file.irq> <output>` builds a command-line program.
+    let program =
+        args.get(1).is_some_and(|c| c == "build") && args.get(2).is_some_and(|a| a == "--bin");
+    if program {
+        args.remove(2);
+    }
     let command = args.get(1).map(String::as_str).unwrap_or("");
     if command == "lsp" && args.len() == 2 {
         let stdin = std::io::stdin();
@@ -35,7 +41,7 @@ fn main() -> ExitCode {
             &[Diagnostic::error(
                 codes::INVALID_USAGE,
                 "usage_error",
-                "usage: irq <check|check-project|emit-rust|fmt|fix|verify> <file.irq|project-dir> | irq build <file.irq> <output.rlib> | irq run <file.irq> <function> [args...] | irq interpret <file.irq> <function> [args...] | irq emit-rust-project <dir> | irq run-project <dir> <module> <function> [args...] | irq prompt | irq lsp",
+                "usage: irq <check|check-project|emit-rust|fmt|fix|verify> <file.irq|project-dir> | irq build [--bin] <file.irq> <output> | irq run <file.irq> <function> [args...] | irq interpret <file.irq> <function> [args...] | irq emit-rust-project <dir> | irq run-project <dir> <module> <function> [args...] | irq prompt | irq lsp",
             )],
             &SourceMap::default(),
         );
@@ -225,7 +231,7 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        "build" => build_rust(&hir, &args[3], &sources),
+        "build" => build_rust(&hir, &args[3], program, &sources),
         "verify" => verify_contracts(&hir),
         "interpret" => interpret(&hir, &args[3], &args[4..]),
         "run" => run_function(&hir, &args[3], &args[4..], &sources),
@@ -598,11 +604,36 @@ fn interpret(module: &irq_hir::Module, function: &str, args: &[String]) -> ExitC
     let Some(target) = module.functions.iter().find(|f| f.name == function) else {
         return usage(format!("unknown function `{function}`"));
     };
-    if args.len() != target.parameters.len() {
-        return usage(format!("expected {} argument(s)", target.parameters.len()));
+    // Same rules as `irq run`: capabilities are granted by the host, a trailing
+    // `list<str>` takes the remaining arguments, other parameters one each.
+    let rest = matches!(target.parameters.last(), Some((_, irq_hir::Type::List(e))) if **e == irq_hir::Type::Str);
+    let from_argv = target
+        .parameters
+        .iter()
+        .filter(|(_, ty)| !matches!(ty, irq_hir::Type::Cap(_)))
+        .count()
+        - usize::from(rest);
+    if rest && args.len() < from_argv {
+        return usage(format!("expected at least {from_argv} argument(s)"));
+    }
+    if !rest && args.len() != from_argv {
+        return usage(format!("expected {from_argv} argument(s)"));
     }
     let mut values = Vec::new();
-    for ((name, ty), raw) in target.parameters.iter().zip(args) {
+    let mut next = 0usize;
+    for (index, (name, ty)) in target.parameters.iter().enumerate() {
+        if let irq_hir::Type::Cap(cap) = ty {
+            values.push(Value::Cap(cap.clone()));
+            continue;
+        }
+        if rest && index + 1 == target.parameters.len() {
+            values.push(Value::List(
+                args[next..].iter().map(|a| Value::Str(a.clone())).collect(),
+            ));
+            continue;
+        }
+        let raw = &args[next];
+        next += 1;
         let value = match ty {
             irq_hir::Type::I32 | irq_hir::Type::I64 | irq_hir::Type::U32 | irq_hir::Type::U64 => {
                 match raw.parse::<i128>() {
@@ -662,6 +693,7 @@ fn interpret(module: &irq_hir::Module, function: &str, args: &[String]) -> ExitC
                     .join(",")
             ),
             Value::Opt(Some(value)) => json(value),
+            Value::Cap(_) => "null".into(),
             Value::Opt(None) => "null".into(),
             Value::Enum {
                 variant,
@@ -771,9 +803,11 @@ fn run_with_timeout(
     use std::process::Stdio;
     let mut child = Command::new(binary)
         .args(args)
-        .stdin(Stdio::null())
+        // A program reads stdin and writes stderr only through the `Stdin` and
+        // `Stderr` capabilities it declares; the time limit still applies.
+        .stdin(Stdio::inherit())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::inherit())
         .spawn()?;
     // Drain stdout on a thread so a chatty program cannot block on a full pipe.
     let mut stdout = child.stdout.take().expect("piped stdout");
@@ -802,8 +836,18 @@ fn run_with_timeout(
     }))
 }
 
-fn build_rust(module: &irq_hir::Module, output: &str, sources: &SourceMap) -> ExitCode {
-    let generated = match irq_codegen_rust::emit(module) {
+fn build_rust(
+    module: &irq_hir::Module,
+    output: &str,
+    program: bool,
+    sources: &SourceMap,
+) -> ExitCode {
+    let emitted = if program {
+        irq_codegen_rust::emit_program(module)
+    } else {
+        irq_codegen_rust::emit(module)
+    };
+    let generated = match emitted {
         Ok(code) => code,
         Err(error) => {
             emit_error(
@@ -827,7 +871,15 @@ fn build_rust(module: &irq_hir::Module, output: &str, sources: &SourceMap) -> Ex
         .file_name()
         .unwrap_or_else(|| std::ffi::OsStr::new("irq-output"))
         .to_string_lossy();
-    let temp_output = output_dir.join(format!(".{file_name}.irq-tmp-{}.rlib", std::process::id()));
+    let temp_output = output_dir.join(format!(
+        ".{file_name}.irq-tmp-{}{}",
+        std::process::id(),
+        if program {
+            std::env::consts::EXE_SUFFIX
+        } else {
+            ".rlib"
+        }
+    ));
     if let Err(error) = fs::write(&temp_source, generated) {
         emit_error(
             &[Diagnostic::error(
@@ -839,24 +891,30 @@ fn build_rust(module: &irq_hir::Module, output: &str, sources: &SourceMap) -> Ex
         );
         return ExitCode::FAILURE;
     }
-    let compile = Command::new("rustc")
-        .arg("--crate-type")
-        .arg("lib")
-        .arg("--crate-name")
-        .arg("irq_generated")
-        .arg("-D")
-        .arg("warnings")
-        .arg(&temp_source)
-        .arg("-o")
-        .arg(&temp_output)
-        .output();
+    let mut rustc = Command::new("rustc");
+    if program {
+        // Warnings in generated code (unused helpers) are not the author's to fix.
+        rustc.args(["--edition", "2021", "-C", "opt-level=2", "-A", "warnings"]);
+    } else {
+        rustc.args([
+            "--crate-type",
+            "lib",
+            "--crate-name",
+            "irq_generated",
+            "-D",
+            "warnings",
+        ]);
+    }
+    let compile = rustc.arg(&temp_source).arg("-o").arg(&temp_output).output();
     let _ = fs::remove_file(&temp_source);
     match compile {
         Ok(result) if result.status.success() => match fs::rename(&temp_output, &output_path) {
             Ok(()) => {
                 println!(
-                    "{{\"status\":\"ok\",\"kind\":\"build\",\"target\":\"rust_library\",\"artifact\":{:?},\"module\":{:?}}}",
-                    output, module.name
+                    "{{\"status\":\"ok\",\"kind\":\"build\",\"target\":{:?},\"artifact\":{:?},\"module\":{:?}}}",
+                    if program { "program" } else { "rust_library" },
+                    output,
+                    module.name
                 );
                 ExitCode::SUCCESS
             }

@@ -13,8 +13,8 @@ use other            # صفر أو أكثر، مباشرة بعد mod
   Variant            # بلا حقول
   Variant(f: T, ...) # بحقول مسماة
 [pub] fn f(p: T, ...) -> R [| err(E1, E2)]
-  reads: none|fs     # اختياري
-  writes: none|fs    # اختياري
+  reads: none|clock, env, fs, io   # اختياري، موارد مفصولة بـ", "
+  writes: none|fs, io              # اختياري
   requires: <bool>   # اختياري، الافتراضي true
   ensures: <bool>    # اختياري، الافتراضي true؛ result = القيمة المرجعة
   body:
@@ -117,7 +117,7 @@ use other            # صفر أو أكثر، مباشرة بعد mod
 
 - لا سلطة محيطة. الملفات عبر `Dir` فقط، ويمنحه المضيف كوسيط. لا يُصنع، ولا يُخزن في struct أو list. `subdir` يضيّقه.
 - `read_text(d, p) -> str`، `write_text(d, p, t) -> ()`، `list_dir(d, p) -> list<str>`، `path_exists(d, p) -> bool`، `subdir(d, p) -> Dir`. أخطاؤها: `NotFound`، `Denied`، `InvalidPath`، `InvalidData`، `IoError`.
-- القراءة تتطلب `reads: fs`، والكتابة `writes: fs`. والتصريح ينتقل عبر الاستدعاءات.
+- القراءة تتطلب `reads: fs`، والكتابة `writes: fs`. والتصريح ينتقل عبر الاستدعاءات (انظر §17 لباقي الموارد).
 - المسار نسبي، بلا `..` ولا `.` ولا `\` ولا `:` ولا NUL، وكل رابط رمزي مرفوض. على Windows تُرفض أيضاً أسماء الأجهزة (`CON` و`NUL` و`COM1`...) والمكوّن المنتهي بنقطة أو مسافة. حدود الحماية في [`threat-model.md`](threat-model.md).
 
 ## 10. الوحدات
@@ -197,3 +197,21 @@ use other            # صفر أو أكثر، مباشرة بعد mod
   - حقل ناقص ليس `opt` (الناقص `opt` يصير `none`)، أو حقل غير معروف؛
   - variant غير معروف أو بشكل خاطئ.
 - **التطابق:** الـbackend والمفسّر ينفذان نفس القواعد، ويختبرهما اختبار تفاضلي.
+
+## 17. الطرفية والبيئة والوقت (W1)
+
+- **قدرات جديدة** مثل `Dir`: `Stdout`، و`Stderr`، و`Stdin`، و`Env`، و`Clock`. يمنحها المضيف فقط كمعاملات، ولا تُبنى ولا تُخزن في struct أو list أو map أو opt، ولا تُقارن، ولا يُسمى بأسمائها struct أو enum.
+- **الدوال:**
+
+| الدالة | النتيجة | الفشل | الأثر |
+| --- | --- | --- | --- |
+| `print(Stdout\|Stderr, str)` | `()`، النص كما هو | `IoError` | `writes: io` |
+| `read_line(Stdin)` | `opt<str>` بلا فاصل السطر، `none` بنهاية الإدخال | `IoError`، `InvalidData` | `reads: io` |
+| `read_all(Stdin)` | `str` | `IoError`، `InvalidData` | `reads: io` |
+| `env_var(Env, str)` | `opt<str>` (غير موجود أو ليس Unicode = `none`) | | `reads: env` |
+| `now_ms(Clock)` | `i64` ميلي ثانية منذ 1970 UTC | | `reads: clock` |
+
+- **الآثار:** `reads:` تقبل `none` أو أي من `clock` و`env` و`fs` و`io`. و`writes:` تقبل `fs` و`io`. مفصولة بـ`, `، وكل مورد مرة واحدة. وتنتقل عبر الاستدعاءات، والعقود لا تؤدي IO.
+- **البرنامج:** `pub fn main` معاملاته قدرات فقط، ومعها اختيارياً `args: list<str>` أخيراً. ويرجع `()` (اختيارياً `| err(...)`).
+- **البناء:** `irq build --bin f.irq out` يبني برنامجاً تنفيذياً خرجه خرج البرنامج فقط. الخطأ المعلن يطبع `error: Name` على stderr بكود 1، والـtrap يطبع `trap: Name` بكود 3.
+- **التشغيل:** `irq run`/`irq interpret` يمنحان القدرات تلقائياً، ويمرران stdin، ويطبعان سطر JSON بعد خرج البرنامج.

@@ -96,6 +96,7 @@ fn write(value: &Value, out: &mut String) {
             out.push('}');
         }
         Value::Error(tag) => write_str(tag, out),
+        Value::Cap(_) => unreachable!("checked: capabilities are not encoded"),
     }
 }
 

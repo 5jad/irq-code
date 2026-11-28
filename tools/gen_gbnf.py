@@ -50,7 +50,9 @@ def generate() -> str:
     add('qname ::= ident ("." ident)?')
     add('scalar ::= "i32" | "i64" | "u32" | "u64" | "bool" | "str" | "()"')
     add('element ::= "i32" | "i64" | "u32" | "u64" | "bool" | "str" | "list<" element ">" | "opt<" element ">" | "map<" key-type ", " element ">" | qname')
-    add('sections ::= (gap "  reads:" ws ("none" | "fs") eol)? (gap "  writes:" ws ("none" | "fs") eol)? (gap "  requires:" ws expr eol)? (gap "  ensures:" ws expr eol)?')
+    add('sections ::= (gap "  reads:" ws ("none" | read-res (", " read-res)*) eol)? (gap "  writes:" ws ("none" | write-res (", " write-res)*) eol)? (gap "  requires:" ws expr eol)? (gap "  ensures:" ws expr eol)?')
+    add('read-res ::= "clock" | "env" | "fs" | "io"')
+    add('write-res ::= "fs" | "io"')
     add('simple ::= "let" sp ("mut" sp)? ident ws ":" ws type ws "=" ws expr | ident ws "=" ws expr | ident ws ("." ws ident ws)+ "=" ws expr | "return" sp expr | "break" | "continue" | ("try" sp)? call')
 
     last = BODY_INDENT + 2 * MAX_DEPTH

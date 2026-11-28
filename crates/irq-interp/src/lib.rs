@@ -29,6 +29,9 @@ pub enum Value {
     Struct(Vec<(String, Value)>),
     /// An `opt<T>` value.
     Opt(Option<Box<Value>>),
+    /// A host-granted capability other than `Dir`: `Stdout`, `Stderr`, `Stdin`,
+    /// `Env` or `Clock`.
+    Cap(String),
     /// A `map<K, V>`: entries sorted by key, keys distinct.
     Map(Vec<(Value, Value)>),
     /// An enum value: the variant and, if it has fields, its payload (a `Struct`).
@@ -739,6 +742,72 @@ impl<'m> Machine<'m> {
                 Value::Map(entries) => entries.len() as i128,
                 other => unreachable!("len of {other:?}"),
             }),
+            "print" => {
+                use std::io::Write;
+                let (Value::Cap(stream), Value::Str(text)) = (&values[0], &values[1]) else {
+                    unreachable!("checked print")
+                };
+                let written = if stream == "Stderr" {
+                    let mut e = std::io::stderr().lock();
+                    e.write_all(text.as_bytes()).and_then(|_| e.flush())
+                } else {
+                    let mut o = std::io::stdout().lock();
+                    o.write_all(text.as_bytes()).and_then(|_| o.flush())
+                };
+                if written.is_err() {
+                    return Ok(Err("IoError".into()));
+                }
+                Value::Unit
+            }
+            "read_line" => {
+                use std::io::BufRead;
+                let mut bytes = Vec::new();
+                match std::io::stdin().lock().read_until(b'\n', &mut bytes) {
+                    Err(_) => return Ok(Err("IoError".into())),
+                    Ok(0) => Value::Opt(None),
+                    Ok(_) => {
+                        if bytes.last() == Some(&b'\n') {
+                            bytes.pop();
+                            if bytes.last() == Some(&b'\r') {
+                                bytes.pop();
+                            }
+                        }
+                        match String::from_utf8(bytes) {
+                            Ok(line) => Value::Opt(Some(Box::new(Value::Str(line)))),
+                            Err(_) => return Ok(Err("InvalidData".into())),
+                        }
+                    }
+                }
+            }
+            "read_all" => {
+                use std::io::Read;
+                let mut bytes = Vec::new();
+                if std::io::stdin().lock().read_to_end(&mut bytes).is_err() {
+                    return Ok(Err("IoError".into()));
+                }
+                match String::from_utf8(bytes) {
+                    Ok(text) => Value::Str(text),
+                    Err(_) => return Ok(Err("InvalidData".into())),
+                }
+            }
+            "env_var" => {
+                let Value::Str(name) = &values[1] else {
+                    unreachable!("checked str")
+                };
+                let valid = !name.is_empty() && !name.contains('=') && !name.contains('\0');
+                Value::Opt(
+                    valid
+                        .then(|| std::env::var(name).ok())
+                        .flatten()
+                        .map(|v| Box::new(Value::Str(v))),
+                )
+            }
+            "now_ms" => Value::Int(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| i128::try_from(d.as_millis()).unwrap_or(0))
+                    .unwrap_or(0),
+            ),
             "encode_json" => Value::Str(json::encode(&values[0])),
             "decode_json" => {
                 let Value::Str(text) = &values[0] else {

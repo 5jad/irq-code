@@ -469,7 +469,7 @@ fn check_contract(
 
 fn supported_type(ty: &str, ctx: &Ctx) -> bool {
     scalar_type(ty)
-        || ty == "Dir"
+        || irq_ast::is_capability(ty)
         || nameable_struct(ty, ctx)
         || list_element(ty).is_some_and(|elem| element_type(elem, ctx))
         || optional_type(ty, ctx)
@@ -536,7 +536,11 @@ fn require_effects(callee: &str, ctx: &Ctx) -> Result<(), String> {
     if let Some(missing) = writes.iter().find(|w| !ctx.writes.contains(w)) {
         return Err(format!(
             "`{callee}` writes {}; declare `writes: {missing}` on this function (contracts may not do IO)",
-            if missing == "io" { "to the terminal" } else { what(missing) }
+            if missing == "io" {
+                "to the terminal"
+            } else {
+                what(missing)
+            }
         ));
     }
     Ok(())
@@ -700,21 +704,32 @@ fn check_structs(module: &Module, ctx: &Ctx, errors: &mut Vec<CheckError>) {
                 format!("duplicate struct `{}`", def.name),
             ));
         }
-        if ctx.sigs.contains_key(&def.name) || is_builtin(&def.name) || def.name == "list" {
+        if ctx.sigs.contains_key(&def.name)
+            || is_builtin(&def.name)
+            || def.name == "list"
+            || irq_ast::is_capability(&def.name)
+        {
             errors.push(struct_error(
                 &def.name,
                 def.line,
                 codes::TYPE_DUPLICATE_FUNCTION,
-                format!("struct `{}` has the same name as a function", def.name),
+                if irq_ast::is_capability(&def.name) {
+                    format!(
+                        "`{}` is a built-in capability type; choose another struct name",
+                        def.name
+                    )
+                } else {
+                    format!("struct `{}` has the same name as a function", def.name)
+                },
             ));
         }
         for (field, ty) in &ctx.structs[&def.name] {
-            if ty == "Dir" {
+            if irq_ast::is_capability(ty) {
                 errors.push(struct_error(
                     &def.name,
                     def.line,
                     codes::TYPE_UNSUPPORTED,
-                    format!("field `{field}`: a `Dir` capability cannot be stored in a struct; pass it as a parameter"),
+                    format!("field `{field}`: a `{ty}` capability cannot be stored in a struct; pass it as a parameter"),
                 ));
                 continue;
             }
@@ -785,12 +800,23 @@ fn check_enums(module: &Module, ctx: &Ctx, errors: &mut Vec<CheckError>) {
                 format!("`{}` is already defined as a struct or enum", def.name),
             ));
         }
-        if ctx.sigs.contains_key(&def.name) || is_builtin(&def.name) || def.name == "list" {
+        if ctx.sigs.contains_key(&def.name)
+            || is_builtin(&def.name)
+            || def.name == "list"
+            || irq_ast::is_capability(&def.name)
+        {
             errors.push(struct_error(
                 &def.name,
                 def.line,
                 codes::TYPE_DUPLICATE_FUNCTION,
-                format!("enum `{}` has the same name as a function", def.name),
+                if irq_ast::is_capability(&def.name) {
+                    format!(
+                        "`{}` is a built-in capability type; choose another enum name",
+                        def.name
+                    )
+                } else {
+                    format!("enum `{}` has the same name as a function", def.name)
+                },
             ));
         }
         for v in &def.variants {
@@ -821,12 +847,12 @@ fn check_enums(module: &Module, ctx: &Ctx, errors: &mut Vec<CheckError>) {
                 ));
             }
             for field in v.fields.iter().flatten() {
-                if field.ty == "Dir" {
+                if irq_ast::is_capability(&field.ty) {
                     errors.push(struct_error(
                         &def.name,
                         v.line,
                         codes::TYPE_UNSUPPORTED,
-                        format!("field `{}.{}`: a `Dir` capability cannot be stored in an enum; pass it as a parameter", v.name, field.name),
+                        format!("field `{}.{}`: a `{}` capability cannot be stored in an enum; pass it as a parameter", v.name, field.name, field.ty),
                     ));
                 } else if !supported_type(&field.ty, ctx) || field.ty == "()" {
                     errors.push(struct_error(
@@ -1622,7 +1648,9 @@ fn intrinsic(
             .collect()
     };
     let arity = match name {
-        "len" | "to_str" | "parse_i64" | "keys" | "values" | "encode_json" | "decode_json" => 1,
+        "len" | "to_str" | "parse_i64" | "keys" | "values" | "encode_json" | "decode_json"
+        | "read_line" | "read_all" | "now_ms" => 1,
+        "print" | "env_var" => 2,
         "get" | "push" | "char_at" | "code_at" | "split" | "read_text" | "list_dir"
         | "path_exists" | "subdir" | "remove" | "lookup" | "has" => 2,
         _ => 3,
@@ -1703,6 +1731,34 @@ fn intrinsic(
                 "`decode_json` reads the type it is given: write `let value: T = try decode_json(text)`"
                     .into(),
             );
+        }
+        "print" => {
+            let stream = infer(&arguments[0], env, ctx)?;
+            if stream != "Stdout" && stream != "Stderr" {
+                return Err(format!(
+                    "argument 1 of `print` must be a `Stdout` or `Stderr` capability, found `{stream}`"
+                ));
+            }
+            expect(1, "str")?;
+            "()".to_owned()
+        }
+        "read_line" | "read_all" => {
+            expect(0, "Stdin")?;
+            if name == "read_line" {
+                "opt<str>"
+            } else {
+                "str"
+            }
+            .to_owned()
+        }
+        "env_var" => {
+            expect(0, "Env")?;
+            expect(1, "str")?;
+            "opt<str>".to_owned()
+        }
+        "now_ms" => {
+            expect(0, "Clock")?;
+            "i64".to_owned()
         }
         "keys" => format!("list<{}>", map_arg()?.1),
         "values" => format!("list<{}>", map_arg()?.2),
@@ -2187,8 +2243,8 @@ fn infer(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, Strin
                     }
                 }
                 BinaryOp::Equal | BinaryOp::NotEqual => {
-                    if l == "Dir" {
-                        Err("`Dir` capabilities cannot be compared".into())
+                    if irq_ast::is_capability(&l) {
+                        Err(format!("`{l}` capabilities cannot be compared"))
                     } else if l == r {
                         Ok("bool".into())
                     } else {

@@ -1,0 +1,23 @@
+mod tally
+
+# Reads one word per line from standard input and prints a JSON object of
+# counts, in key order: `printf "b\na\nb\n" | ./tally` prints {"a":1,"b":2}.
+
+pub fn main(input: Stdin, out: Stdout, clock: Clock) -> () | err(IoError, InvalidData)
+  reads: io, clock
+  writes: io
+  body:
+    let started: i64 = now_ms(clock)
+    let text: str = try read_all(input)
+    let mut counts: map<str, u64> = {}
+    for word in split(text, "\n"):
+      if len(word) > 0:
+        match lookup(counts, word):
+          some(n):
+            counts = put(counts, word, n + 1)
+          none:
+            counts = put(counts, word, 1)
+    try print(out, encode_json(counts) + "\n")
+    if now_ms(clock) < started:
+      return err(InvalidData)
+    return ok(())

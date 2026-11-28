@@ -5,6 +5,18 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **Command-line programs** (framework phase W1).
+  - New capabilities `Stdout`, `Stderr`, `Stdin`, `Env` and `Clock`, with `print`,
+    `read_line`, `read_all`, `env_var` and `now_ms`.
+  - Effects are now resource lists: `reads: clock, env, fs, io` and `writes: fs, io`,
+    checked through every call.
+  - `pub fn main(..., args: list<str>)` is a program. `irq build --bin` compiles it into a
+    native executable with clean output, errors on stderr and exit codes 0, 1 and 3.
+  - `irq run` and `irq interpret` grant capabilities, pass a trailing `list<str>` the
+    remaining arguments, and now pass stdin and stderr through.
+  - Examples: `examples/cli/{wc,greet,tally}.irq`, built and run by the test suite.
+  - **Breaking:** `print`, `read_line`, `read_all`, `env_var` and `now_ms` are built-in
+    names, and the capability names cannot name a struct or enum.
 - **Language: JSON** (W0-L5). `encode_json(v)` writes any storable value. `decode_json(text)`
   reads the type its context gives (`let x: T = try decode_json(text)`) and fails with
   `InvalidData`. Decoding is strict:

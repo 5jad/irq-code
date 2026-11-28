@@ -1037,10 +1037,18 @@ impl<'t> Parser<'_, 't> {
         let shape = || {
             at(
                 span,
-                &format!("`{key}:` accepts `none` or resources separated by `, `: {}", allowed.join(", ")),
+                &format!(
+                    "`{key}:` accepts `none` or resources separated by `, `: {}",
+                    allowed.join(", ")
+                ),
             )
         };
-        if let [Token { kind: TokenKind::Ident(v), .. }] = value
+        if let [
+            Token {
+                kind: TokenKind::Ident(v),
+                ..
+            },
+        ] = value
             && v == "none"
         {
             return Ok(Vec::new());

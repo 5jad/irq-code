@@ -64,6 +64,7 @@ fn to_json(value: &Value) -> Json {
                 .collect(),
         ),
         Value::Opt(Some(value)) => to_json(value),
+        Value::Cap(_) => Json::Null,
         Value::Opt(None) => Json::Null,
         Value::Enum {
             variant,
@@ -209,7 +210,7 @@ fn printable(ty: &Type) -> bool {
     match ty {
         Type::List(e) | Type::Opt(e) => printable(e),
         Type::Map(k, v) => printable(k) && printable(v),
-        Type::Struct(_) | Type::Enum(_) | Type::Dir | Type::Error => false,
+        Type::Struct(_) | Type::Enum(_) | Type::Dir | Type::Cap(_) | Type::Error => false,
         _ => true,
     }
 }

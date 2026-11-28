@@ -412,7 +412,19 @@ pub const INTRINSICS: &[(&str, &[&str])] = &[
     ("values", &[]),
     ("encode_json", &[]),
     ("decode_json", &["InvalidData"]),
+    ("print", &["IoError"]),
+    ("read_line", &["IoError", "InvalidData"]),
+    ("read_all", &["IoError", "InvalidData"]),
+    ("env_var", &[]),
+    ("now_ms", &[]),
 ];
+
+/// Capability types: granted by the host, never built, stored or compared.
+pub const CAPABILITIES: &[&str] = &["Dir", "Stdout", "Stderr", "Stdin", "Env", "Clock"];
+
+pub fn is_capability(ty: &str) -> bool {
+    CAPABILITIES.contains(&ty)
+}
 
 pub fn intrinsic_errors(name: &str) -> Option<&'static [&'static str]> {
     INTRINSICS
@@ -444,6 +456,10 @@ pub fn intrinsic_effects(name: &str) -> (&'static [&'static str], &'static [&'st
     match name {
         "read_text" | "list_dir" | "path_exists" | "subdir" => (&["fs"], &[]),
         "write_text" => (&[], &["fs"]),
+        "print" => (&[], &["io"]),
+        "read_line" | "read_all" => (&["io"], &[]),
+        "env_var" => (&["env"], &[]),
+        "now_ms" => (&["clock"], &[]),
         _ => (&[], &[]),
     }
 }

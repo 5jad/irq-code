@@ -60,7 +60,66 @@ fn emit_prelude(tags: BTreeSet<String>, out: &mut String) {
     .unwrap();
     out.push_str(FS_RUNTIME);
     out.push_str(JSON_RUNTIME);
+    out.push_str(IO_RUNTIME);
 }
+
+/// Terminal, environment and clock capabilities. A value of one of these types
+/// exists only because the host passed it to the entry function.
+const IO_RUNTIME: &str = r#"
+#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct IrqStdout;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct IrqStderr;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct IrqStdin;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct IrqEnv;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct IrqClock;
+
+#[allow(dead_code)]
+fn __rt_print(to_stderr: bool, text: &str) -> Result<(), IrqError> {
+    use std::io::Write;
+    let result = if to_stderr {
+        let mut e = std::io::stderr().lock();
+        e.write_all(text.as_bytes()).and_then(|_| e.flush())
+    } else {
+        let mut o = std::io::stdout().lock();
+        o.write_all(text.as_bytes()).and_then(|_| o.flush())
+    };
+    result.map_err(|_| IrqError::IoError)
+}
+
+/// One line without its line break (`\n` or `\r\n`); `None` at end of input.
+#[allow(dead_code)]
+fn __rt_read_line() -> Result<Option<String>, IrqError> {
+    use std::io::BufRead;
+    let mut bytes = Vec::new();
+    let n = std::io::stdin().lock().read_until(b'\n', &mut bytes).map_err(|_| IrqError::IoError)?;
+    if n == 0 { return Ok(None); }
+    if bytes.last() == Some(&b'\n') { bytes.pop(); if bytes.last() == Some(&b'\r') { bytes.pop(); } }
+    String::from_utf8(bytes).map(Some).map_err(|_| IrqError::InvalidData)
+}
+
+#[allow(dead_code)]
+fn __rt_read_all() -> Result<String, IrqError> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::io::stdin().lock().read_to_end(&mut bytes).map_err(|_| IrqError::IoError)?;
+    String::from_utf8(bytes).map_err(|_| IrqError::InvalidData)
+}
+
+/// `None` when unset, not Unicode, or not a valid variable name.
+#[allow(dead_code)]
+fn __rt_env_var(name: &str) -> Option<String> {
+    if name.is_empty() || name.contains('=') || name.contains('\0') { return None; }
+    std::env::var(name).ok()
+}
+
+/// Milliseconds since 1970-01-01T00:00:00Z.
+#[allow(dead_code)]
+fn __rt_now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| <i64 as ::std::convert::TryFrom<u128>>::try_from(d.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+"#;
 
 const JSON_RUNTIME: &str = r#"/// JSON runtime behind `encode_json`/`decode_json`. Same rules as the reference
 /// interpreter (crates/irq-interp/src/json.rs); differential tests compare them.
@@ -611,7 +670,50 @@ pub fn emit_project(modules: &[Module]) -> Result<String, CodegenError> {
 /// or `{"status":"trap","trap":"Overflow"}`.
 pub fn emit_runner(module: &Module, entry: &str) -> Result<String, CodegenError> {
     let library = emit(module)?;
-    runner(library, &[(String::new(), module)], module, entry, "")
+    runner(
+        library,
+        &[(String::new(), module)],
+        module,
+        entry,
+        "",
+        false,
+    )
+}
+
+/// Emits a command-line program whose `main` calls IRQ `pub fn main`. Its
+/// parameters may only be capabilities and an optional trailing `args: list<str>`;
+/// it returns `()`, optionally `| err(...)`. Output is the program's own; a declared
+/// error prints `error: Name` to stderr (exit 1), a trap `trap: Name` (exit 3).
+pub fn emit_program(module: &Module) -> Result<String, CodegenError> {
+    let main = module
+        .functions
+        .iter()
+        .find(|f| f.name == "main")
+        .ok_or_else(|| CodegenError("a program needs `pub fn main(...) -> ()`".into()))?;
+    if main.return_type != Type::Unit {
+        return Err(CodegenError(format!(
+            "`main` must return `()`, found `{}`",
+            irq_type(&main.return_type)
+        )));
+    }
+    for (index, (name, ty)) in main.parameters.iter().enumerate() {
+        let last = index + 1 == main.parameters.len();
+        let args = matches!(ty, Type::List(e) if **e == Type::Str) && last;
+        if !matches!(ty, Type::Cap(_)) && !args {
+            return Err(CodegenError(format!(
+                "`main` parameter `{name}`: only capabilities (Stdout, Stderr, Stdin, Env, Clock) and a final `args: list<str>` are allowed"
+            )));
+        }
+    }
+    let library = emit(module)?;
+    runner(
+        library,
+        &[(String::new(), module)],
+        module,
+        "main",
+        "",
+        true,
+    )
 }
 
 /// Like `emit_runner`, for `entry` in module `module_name` of a project.
@@ -635,6 +737,7 @@ pub fn emit_project_runner(
         module,
         entry,
         &format!("__irqm_{module_name}::"),
+        false,
     )
 }
 
@@ -644,6 +747,7 @@ fn runner(
     module: &Module,
     entry: &str,
     entry_path: &str,
+    binary: bool,
 ) -> Result<String, CodegenError> {
     let function = module
         .functions
@@ -712,32 +816,52 @@ fn runner(
             .unwrap();
         }
     }
+    // Capabilities are granted by the host; a trailing `list<str>` takes the
+    // remaining arguments; every other parameter takes one argument.
+    let rest = matches!(function.parameters.last(), Some((_, Type::List(e))) if **e == Type::Str);
+    let from_argv = function
+        .parameters
+        .iter()
+        .filter(|(_, ty)| !matches!(ty, Type::Cap(_)))
+        .count()
+        - usize::from(rest);
     out.push_str("fn main() {\n    let args: Vec<String> = std::env::args().skip(1).collect();\n");
-    writeln!(
-        out,
-        "    if args.len() != {} {{ __rt_usage(\"expected {} argument(s)\"); }}",
-        function.parameters.len(),
-        function.parameters.len()
-    )
-    .unwrap();
+    if rest {
+        writeln!(
+            out,
+            "    if args.len() < {from_argv} {{ __rt_usage(\"expected at least {from_argv} argument(s)\"); }}"
+        )
+        .unwrap();
+    } else {
+        writeln!(
+            out,
+            "    if args.len() != {from_argv} {{ __rt_usage(\"expected {from_argv} argument(s)\"); }}"
+        )
+        .unwrap();
+    }
     let mut call_args = Vec::new();
+    let mut next = 0usize;
     for (index, (name, ty)) in function.parameters.iter().enumerate() {
+        let is_rest = rest && index + 1 == function.parameters.len();
+        let at = next;
         let parse = match ty {
+            Type::Cap(cap) => format!("Irq{cap}"),
+            _ if is_rest => format!("args[{at}..].to_vec()"),
             Type::I32 | Type::I64 | Type::U32 | Type::U64 => format!(
-                "args[{index}].parse::<{}>().unwrap_or_else(|_| __rt_usage(\"argument `{name}` must be {}\"))",
+                "args[{at}].parse::<{}>().unwrap_or_else(|_| __rt_usage(\"argument `{name}` must be {}\"))",
                 rust_type(ty),
                 rust_type(ty)
             ),
             Type::Bool => format!(
-                "match args[{index}].as_str() {{ \"true\" => true, \"false\" => false, _ => __rt_usage(\"argument `{name}` must be true or false\") }}"
+                "match args[{at}].as_str() {{ \"true\" => true, \"false\" => false, _ => __rt_usage(\"argument `{name}` must be true or false\") }}"
             ),
-            Type::Str => format!("args[{index}].clone()"),
+            Type::Str => format!("args[{at}].clone()"),
             Type::Unit => format!(
-                "if args[{index}] == \"()\" {{ () }} else {{ __rt_usage(\"argument `{name}` must be ()\") }}"
+                "if args[{at}] == \"()\" {{ () }} else {{ __rt_usage(\"argument `{name}` must be ()\") }}"
             ),
             // The host grants a directory by naming it on the command line.
             Type::Dir => format!(
-                "IrqDir::grant(&args[{index}]).unwrap_or_else(|m| __rt_usage(&format!(\"argument `{name}`: {{m}}\")))"
+                "IrqDir::grant(&args[{at}]).unwrap_or_else(|m| __rt_usage(&format!(\"argument `{name}`: {{m}}\")))"
             ),
             Type::Error
             | Type::List(_)
@@ -751,6 +875,9 @@ fn runner(
                 )));
             }
         };
+        if !matches!(ty, Type::Cap(_)) {
+            next += 1;
+        }
         writeln!(out, "    let __arg{index}: {} = {parse};", rust_type(ty)).unwrap();
         call_args.push(format!("__arg{index}"));
     }
@@ -760,7 +887,14 @@ fn runner(
         call_args.join(", ")
     )
     .unwrap();
-    if function.is_fallible() {
+    if binary {
+        // A command-line program: its own output only; status on stderr and exit code.
+        if function.is_fallible() {
+            out.push_str("    match outcome {\n        Ok(Ok(_)) => {}\n        Ok(Err(error)) => { eprintln!(\"error: {:?}\", error); std::process::exit(1); }\n        Err(trap) => { eprintln!(\"trap: {:?}\", trap); std::process::exit(3); }\n    }\n");
+        } else {
+            out.push_str("    match outcome {\n        Ok(_) => {}\n        Err(trap) => { eprintln!(\"trap: {:?}\", trap); std::process::exit(3); }\n    }\n");
+        }
+    } else if function.is_fallible() {
         out.push_str(
             "    match outcome {\n        Ok(Ok(value)) => { println!(\"{{\\\"status\\\":\\\"ok\\\",\\\"value\\\":{}}}\", __RtJson::json(&value)); }\n        Ok(Err(error)) => { println!(\"{{\\\"status\\\":\\\"err\\\",\\\"error\\\":\\\"{:?}\\\"}}\", error); std::process::exit(1); }\n        Err(trap) => { println!(\"{{\\\"status\\\":\\\"trap\\\",\\\"trap\\\":\\\"{:?}\\\"}}\", trap); std::process::exit(3); }\n    }\n",
         );
@@ -1339,6 +1473,7 @@ fn rust_type(ty: &Type) -> String {
         Type::Struct(name) => struct_path(name),
         Type::Enum(name) => enum_path(name),
         Type::Opt(inner) => format!("Option<{}>", rust_type(inner)),
+        Type::Cap(cap) => format!("Irq{cap}"),
         Type::Map(key, value) => format!(
             "::std::collections::BTreeMap<{}, {}>",
             rust_type(key),
@@ -1396,6 +1531,19 @@ fn emit_intrinsic(name: &str, args: &[Expression], ty: &Type) -> Result<String, 
             "({}).values().cloned().collect::<Vec<_>>()",
             emit_borrow(&args[0])?
         ),
+        "print" => format!(
+            "__rt_print({}, &{})",
+            if args[0].ty == Type::Cap("Stderr".into()) {
+                "true"
+            } else {
+                "false"
+            },
+            index(1)?
+        ),
+        "read_line" => "__rt_read_line()".to_owned(),
+        "read_all" => "__rt_read_all()".to_owned(),
+        "env_var" => format!("__rt_env_var(&{})", index(1)?),
+        "now_ms" => "__rt_now_ms()".to_owned(),
         "encode_json" => format!("__rt_json_encode({})", emit_borrow(&args[0])?),
         "decode_json" => format!(
             "__rt_json_decode::<{}>({})",

@@ -142,8 +142,8 @@ use <other_module>             # zero or more, right after `mod`
   <field>: <Type>
 
 [pub] fn <name>(<param>: <Type>, ...) -> <ReturnType> [| err(<Error>, ...)]
-  reads: none | fs             # optional
-  writes: none | fs            # optional
+  reads: none | clock, env, fs, io   # optional; any of these, separated by ", "
+  writes: none | fs, io              # optional
   requires: <bool expression>  # optional, default true
   ensures: <bool expression>   # optional, default true
   body:                        # required
@@ -1102,6 +1102,75 @@ This protects against path tricks in IRQ code. It is not an operating-system san
 
 `irq interpret` does not grant directories: run file programs with `irq run`.
 
+### Command-line programs: terminal, environment, clock
+
+The terminal, the environment and the clock are capabilities too. A program receives them
+only as parameters of its entry function, and every function that uses one declares it:
+
+| Capability | Functions | Effect to declare |
+| --- | --- | --- |
+| `Stdout`, `Stderr` | `print(stream, text) -> () \| err(IoError)`, writes `text` exactly (add `"\n"` yourself) | `writes: io` |
+| `Stdin` | `read_line(input) -> opt<str>` (`none` at end of input; the line break is removed), `read_all(input) -> str`; both `\| err(IoError, InvalidData)` | `reads: io` |
+| `Env` | `env_var(env, name) -> opt<str>` (`none` if unset or not Unicode) | `reads: env` |
+| `Clock` | `now_ms(clock) -> i64`, milliseconds since 1970-01-01 UTC | `reads: clock` |
+
+Effects list resources separated by `, `: `reads: clock, env, fs, io`, `writes: fs, io`, or
+`none`. Like files, these effects are checked through every call. A function without
+`writes: io` provably never prints.
+
+A program is a module with `pub fn main`:
+
+- its parameters are only capabilities, plus an optional final `args: list<str>` that
+  receives the command-line arguments;
+- it returns `()`, optionally `| err(...)`.
+
+```irq
+mod greet
+
+pub fn main(env: Env, out: Stdout, err_out: Stderr, args: list<str>) -> () | err(IoError, NoNames)
+  reads: env
+  writes: io
+  body:
+    if len(args) == 0:
+      try print(err_out, "usage: greet NAME...\n")
+      return err(NoNames)
+    let mut greeting: str = "Hello"
+    match env_var(env, "GREETING"):
+      some(g):
+        greeting = g
+      none:
+        greeting = "Hello"
+    for name in args:
+      try print(out, greeting + ", " + name + "!\n")
+    return ok(())
+```
+
+```sh
+irq build --bin greet.irq greet     # a native executable
+./greet Ada Bob                     # Hello, Ada!  Hello, Bob!
+GREETING=Salam ./greet Ada          # Salam, Ada!
+./greet                             # stderr: "usage: greet NAME..." then "error: NoNames"; exit 1
+```
+
+The executable's own output is all that appears on stdout. A declared error prints
+`error: Name` on stderr and exits with 1; a trap prints `trap: Name` and exits with 3.
+
+`irq run` and `irq interpret` run `main` (or any function) the same way. They grant the
+capabilities, pass stdin through, and print the JSON result line after the program's
+output. `examples/cli/` has `wc`, `greet` and `tally`.
+
+To read lines until the end of input:
+
+```text
+let mut done: bool = false
+while not done:
+  match try read_line(input):
+    some(line):
+      ...
+    none:
+      done = true
+```
+
 ---
 
 ## 17. Built-in function reference
@@ -1135,6 +1204,10 @@ fallible and needs `try` or `match`.
 | `list_dir(d, p)` | `Dir`, `str` | `list<str>` | `NotFound`, `Denied`, `InvalidPath` |
 | `path_exists(d, p)` | `Dir`, `str` | `bool` | `Denied`, `InvalidPath` |
 | `subdir(d, p)` | `Dir`, `str` | `Dir` | `NotFound`, `Denied`, `InvalidPath` |
+| `print(o, text)` | `Stdout` or `Stderr`, `str` | `()` | `IoError` |
+| `read_line(i)` / `read_all(i)` | `Stdin` | `opt<str>` / `str` | `IoError`, `InvalidData` |
+| `env_var(e, name)` | `Env`, `str` | `opt<str>` | |
+| `now_ms(c)` | `Clock` | `i64` | |
 
 \* not fallible inside the proven `while i < len(xs):` loop ([§12](#12-lists-and-maps)).
 
@@ -1206,6 +1279,7 @@ What it means precisely:
 | `irq emit-rust <file.irq>` | print the generated Rust |
 | `irq emit-rust-project <dir>` | print the generated Rust of a project |
 | `irq build <file.irq> <out.rlib>` | compile to a Rust library |
+| `irq build --bin <file.irq> <out>` | compile `pub fn main` into a native command-line program |
 | `irq lsp` | Language Server on stdin/stdout (diagnostics, formatting, go to definition, hover) |
 | `irq prompt` | print the compact language guide for AI models |
 
@@ -1218,6 +1292,8 @@ What it means precisely:
 | `str` | any text (quote it in your shell: `"Ada Lovelace"`) |
 | `()` | `()` |
 | `Dir` | a directory path (`irq run` only) |
+| `Stdout`, `Stderr`, `Stdin`, `Env`, `Clock` | nothing: granted automatically |
+| final `args: list<str>` | all remaining arguments |
 | `list<T>`, `map<K, V>`, `opt<T>`, structs, enums | not accepted; write a small wrapper function that builds them |
 
 ### Results and exit codes
@@ -1485,9 +1561,8 @@ syntax that is not in this guide: anything not described here does not exist.
 
 **Not in the language (yet):** floating point, `char`, tuples,
 generics, closures, traits/interfaces, references, `null`, exceptions, global
-variables, constants, string ordering, hexadecimal literals, multi-line strings, standard
-input/output, network, time, randomness, processes, and an entry point other than "run this
-function".
+variables, constants, string ordering, hexadecimal literals, multi-line strings, network,
+randomness, processes, files other than through `Dir`, and binary data (`bytes`).
 
 **Tooling limits:**
 
@@ -1511,7 +1586,7 @@ The language is pre-1.0: small breaking changes are possible and are listed in
 ```text
 mod name                              use other
 [pub] struct S                        [pub] fn f(a: T, b: U) -> R [| err(E1, E2)]
-  field: T                              reads: fs        writes: fs
+  field: T                              reads: fs, io    writes: io
                                         requires: cond   ensures: cond-with-result
                                         body:
                                           statements
@@ -1523,13 +1598,16 @@ match f(...):  ok(v):  err(e):              try f(...)   ok(v)   err(Name)
 [pub] enum E  /  Variant  /  Variant(f: T)   match e:  Variant:  Variant(v):  (every variant, in order)
 opt<T>  /  some(v)  /  none                  match o:  some(v):  none:
 
-types     i32 i64 u32 u64 bool str () list<T> map<K, V> opt<T> S m.S E m.E Dir
+types     i32 i64 u32 u64 bool str () list<T> map<K, V> opt<T> S m.S E m.E
+caps      Dir Stdout Stderr Stdin Env Clock   (host-granted parameters; never built, stored or compared)
 ops       or | and | == != < <= > >= | + - | * / % | not -x try | f() x.f
 lists     len push get* set* for         strings   len + split char_at code_at slice to_str parse_i64
 maps      {} {k: v} lookup put remove has keys values len   (ordered by key; lookup gives opt<V>)
 json      encode_json(v)   let x: T = try decode_json(text)   (strict; fails with InvalidData)
 ints      to_i32 to_i64 to_u32 to_u64 checked_add/sub/mul/div/rem
 files     read_text write_text list_dir path_exists subdir   (Dir + reads/writes: fs)
+terminal  print read_line read_all (Stdout Stderr Stdin + reads/writes: io)   env_var (Env)   now_ms (Clock)
+program   pub fn main(out: Stdout, ..., args: list<str>) -> () | err(...)    irq build --bin f.irq prog
 errors    Overflow DivisionByZero OutOfBounds InvalidNumber NotFound Denied InvalidPath InvalidData IoError
 traps     Overflow DivisionByZero OutOfBounds ContractViolation (StepLimit in interpret)
 commands  check check-project run interpret run-project verify fmt fix emit-rust build lsp prompt

@@ -1,0 +1,21 @@
+mod greet
+
+# Greets each name given on the command line; the greeting comes from the
+# environment variable GREETING (default "Hello").
+
+pub fn main(env: Env, out: Stdout, err_out: Stderr, args: list<str>) -> () | err(IoError, NoNames)
+  reads: env
+  writes: io
+  body:
+    if len(args) == 0:
+      try print(err_out, "usage: greet NAME...\n")
+      return err(NoNames)
+    let mut greeting: str = "Hello"
+    match env_var(env, "GREETING"):
+      some(g):
+        greeting = g
+      none:
+        greeting = "Hello"
+    for name in args:
+      try print(out, greeting + ", " + name + "!\n")
+    return ok(())

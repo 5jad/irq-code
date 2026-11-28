@@ -99,6 +99,17 @@ match lookup(stock, "cake"):                  # lookup gives opt<V>: no m[k] exi
 Also `has(m, k) -> bool`, `keys(m) -> list<K>`, `values(m) -> list<V>` (key order), `len(m)`.
 Do not `for` over a map: loop over `keys(m)` or `values(m)`.
 
+## Command-line programs (terminal, environment, clock)
+Capabilities passed as parameters, like `Dir`; declare the effect:
+`print(out, text) -> () | err(IoError)` with `out: Stdout` or `Stderr` (`writes: io`; no
+newline added); `read_line(input) -> opt<str> | err(IoError, InvalidData)` and
+`read_all(input) -> str | err(IoError, InvalidData)` with `input: Stdin` (`reads: io`);
+`env_var(env, name) -> opt<str>` (`reads: env`); `now_ms(clock) -> i64` (`reads: clock`).
+Effects list resources: `reads: clock, env, fs, io`, `writes: fs, io`.
+A program is `pub fn main(...) -> () | err(...)` whose parameters are only capabilities and an
+optional final `args: list<str>`; build it with `irq build --bin file.irq name`.
+Read all lines: `match try read_line(input):` with `some(line):` / `none:` inside a `while`.
+
 ## JSON
 `encode_json(v) -> str` writes any value. `decode_json(text)` reads the type the context
 gives, only as `let x: T = try decode_json(text)` or `return ok(try decode_json(text))`, in a

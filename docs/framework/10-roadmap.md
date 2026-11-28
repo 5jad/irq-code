@@ -45,12 +45,12 @@
 | ✅ `encode_json` / `decode_json` (L5) **منفذ** | ذهاب وإياب (`examples/json.irq` تفاضلياً)، و28 حالة صعبة متطابقة بين الـbackend والمفسّر |
 | تحديث المواصفة، ودليل النماذج، وGBNF، والدليل الشامل | `tests/docs.rs` و`test_grammar.py` ناجحان |
 
-### W1 · قدرات IO وأدوات CLI
+### W1 · قدرات IO وأدوات CLI ✅ منفذة
 
 | المخرجات | شرط الإنهاء |
 | --- | --- |
-| `Stdin`، و`Stdout`، و`Args`، و`Env`، و`Clock` (L6) | الآثار معلنة ومفروضة عبر الاستدعاءات، باختبارات رفض |
-| نقطة دخول `main` و`irq build --bin` | 3 أدوات CLI مثال (wc، وjq مبسط، وcsv إلى json) تعمل على 3 أنظمة |
+| ✅ `Stdin`، و`Stdout`، و`Stderr`، و`Env`، و`Clock`، و`args: list<str>` (L6) | الآثار معلنة ومفروضة عبر الاستدعاءات، باختبارات رفض (`crates/irq-check/tests/capabilities.rs`) |
+| ✅ نقطة دخول `main` و`irq build --bin` | 3 أدوات CLI مثال (`examples/cli/`: wc، وgreet، وtally بـJSON) يبنيها ويشغّلها اختبار على 3 أنظمة في CI |
 
 ### W2 · خادم MVP
 

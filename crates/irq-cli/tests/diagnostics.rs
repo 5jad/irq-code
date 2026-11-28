@@ -1027,3 +1027,89 @@ fn json_decoding_agrees_between_backend_and_interpreter() {
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// The example command-line tools build into real programs (`irq build --bin`)
+/// that read stdin, arguments and the environment, print their own output, and
+/// report errors on stderr with exit code 1. The interpreter gives the same output.
+#[test]
+fn cli_examples_build_and_run_as_programs() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let root = temp_project();
+    let examples = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/cli");
+    let run = |program: &std::path::Path, args: &[&str], stdin: &str, env: &[(&str, &str)]| {
+        let mut child = Command::new(program)
+            .args(args)
+            .envs(env.iter().copied())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stdin.as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    let build = |name: &str| {
+        let out = root.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        let status = Command::new(env!("CARGO_BIN_EXE_irq"))
+            .args(["build", "--bin"])
+            .arg(examples.join(format!("{name}.irq")))
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(
+            status.status.success(),
+            "{}",
+            String::from_utf8_lossy(&status.stdout)
+        );
+        out
+    };
+    let wc = build("wc");
+    assert_eq!(
+        run(&wc, &[], "hello world\nsecond line here\n\nlast", &[]),
+        (Some(0), "4 6 35\n".into(), String::new())
+    );
+    let greet = build("greet");
+    assert_eq!(
+        run(&greet, &["Ada", "عالم"], "", &[("GREETING", "Salam")]),
+        (Some(0), "Salam, Ada!\nSalam, عالم!\n".into(), String::new())
+    );
+    assert_eq!(
+        run(&greet, &[], "", &[]),
+        (
+            Some(1),
+            String::new(),
+            "usage: greet NAME...\nerror: NoNames\n".into()
+        )
+    );
+    let tally = build("tally");
+    assert_eq!(
+        run(&tally, &[], "b\na\nb\nc\n", &[]),
+        (Some(0), "{\"a\":1,\"b\":2,\"c\":1}\n".into(), String::new())
+    );
+    // The reference interpreter runs the same program with the same output.
+    let irq = PathBuf::from(env!("CARGO_BIN_EXE_irq"));
+    let (code, stdout, _) = run(
+        &irq,
+        &[
+            "interpret",
+            examples.join("wc.irq").to_str().unwrap(),
+            "main",
+        ],
+        "hello world\nsecond line here\n\nlast",
+        &[],
+    );
+    assert_eq!(code, Some(0));
+    assert_eq!(stdout, "4 6 35\n{\"status\":\"ok\",\"value\":null}\n");
+    let _ = std::fs::remove_dir_all(&root);
+}

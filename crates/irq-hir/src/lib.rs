@@ -23,6 +23,8 @@ pub enum Type {
     List(Box<Type>),
     /// A file-system capability granted by the host (`Dir`).
     Dir,
+    /// Another host-granted capability: `Stdout`, `Stderr`, `Stdin`, `Env`, `Clock`.
+    Cap(String),
     /// A user struct, by name. Also the payload of an enum variant (`Shape::Circle`).
     Struct(String),
     /// A user enum, by name.
@@ -44,6 +46,7 @@ impl Type {
             "bool" => Ok(Self::Bool),
             "str" => Ok(Self::Str),
             "Dir" => Ok(Self::Dir),
+            "Stdout" | "Stderr" | "Stdin" | "Env" | "Clock" => Ok(Self::Cap(name.to_owned())),
             other if irq_ast::map_types(other).is_some() => {
                 let (key, value) = irq_ast::map_types(other).unwrap_or_default();
                 Ok(Self::Map(
@@ -849,6 +852,7 @@ fn lower_expr(
                 let arg_hint = match (callee.as_str(), index) {
                     ("push", 1) | ("set", 2) => elem.clone(),
                     ("put" | "remove" | "lookup" | "has", 1) => map_key.clone(),
+                    ("print" | "env_var", 1) => Some(Type::Str),
                     ("put", 2) => map_value.clone(),
                     ("split", _)
                     | ("read_text", _)
@@ -868,6 +872,10 @@ fn lower_expr(
                     .cloned()
                     .ok_or_else(|| LowerError("`decode_json` without a target type".into()))?,
                 "has" => Type::Bool,
+                "print" => Type::Unit,
+                "read_line" | "env_var" => Type::Opt(Box::new(Type::Str)),
+                "read_all" => Type::Str,
+                "now_ms" => Type::I64,
                 "lookup" => Type::Opt(Box::new(
                     map_value.ok_or_else(|| LowerError("`lookup` needs a map".into()))?,
                 )),
@@ -1044,6 +1052,7 @@ fn type_name(ty: &Type) -> &'static str {
         Type::Opt(_) => "opt",
         Type::Map(..) => "map",
         Type::Dir => "Dir",
+        Type::Cap(_) => "capability",
     }
 }
 
@@ -1118,6 +1127,9 @@ fn expression_type(
                     expression_type(&arguments[0], locals, signatures)?
                 }
                 "has" => Type::Bool,
+                "print" => Type::Unit,
+                "read_line" | "env_var" => Type::Opt(Box::new(Type::Str)),
+                "now_ms" => Type::I64,
                 "lookup" | "keys" | "values" => {
                     match expression_type(&arguments[0], locals, signatures)? {
                         Type::Map(k, v) => match callee.as_str() {

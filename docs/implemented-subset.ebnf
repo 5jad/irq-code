@@ -10,13 +10,15 @@ enum_decl     = [ "pub", SP ], "enum", SP, identifier, NL, variant, { NL, varian
 variant       = indent(2), identifier, [ "(", parameter, { ",", SP, parameter }, ")" ] ;
 field         = indent(2), identifier, ":", SP, value_type ;
 function      = [ "pub", SP ], "fn", SP, identifier, "(", [ parameters ], ")", SP, "->", SP, return_type, NL,
-                [ indent(2), "reads: ", ( "none" | "fs" ), NL ],
-                [ indent(2), "writes: ", ( "none" | "fs" ), NL ],
+                [ indent(2), "reads: ", ( "none" | read_res, { ",", SP, read_res } ), NL ],
+                [ indent(2), "writes: ", ( "none" | write_res, { ",", SP, write_res } ), NL ],
                 [ indent(2), "requires:", SP, expression, NL ],
                 [ indent(2), "ensures:", SP, expression, NL ],
                 indent(2), "body:", NL, block(4) ;
 return_type   = value_type, [ SP, "|", SP, "err(", error_name, { ",", SP, error_name }, ")" ] ;
-value_type    = scalar_type | "list<", element_type, ">" | "opt<", element_type, ">" | map_type | struct_name | "Dir" ;
+read_res      = "clock" | "env" | "fs" | "io" ;   (* each at most once *)
+write_res     = "fs" | "io" ;
+value_type    = scalar_type | "list<", element_type, ">" | "opt<", element_type, ">" | map_type | struct_name | "Dir" | "Stdout" | "Stderr" | "Stdin" | "Env" | "Clock" ;
 map_type      = "map<", ( "str" | "i32" | "i64" | "u32" | "u64" ), ",", SP, element_type, ">" ;
 scalar_type   = "i32" | "i64" | "u32" | "u64" | "bool" | "str" | "()" ;
 element_type  = "i32" | "i64" | "u32" | "u64" | "bool" | "str" | "list<", element_type, ">" | "opt<", element_type, ">" | map_type | struct_name ;
