@@ -158,33 +158,38 @@ class GeminiModel:
         self.base = os.environ.get("GEMINI_API_BASE", self.BASE).rstrip("/")
 
     def request(self, body: dict) -> dict:
+        """POSTs with streaming (server-sent events), so a model that thinks for a
+        long time keeps the connection alive, and merges the chunks into one
+        generateContent-shaped response."""
+        import http.client
         import urllib.error
         import urllib.request
 
-        url = f"{self.base}/models/{self.model}:generateContent"
-        headers = {"Content-Type": "application/json"}
+        url = f"{self.base}/models/{self.model}:streamGenerateContent?alt=sse"
+        headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
         if self.key:
             headers["x-goog-api-key"] = self.key
         delay = float(__import__("os").environ.get("GEMINI_RETRY_DELAY", "5"))
+        last_error = "unknown"
         for attempt in range(8):
             req = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers, method="POST")
             try:
                 with urllib.request.urlopen(req, timeout=300) as resp:
-                    return json.loads(resp.read())
+                    return merge_chunks(
+                        json.loads(line[5:]) for line in (raw.decode().strip() for raw in resp)
+                        if line.startswith("data:")
+                    )
             except urllib.error.HTTPError as e:
                 detail = e.read().decode(errors="replace")[:500]
-                if e.code in (429, 500, 502, 503, 504) and attempt < 7:
-                    time.sleep(delay)
-                    delay = min(delay * 2, 120)
-                    continue
-                raise RuntimeError(f"Gemini API HTTP {e.code}: {detail}") from None
-            except urllib.error.URLError as e:
-                if attempt < 7:
-                    time.sleep(delay)
-                    delay = min(delay * 2, 120)
-                    continue
-                raise RuntimeError(f"Gemini API unreachable: {e.reason}") from None
-        raise RuntimeError("Gemini API: retries exhausted")
+                last_error = f"HTTP {e.code}: {detail}"
+                if e.code not in (429, 500, 502, 503, 504):
+                    break
+            except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as e:
+                last_error = f"{type(e).__name__}: {e}"
+            if attempt < 7:
+                time.sleep(delay)
+                delay = min(delay * 2, 120)
+        raise RuntimeError(f"Gemini API: {last_error}")
 
     def complete(self, system: str, messages: list[dict]) -> dict:
         body = {
@@ -210,6 +215,22 @@ class GeminiModel:
         refused = finish in ("SAFETY", "RECITATION", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII")
         return {"text": text, "refused": refused, "usage": usage, "fallback": False,
                 "truncated": finish == "MAX_TOKENS"}
+
+
+def merge_chunks(chunks) -> dict:
+    """Joins streamed Gemini chunks: parts are concatenated, the last finish reason
+    and usage metadata win."""
+    parts: list[dict] = []
+    finish, usage, blocked = "", {}, None
+    for chunk in chunks:
+        usage = chunk.get("usageMetadata", usage)
+        blocked = chunk.get("promptFeedback", {}).get("blockReason", blocked)
+        for candidate in chunk.get("candidates") or []:
+            parts += (candidate.get("content") or {}).get("parts") or []
+            finish = candidate.get("finishReason", finish)
+    if not parts and (blocked or not finish):
+        return {"usageMetadata": usage}
+    return {"candidates": [{"content": {"parts": parts}, "finishReason": finish}], "usageMetadata": usage}
 
 
 def make_model(provider: str, args):
