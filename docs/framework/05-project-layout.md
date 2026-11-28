@@ -1,219 +1,317 @@
-# 05 · هيكل المشروع: الملفات والمجلدات والأسماء
+# 05 · هيكل المشروع: الميزات، والملفات، والأسماء
 
-> **الحالة:** مقترح · **يعتمد على:** [04](04-architecture.md) · **التالي:** [06 تصميم الواجهة البرمجية](06-api-design.md)
+> **الحالة:** مقرر (2026-11-28) · **يعتمد على:** [04](04-architecture.md) · **التالي:** [06 تصميم الواجهة البرمجية](06-api-design.md)
 
 ## الخلاصة
 
-- **كل شيء له مكان واحد معروف مسبقاً.** من الـURL تعرف الملف، ومن الملف تعرف الـURL.
-- **ستة مجلدات فقط**، ولكل مجلد سؤال واحد يجيب عنه.
-- **الطبقات مفروضة بالأداة:** `routes ← services ← models`. الاستيراد بالاتجاه المعاكس خطأ ترجمة.
-- **الأسماء لها قواعد ثابتة** (جدول §5). الأداة ترفض المخالف وتقترح الاسم الصحيح.
-- **الأداة تطبع الخريطة:** `irq web map` يعطي AI والمبرمج البنية كاملة بدون فتح أي ملف.
+- **التطبيق مقسم إلى ميزات (features)، لا إلى طبقات.** كل ميزة مجلد واحد فيه كل ما يخصها: أنواعها، وقواعدها، وعملياتها، وroutes، وأخطاؤها، واختباراتها.
+- **كل ميزة لها نفس الشكل بالضبط**: `model.irq`، و`service.irq`، و`errors.irq`، و`routes/`، و`tests.http.toml`.
+- **سبعة ضمانات يفرضها المترجم**، لا التوثيق:
+  1. الطبقات داخل الميزة؛
+  2. الحدود بين الميزات؛
+  3. ملكية الجداول؛
+  4. أنواع الـIDs؛
+  5. القواعد النقية؛
+  6. فحص المدخلات عند الحد؛
+  7. `shared/` النقي.
+- **AI يعمل على مجلد واحد** لأغلب المهام، ويرى البنية كاملة بـ`irq web map` بدون فتح الملفات.
+- السؤال الوحيد المفتوح (`service.irq` واحد، أم ملف لكل عملية) **يُحسم بالقياس في W5**، لا بالرأي (§14).
 
 ---
 
 ## 1. شكل المشروع
 
 ```text
-shop/                              ← جذر المشروع
-├── irq.toml                       ← الإعدادات (ملف واحد، 04 §7)
+shop/
+├── irq.toml                          ← الإعدادات (ملف واحد، 04 §7)
 │
-├── app/                           ← كل كود IRQ هنا فقط
-│   ├── routes/                    ← "ماذا يستقبل الخادم؟"     URL = مسار الملف
-│   │   ├── index.irq              ←   /
-│   │   ├── health.irq             ←   /health
-│   │   ├── products/
-│   │   │   ├── index.irq          ←   /products
-│   │   │   └── [id].irq           ←   /products/:id
-│   │   └── orders/
-│   │       ├── index.irq          ←   /orders
-│   │       └── [id]/
-│   │           ├── index.irq      ←   /orders/:id
-│   │           └── cancel.irq     ←   /orders/:id/cancel
+├── app/                              ← كل كود IRQ هنا فقط
+│   ├── orders/                       ← ميزة   ⇒   /orders
+│   │   ├── model.irq                 ←   الأنواع والقواعد النقية: OrderId، Order، Status، can_cancel()
+│   │   ├── service.irq               ←   العمليات: place_order()، cancel_order()  (تجلب، تطبق القواعد، تحفظ)
+│   │   ├── errors.irq                ←   أخطاء الميزة ← HTTP status: OutOfStock → 409
+│   │   ├── routes/                   ←   الملف = الـURL داخل الميزة
+│   │   │   ├── index.irq             ←     /orders
+│   │   │   ├── [id].irq              ←     /orders/:id
+│   │   │   └── [id]/
+│   │   │       └── cancel.irq        ←     /orders/:id/cancel
+│   │   └── tests.http.toml           ←   اختبارات HTTP للميزة (بيانات)
 │   │
-│   ├── services/                  ← "ماذا يفعل النظام؟"       منطق الأعمال
-│   │   ├── products.irq
-│   │   └── orders.irq
+│   ├── products/                     ← ميزة ثانية: نفس الشكل بالضبط
+│   │   └── ...
 │   │
-│   ├── models/                    ← "ما شكل البيانات؟"        structs و enums فقط
-│   │   ├── product.irq
-│   │   └── order.irq
+│   ├── root/                         ← ميزة خاصة: routes تحت "/" مباشرة (/، /health)
+│   │   └── routes/
+│   │       ├── index.irq             ←     /
+│   │       └── health.irq            ←     /health
 │   │
-│   └── errors.irq                 ← "أي خطأ = أي HTTP status؟" (ملف واحد)
+│   ├── shared/                       ← أنواع وقواعد نقية مشتركة: Money، Email، Page
+│   │   └── *.irq
+│   │
+│   └── errors.irq                    ← الأخطاء المشتركة فقط (InvalidData → 400 ...)
 │
-├── db/                            ← "ما شكل قاعدة البيانات؟"
+├── db/
 │   └── migrations/
-│       ├── 0001_create_products.sql
-│       └── 0002_create_orders.sql
+│       ├── 0001_products_create.sql   ← رقم_الميزة_الوصف: الميزة المالكة في الاسم
+│       └── 0002_orders_create.sql
 │
-├── tests/                         ← "هل يعمل؟"
-│   ├── products.test.irq          ←   اختبارات IRQ (منطق الخدمات)
-│   └── http/
-│       └── orders.http.toml       ←   حالات طلب ← رد متوقع (بيانات، مو كود)
+├── public/                           ← ملفات ثابتة (صور، CSS)
 │
-├── public/                        ← ملفات ثابتة تُخدم كما هي (صور، CSS)
-│
-└── .irq/                          ← مولّد آلياً. لا يُعدّل يدوياً، ولا يُرفع لـgit
+└── .irq/                             ← مولّد. لا يُعدّل ولا يُرفع لـgit
     ├── routes.json
     ├── map.json
     └── openapi.json
 ```
 
-### المجلدات الستة
+## 2. ما يحتويه كل جزء
 
-| المجلد | السؤال | يحتوي | لا يحتوي أبداً |
+### 2.1 داخل الميزة
+
+| الملف | السؤال | يحتوي | لا يحتوي أبداً |
 | --- | --- | --- | --- |
-| `app/routes/` | ماذا يستقبل الخادم؟ | دالة لكل HTTP method، واستخراج المدخلات، وتحويل النتيجة لرد | منطق أعمال، أو SQL، أو حسابات |
-| `app/services/` | ماذا يفعل النظام؟ | قواعد الأعمال، والاستعلامات، والعقود | أي شيء عن HTTP (`Request`، والحالات) |
-| `app/models/` | ما شكل البيانات؟ | `struct` و`enum` ودوال نقية صغيرة عليها | قدرات (`Db`، `Clock`)، أو آثار |
-| `db/` | ما شكل قاعدة البيانات؟ | ملفات SQL مرقمة للـmigrations | بيانات حقيقية أو أسرار |
-| `tests/` | هل يعمل؟ | اختبارات IRQ، وحالات HTTP كبيانات | كود إنتاج |
-| `public/` | ماذا يُخدم كما هو؟ | صور، وCSS، وخطوط | كود |
+| `model.irq` | ما شكل البيانات وما قواعدها؟ | `struct`، و`enum`، وأنواع الـID، ودوال **نقية** (قواعد الأعمال) | قدرات (`Db`، `Clock`...) أو آثار |
+| `service.irq` | ماذا يفعل النظام؟ | العمليات: تجلب البيانات، وتستدعي قواعد `model`، وتحفظ. وعقود `requires`/`ensures` | أي شيء عن HTTP (`Request`، والحالات) |
+| `errors.irq` | أي خطأ = أي HTTP status؟ | `match` على أخطاء هذه الميزة | منطق |
+| `routes/` | ماذا يستقبل الخادم؟ | دالة لكل HTTP method، وتحويل المدخلات لأنواع مضمونة، واستدعاء `service` | SQL، أو قواعد أعمال |
+| `tests.http.toml` | هل تعمل الميزة من الخارج؟ | حالات طلب ← رد متوقع | كود |
 
-## 2. قاعدة التوجيه: الملف = الـURL
+### 2.2 خارج الميزات
 
-| مسار الملف | الـURL | ملاحظة |
+| المكان | يحتوي | القاعدة |
 | --- | --- | --- |
-| `routes/index.irq` | `/` | `index` يعني جذر المجلد |
-| `routes/health.irq` | `/health` | |
-| `routes/products/index.irq` | `/products` | |
-| `routes/products/[id].irq` | `/products/:id` | `[name]` = جزء متغير، يُستخرج إلى `Path.id` |
-| `routes/orders/[id]/cancel.irq` | `/orders/:id/cancel` | يمكن تداخل الأجزاء المتغيرة |
+| `app/root/` | routes الموقع الأساسية (`/`، `/health`) | routes فقط، وتستدعي services الميزات الأخرى |
+| `app/shared/` | أنواع وقواعد نقية تستخدمها عدة ميزات | **نقي تماماً**: لا قدرات، ولا آثار، ولا اعتماد على أي ميزة (§8) |
+| `app/errors.irq` | الأخطاء المشتركة (`InvalidData`، `Unauthorized`...) | الأخطاء الخاصة بميزة تبقى في ميزتها |
+| `db/migrations/` | ملفات SQL مرقمة | اسم الميزة المالكة في اسم الملف (§5) |
+| `public/` | ملفات ثابتة | لا كود |
 
-**داخل ملف الـroute:** اسم الدالة هو الـHTTP method. لا شيء آخر مسموح كدالة عامة:
+## 3. التوجيه: الميزة + الملف = الـURL
 
-| الدالة | الـmethod |
+| مسار الملف | الـURL |
 | --- | --- |
-| `pub fn get(...)` | GET |
-| `pub fn post(...)` | POST |
-| `pub fn put(...)` | PUT |
-| `pub fn patch(...)` | PATCH |
-| `pub fn delete(...)` | DELETE |
+| `app/orders/routes/index.irq` | `/orders` |
+| `app/orders/routes/[id].irq` | `/orders/:id` |
+| `app/orders/routes/[id]/cancel.irq` | `/orders/:id/cancel` |
+| `app/order_items/routes/index.irq` | `/order-items` (الـ`_` في اسم الميزة يصير `-` في الـURL) |
+| `app/root/routes/index.irq` | `/` |
+| `app/root/routes/health.irq` | `/health` |
 
-- دوال مساعدة داخل الملف مسموحة **بدون** `pub`.
-- ملف route بدون أي دالة method = خطأ.
-- `pub fn` باسم آخر = خطأ مع اقتراح: "هل تقصد `post`؟".
+**داخل ملف الـroute:** اسم الدالة = HTTP method (`get`، `post`، `put`، `patch`، `delete`). أي `pub fn` باسم آخر خطأ مع اقتراح. والمساعدات بدون `pub`.
 
-**النتيجة:** للعثور على كود `DELETE /orders/7`، افتح `routes/orders/[id]/index.irq` وابحث عن `fn delete`. لا بحث، ولا تخمين.
+**النتيجة:** لإيجاد كود `DELETE /orders/7`: افتح `app/orders/routes/[id].irq`، وابحث عن `fn delete`.
 
-## 3. اتجاه الاعتماد (Layering)
+## 4. قواعد الاعتماد
 
-```text
-   routes  ──────▶  services  ──────▶  models
-     │                                   ▲
-     └───────────────────────────────────┘   (routes تستخدم models للأنواع مباشرة)
-
-   errors.irq  ◀── الكل يقرأ أسماء الأخطاء
-```
-
-| من ⬇ يستورد ➡ | `models` | `services` | `routes` |
-| --- | --- | --- | --- |
-| `routes` | ✅ | ✅ | ❌ |
-| `services` | ✅ | ✅ (خدمة أخرى) | ❌ |
-| `models` | ✅ (نموذج آخر) | ❌ | ❌ |
-
-- المخالفة **خطأ ترجمة** من `irq web check`، برسالة تشرح الطبقة الصحيحة.
-- لا دورات استيراد (مفروض في اللغة اليوم).
-- `models` بلا قدرات وبلا آثار: نقية دائماً، فاختبارها لا يحتاج إعداد.
-
-**لماذا هذا مهم لـAI؟** أكثر خطأ تنظيمي يرتكبه AI هو وضع المنطق في المكان الخاطئ (SQL داخل الـroute مثلاً). هنا هذا لا يترجم.
-
-## 4. ما يحتويه كل نوع ملف: قوالب ثابتة
-
-كل ملف يبدأ بنفس الترتيب، حتى تعرف وين تلقى أي شيء داخله.
-
-**ملف route:**
+### 4.1 داخل الميزة
 
 ```text
-mod <اسم مشتق من المسار>         ← تولّده الأداة، مثلاً routes_products_id
-use <services ...>
-use <models ...>
-
-pub struct Path                  ← فقط إذا في [param] بالمسار
-pub struct Query                 ← فقط إذا يقرأ query string
-pub struct Body                  ← فقط لـpost/put/patch
-
-pub fn get(...)                  ← الدوال بترتيب ثابت: get, post, put, patch, delete
-pub fn post(...)
-fn helper(...)                   ← المساعدات الخاصة في الأخير
+   routes/*  ──▶  service.irq  ──▶  model.irq
+      │                                ▲
+      └────────────────────────────────┘    (routes تستخدم أنواع model مباشرة)
+   errors.irq ──▶ model.irq (أسماء الأخطاء فقط)
 ```
 
-**ملف service:** الدوال العامة أولاً بترتيب أبجدي، ثم الخاصة. كل دالة عامة لها عقد (`requires`/`ensures`) عندما يمكن كتابته.
+- الميزة **مساحة أسماء واحدة**: `service.irq` و`routes/` ترى أسماء `model.irq` بدون بادئة.
+- `model.irq` لا يرى `service` ولا `routes`.
 
-**ملف model:** `struct` و`enum` أولاً، ثم دوال نقية عليها.
+### 4.2 بين الميزات
 
-`irq fmt` يرتّب أجزاء الملف بهذا الترتيب تلقائياً، فالترتيب ليس مسألة ذوق.
+```text
+   orders  ──use──▶  products        ✅  orders.service يستدعي products.find_product(...)
+   products ──use──▶ orders          ❌  دورة: مرفوضة
+```
 
-## 5. قواعد الأسماء
+| من ⬇ يستخدم ➡ | `model` لميزة أخرى | `service` لميزة أخرى | `routes`/`errors` لميزة أخرى | جداول ميزة أخرى |
+| --- | --- | --- | --- | --- |
+| ميزة | ✅ الأنواع العامة (`pub`) | ✅ الدوال العامة (`pub fn`) | ❌ | ❌ (§5) |
 
-| الشيء | القاعدة | مثال صحيح | مثال مرفوض |
+- الاستخدام بـ`use products`، ثم `products.Product` و`products.find_product(...)`.
+- **لا دورات** بين الميزات (مفروض في اللغة اليوم).
+- ما ليس `pub` في ميزة **خاص بها**: هذه واجهتها للعالم.
+
+### 4.3 `shared/` و`root/`
+
+- `shared/` لا يستخدم أي ميزة. والميزات كلها تستطيع استخدامه.
+- `root/` يستخدم services الميزات، ولا أحد يستخدمه.
+
+## 5. ملكية الجداول ⭐
+
+**القاعدة:** كل جدول في قاعدة البيانات **تملكه ميزة واحدة**، و**فقط** SQL داخل تلك الميزة يقرأه أو يكتبه.
+
+- المالك يُعرف من اسم الـmigration الذي أنشأ الجدول: `0002_orders_create.sql` ← جدول `orders` ملك ميزة `orders`.
+- `irq web check` يقرأ أسماء الجداول من نصوص SQL (ممكن لأنها **حرفية** دائماً، [06 §5](06-api-design.md)) ويرفض المخالفة:
+
+```text
+E0610 app/products/service.irq:14  table `orders` belongs to feature `orders`;
+      call a `pub fn` of orders.service instead of querying it here
+```
+
+**لماذا هذا أهم تطوير:** في المشاريع الكبيرة، أكبر مصدر للفوضى هو أن كل مكان يعدّل نفس الجدول، فلا تعرف من غيّر البيانات ولماذا. هنا كل تغيير على `orders` يمر من مكان واحد معروف.
+
+## 6. أنواع الـIDs
+
+**المشكلة:** `fn ship(order_id: i64, user_id: i64)`. تمرير المعاملين بالعكس يترجم، وهو خطأ شائع جداً في كود AI.
+
+**القاعدة:** كل كيان له نوع ID خاص في `model.irq`، يُبنى بـstruct بحقل واحد (ممكن في اللغة اليوم):
+
+```irq
+pub struct OrderId
+  value: i64
+
+pub struct UserId
+  value: i64
+
+pub fn ship(order: OrderId, by: UserId) -> ...
+```
+
+- تمرير `UserId` حيث يُنتظر `OrderId` **لا يترجم**.
+- الإطار يحوّل `[id]` في الـURL و`id` في JSON إلى النوع الصحيح تلقائياً.
+- `irq web check` ينبّه عند معامل `i64` اسمه ينتهي بـ`_id` في `service` أو `routes`.
+
+## 7. القواعد النقية منفصلة عن العمليات
+
+| | `model.irq` (القلب النقي) | `service.irq` (الغلاف) |
+| --- | --- | --- |
+| يحتوي | قواعد الأعمال كدوال نقية | ترتيب العمليات: جلب ← قاعدة ← حفظ |
+| مثال | `fn can_cancel(o: Order, now: Time) -> bool` | `fn cancel_order(db: Db, clock: Clock, id: OrderId) -> ...` |
+| القدرات | ممنوعة | مسموحة بإعلان |
+| الاختبار | بدون قاعدة بيانات، ويمكن إثباته بـ`irq verify` | بقاعدة بيانات مؤقتة |
+
+**الضمان:** المنطق المهم (من يُسمح له، وكم الخصم، ومتى يُلغى الطلب) يبقى في دوال نقية **قابلة للإثبات**. والـservice يصير قصيراً وواضحاً: يربط فقط.
+
+## 8. فحص المدخلات مرة واحدة عند الحد
+
+**القاعدة:** الـroute يحوّل المدخلات الخام إلى **أنواع مضمونة** مرة واحدة، ثم كل الكود بعده يستلم قيماً صحيحة:
+
+```irq
+pub struct Quantity
+  value: u32
+
+pub fn quantity(n: u32) -> Quantity | err(InvalidQuantity)
+  body:
+    if n == 0 or n > 100:
+      return err(InvalidQuantity)
+    return ok(Quantity(value: n))
+```
+
+- الـservice يأخذ `Quantity` لا `u32`، فلا يمكن نسيان الفحص في أي مكان.
+- الأنواع المشتركة (`Email`، `Money`، `Page`) في `shared/`.
+
+## 9. الأخطاء بجانب الميزة
+
+- كل ميزة لها `errors.irq` يحوّل **أخطاءها** إلى HTTP status.
+- `app/errors.irq` للأخطاء المشتركة فقط.
+- `irq web check` يضمن:
+  - كل خطأ يظهر في أي route له حالة في مكان واحد بالضبط؛
+  - لا خطأ معرّف في ملفين بحالتين مختلفتين.
+
+## 10. ما يحتويه كل ملف: ترتيب ثابت
+
+`irq fmt` يرتب أجزاء كل ملف بهذا الترتيب، فالترتيب ليس ذوقاً.
+
+| الملف | الترتيب |
+| --- | --- |
+| `model.irq` | أنواع الـID ← structs ← enums ← دوال نقية عامة ← خاصة |
+| `service.irq` | الدوال العامة (أبجدياً) ← الخاصة |
+| ملف route | `use` ← `Path`/`Query`/`Body` ← `get`/`post`/`put`/`patch`/`delete` ← مساعدات |
+| `errors.irq` | دالة `status` واحدة |
+
+## 11. قواعد الأسماء
+
+| الشيء | القاعدة | صحيح | مرفوض |
 | --- | --- | --- | --- |
-| مجلد/ملف route | حروف صغيرة و`-` للفصل (لأنه يظهر في الـURL) | `order-items.irq` | `OrderItems.irq` |
+| مجلد الميزة | `snake_case` **جمع** | `orders`، `order_items` | `Order`، `order` |
+| ملف route | حروف صغيرة و`-` | `bulk-update.irq` | `BulkUpdate.irq` |
 | جزء متغير | `[snake_case]` | `[order_id].irq` | `[orderId].irq` |
-| ملف service / model | `snake_case`، و**مفرد** للـmodel وجمع للـservice | `models/order.irq`، `services/orders.irq` | `models/orders.irq` |
-| struct / enum | `PascalCase` مفرد | `Order`، `OrderStatus` | `orders`، `Order_Status` |
-| حالات enum | `PascalCase` | `Pending`، `Shipped` | `PENDING` |
+| struct / enum / variant | `PascalCase` مفرد | `Order`، `Pending` | `orders`، `PENDING` |
+| نوع ID | `<Entity>Id` | `OrderId` | `OrderID`، `IdOrder` |
 | دالة / متغير / حقل | `snake_case` | `total_price` | `totalPrice` |
-| خطأ | `PascalCase` يصف ما حدث | `OutOfStock` | `Error1`، `Bad` |
-| دالة service | فعل + اسم | `create_order`، `find_product` | `order`، `doIt` |
-| ملف اختبار | `<الهدف>.test.irq` | `orders.test.irq` | `test_orders.irq` |
-| migration | `NNNN_وصف.sql` بأرقام متتالية | `0003_add_status.sql` | `new.sql` |
+| دالة service | فعل + اسم | `place_order`، `find_product` | `order`، `doIt` |
+| قاعدة نقية | سؤال أو حساب | `can_cancel`، `discount_for` | `check1` |
+| خطأ | `PascalCase` يصف ما حدث | `OutOfStock` | `Error1` |
+| migration | `NNNN_<ميزة>_<وصف>.sql` | `0003_orders_add_status.sql` | `new.sql` |
 
-## 5.1 حدود الحجم
+## 12. حدود الحجم
 
 | الشيء | تنبيه عند | السبب |
 | --- | --- | --- |
-| ملف | > 300 سطر | ملف كبير = أكثر من مفهوم واحد |
-| دالة | > 40 سطر | دالة كبيرة صعبة الفهم والإثبات |
-| معاملات دالة | > 6 | استخدم struct |
-| تداخل الكتل | > 4 مستويات | استخرج دالة |
+| ملف | > 300 سطر | أكثر من مفهوم واحد |
+| دالة | > 40 سطراً | صعبة الفهم والإثبات |
+| معاملات | > 6 | استخدم struct |
+| تداخل | > 4 مستويات | استخرج دالة |
+| ميزات يستخدمها service واحد | > 4 | الميزة تعرف الكثير؛ راجع الحدود |
 
-تنبيهات وليست أخطاء، لكن `irq web check --strict` يجعلها أخطاء، والقوالب تستخدم `--strict`.
+تنبيهات، و`irq web check --strict` (الافتراضي في القوالب) يجعلها أخطاء.
 
-## 6. الخريطة: فهم المشروع بدون فتح ملفاته
+## 13. الخريطة
 
-`irq web map` يطبع بنية التطبيق كاملة كـJSON. هذا أول شيء يقرأه AI قبل أي تعديل:
+`irq web map` يطبع البنية كاملة كـJSON. هذا أول ما يقرأه AI قبل أي تعديل:
 
 ```json
 {
-  "routes": [
-    {"method": "GET",    "path": "/products/:id", "file": "app/routes/products/[id].irq",
-     "input": {"path": "Path{id: i64}"}, "output": "ProductView",
-     "errors": {"NotFound": 404}, "effects": ["reads: db"], "auth": "none"},
-    {"method": "POST",   "path": "/orders", "file": "app/routes/orders/index.irq",
-     "input": {"body": "Body{product_id: i64, quantity: u32}"}, "output": "OrderView",
-     "errors": {"OutOfStock": 409, "NotFound": 404}, "effects": ["reads: db", "writes: db"], "auth": "user"}
-  ],
-  "services": [
-    {"name": "orders.create_order", "file": "app/services/orders.irq",
-     "signature": "fn create_order(db: Db, user_id: i64, product_id: i64, quantity: u32) -> Order | err(OutOfStock, NotFound)",
-     "contracts": ["requires: quantity > 0"], "effects": ["reads: db", "writes: db"]}
-  ],
-  "models": ["Product", "Order", "OrderStatus"],
-  "tables": ["products", "orders"]
+  "features": [
+    {"name": "orders", "url": "/orders", "uses": ["products", "shared"],
+     "tables": ["orders"], "public": ["place_order", "cancel_order", "Order", "OrderId"],
+     "routes": [
+       {"method": "POST", "path": "/orders", "file": "app/orders/routes/index.irq",
+        "input": {"body": "Body{product: ProductId, quantity: Quantity}"}, "output": "Order",
+        "errors": {"OutOfStock": 409}, "effects": ["reads: db", "writes: db"], "auth": "user"}
+     ]}
+  ]
 }
 ```
 
-ومنها `irq web map --markdown` يولّد صفحة مقروءة للإنسان بنفس المحتوى.
+- `irq web map orders` يطبع ميزة واحدة: كل ما يحتاجه AI لمهمة عليها.
+- `irq web map --graph` يرسم اعتماد الميزات.
+- `irq web map --markdown` نسخة مقروءة للإنسان.
 
-## 7. ما يدخل git وما لا يدخل
+## 14. السؤال المفتوح: `service.irq` واحد، أم ملف لكل عملية؟
 
-| يدخل git | لا يدخل git |
+| | `service.irq` واحد (الحالي) | `actions/<عملية>.irq` |
+| --- | --- | --- |
+| الملفات | أقل | أكثر |
+| سياق AI لمهمة واحدة | أكبر قليلاً | أصغر |
+| إضافة عملية | تعديل ملف موجود | ملف جديد، فلا يمس القديم |
+| الميزات الصغيرة | مناسب | ملفات صغيرة كثيرة |
+
+**القرار:** نبدأ بـ`service.irq` واحد. في W5 نبني نفس التطبيقات المرجعية بالشكلين، ونقيس أخطاء AI على مهام تعديل، ونعتمد الأفضل بالأرقام ([09](09-testing-and-quality.md)، [10](10-roadmap.md)).
+
+## 15. لماذا هذه الهيكلية
+
+| فكرة معروفة | أين تظهر هنا | ما الذي نضيفه |
+| --- | --- | --- |
+| **Modular monolith / DDD** | الميزة = حدود واضحة، والجداول مملوكة | الحدود مفروضة بالمترجم |
+| **Hexagonal / Clean architecture** | القدرات (`Db`، `Http`) هي المنافذ (ports) | بدون كود واجهات زائد: اللغة تفرضها |
+| **Functional core / imperative shell** | `model` نقي، و`service` غلاف | النقاء مفحوص، والقواعد قابلة للإثبات |
+| **Vertical slices** | كل الميزة في مجلد | نفس الشكل لكل ميزة |
+| **Parse, don't validate** | أنواع مضمونة عند الحد | الأنواع تجعل النسيان مستحيلاً |
+| **Django apps + Next.js routing** | مجلد لكل ميزة، والملف = الـURL | الاثنان معاً، مع طبقة service واضحة |
+
+في الأطر الأخرى هذه الأفكار **انضباط** يُكسر بسهولة. هنا **قواعد ترجمة**.
+
+## 16. ما يدخل git
+
+| يدخل | لا يدخل |
 | --- | --- |
-| `irq.toml`، `app/`، `db/`، `tests/`، `public/` | `.irq/` (يُولّد)، `target/`، ملفات `.env`، أي سر |
+| `irq.toml`، `app/`، `db/`، `public/` | `.irq/`، `target/`، `.env`، أي سر |
 
-`irq web new` ينشئ `.gitignore` الصحيح.
+`irq web new` ينشئ `.gitignore` الصحيح، و`irq web add feature <name>` ينشئ ميزة كاملة بالشكل الصحيح.
 
 ## القرارات
 
-| القرار | السبب | البديل المرفوض |
+| القرار | الضمان المكتسب | البديل المرفوض |
 | --- | --- | --- |
-| ✅ مسار الملف = URL | لا بحث، ولا تسجيل، ولا تعارض | جدول routes يدوي: يتباعد عن الكود |
-| ✅ اسم الدالة = method | واضح ومحدود (5 أسماء) | decorators: سحر مخفي |
-| ✅ 3 طبقات مفروضة | يمنع الفوضى التي يصنعها AI | طبقات اختيارية: لا تُحترم |
-| ✅ قوالب ترتيب داخل الملف ويفرضها `irq fmt` | كل الملفات تُقرأ بنفس الطريقة | حرية الترتيب |
-| ⚖️ حدود الحجم | **الثمن:** تقسيم ملفات أحياناً بشكل مصطنع | لا حدود: ملفات بآلاف الأسطر |
+| ✅ ميزات لا طبقات | كل ما يخص المهمة في مجلد واحد | طبقات (`routes/`، `services/`، `models/`): الميزة تتوزع على 3 أماكن |
+| ✅ نفس الشكل لكل ميزة | AI والمبرمج يعرفان مكان كل شيء مسبقاً | شكل حر لكل ميزة |
+| ✅ ملكية الجداول | كل تغيير على جدول يمر من مكان واحد | أي كود يكتب أي جدول |
+| ✅ أنواع ID | تمرير ID خاطئ لا يترجم | `i64` لكل ID |
+| ✅ `model` نقي | القواعد قابلة للإثبات والاختبار بلا قاعدة بيانات | منطق مختلط بالـI/O |
+| ✅ أنواع مضمونة عند الحد | الفحص لا يُنسى | فحص متفرق |
+| ✅ `shared/` نقي | لا "مكب utils" | مجلد مساعدات مفتوح |
+| ✅ أخطاء بجانب الميزة | محلية، مع فحص عدم التعارض | ملف أخطاء واحد ضخم |
+| ⚖️ ملفات أكثر | **الثمن:** 4 ملفات لكل ميزة حتى الصغيرة | ملف واحد لكل ميزة |
 
 ## أسئلة مفتوحة
 
-- ❓ هل نسمح بمجلدات فرعية داخل `services/` و`models/` للمشاريع الكبيرة؟ الاقتراح: نعم بمستوى واحد فقط، مثل `services/billing/invoices.irq`.
+- ❓ `service.irq` أم `actions/`: يُحسم بالقياس في W5 (§14).
+- ❓ اختصار لبناء أنواع الـID (`OrderId(7)` بدل `OrderId(value: 7)`): يُدرس بعد تجربة W2.

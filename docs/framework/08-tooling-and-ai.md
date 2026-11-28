@@ -5,7 +5,7 @@
 ## الخلاصة
 
 - **كل أوامر الإطار تحت `irq web`**، ولكل أمر خرج JSON ثابت (كما هي أوامر اللغة اليوم).
-- **المولّدات تقلل حرية AI بشكل مقصود:** `irq web add route orders/[id]` ينشئ الملف الصحيح بالشكل الصحيح.
+- **المولّدات تقلل حرية AI بشكل مقصود:** `irq web add feature orders` ينشئ الميزة كاملة، و`irq web add route orders/[id]` ينشئ الملف الصحيح بالشكل الصحيح.
 - **AI يبدأ بالخريطة دائماً** (`irq web map`)، لا بقراءة الملفات.
 - **حلقة AI محددة:** خريطة ← توليد/تعديل ← `check` ← إصلاح ← `test` ← `audit`.
 
@@ -16,13 +16,12 @@
 | الأمر | الوظيفة | الخرج |
 | --- | --- | --- |
 | `irq web new <name>` | مشروع جديد بالهيكل الكامل و`.gitignore` | ملفات + JSON بما أُنشئ |
-| `irq web add route <path>` | ملف route بالقالب الصحيح | المسار المنشأ |
-| `irq web add service <name>` | ملف service | |
-| `irq web add model <Name>` | ملف model | |
-| `irq web add migration <desc>` | `db/migrations/NNNN_desc.sql` بالرقم التالي | |
-| `irq web check` | فحص اللغة + الإطار (الطبقات، التوقيعات، الأسماء، SQL مقابل المخطط) | تشخيصات JSON مع `fixes` |
+| `irq web add feature <name>` | ميزة كاملة: `model.irq`، `service.irq`، `errors.irq`، `routes/index.irq`، `tests.http.toml` | المسارات المنشأة |
+| `irq web add route <feature>/<path>` | ملف route بالقالب الصحيح داخل الميزة | المسار المنشأ |
+| `irq web add migration <feature> <desc>` | `db/migrations/NNNN_<feature>_<desc>.sql` بالرقم التالي | |
+| `irq web check` | فحص اللغة + الإطار (حدود الميزات، ملكية الجداول، التوقيعات، الأسماء، SQL مقابل المخطط) | تشخيصات JSON مع `fixes` |
 | `irq web routes` | جدول كل الـroutes | JSON / جدول |
-| `irq web map` | خريطة التطبيق كاملة ([05 §6](05-project-layout.md)) | JSON / Markdown |
+| `irq web map [feature]` | خريطة التطبيق أو ميزة واحدة، و`--graph` لاعتماد الميزات ([05 §13](05-project-layout.md)) | JSON / Markdown |
 | `irq web explain <METHOD> <path>` | ماذا سيحدث لهذا الطلب، خطوة خطوة | JSON |
 | `irq web dev` | تشغيل محلي مع إعادة تحميل عند الحفظ (بالمفسّر) | سجلات JSON |
 | `irq web test` | كل الاختبارات (IRQ + حالات HTTP) | نتائج JSON |
@@ -41,14 +40,14 @@ $ irq web explain POST /orders
 
 ```json
 {
-  "route": "app/routes/orders/index.irq",
+  "route": "app/orders/routes/index.irq",
   "function": "post",
   "auth": "user",
-  "input": {"body": {"product_id": "i64", "quantity": "u32"}},
-  "contracts": ["services/orders.create_order requires quantity > 0"],
+  "input": {"body": {"product": "ProductId", "quantity": "u32"}},
+  "calls": ["orders.quantity", "orders.place_order", "products.reserve_stock"],
   "effects": ["reads: db", "writes: db"],
   "transaction": true,
-  "responses": {"200": "order.Order", "400": "InvalidData", "401": "auth", "404": "NotFound", "409": "OutOfStock"}
+  "responses": {"200": "Order", "400": "InvalidData | InvalidQuantity", "401": "auth", "404": "NotFound", "409": "OutOfStock"}
 }
 ```
 
@@ -62,7 +61,7 @@ $ irq web explain POST /orders
  ┌───────────────────────────────────────────────────────────────────────┐
  │ 1. irq web map          ← افهم البنية (لا تقرأ كل الملفات)            │
  │ 2. irq web add ...      ← أنشئ الملفات الجديدة بالمولّد، لا يدوياً     │
- │ 3. اكتب/عدّل الكود      ← في المكان الذي تحدده الطبقات                │
+ │ 3. اكتب/عدّل الكود      ← داخل مجلد الميزة، في الملف الذي يحدده دوره   │
  │ 4. irq web check        ← اقرأ diagnostics، طبّق fixes                 │
  │    ↺ كرر 3–4 حتى status: ok                                           │
  │ 5. irq web test         ← اكتب حالات HTTP للسلوك الجديد                │
@@ -72,23 +71,25 @@ $ irq web explain POST /orders
 
 ### 3.2 قواعد AI (تُضاف إلى `irq prompt --web`)
 
-1. ابدأ بـ`irq web map`. لا تخمن أسماء الملفات أو الدوال.
-2. أنشئ الملفات بـ`irq web add`. لا تنشئ مجلدات جديدة خارج الستة.
-3. الـroute يحوّل HTTP ← استدعاء service فقط. لا منطق ولا SQL فيه.
-4. كل منطق أعمال في `services/`، مع عقد `requires`/`ensures` متى أمكن.
-5. `models/` أنواع ودوال نقية فقط.
+1. ابدأ بـ`irq web map` (أو `irq web map <feature>`). لا تخمن أسماء الملفات أو الدوال.
+2. أنشئ الميزات والملفات بـ`irq web add`. لا تنشئ ملفات خارج شكل الميزة.
+3. الـroute يحوّل المدخلات لأنواع مضمونة ثم يستدعي الـservice. لا منطق ولا SQL فيه.
+4. قواعد الأعمال دوال نقية في `model.irq`. والـservice يرتب: جلب ← قاعدة ← حفظ، مع عقود متى أمكن.
+5. لا تكتب SQL على جدول ميزة أخرى: استدع دالتها العامة. ولكل كيان نوع ID (`OrderId`)، لا `i64`.
 6. كل route يعلن `auth:`. إذا لم تعرف، استخدم `user`، لا `none`.
 7. SQL نص حرفي دائماً، والقيم بـ`?`.
-8. كل خطأ جديد يحتاج سطراً في `errors.irq`.
+8. كل خطأ جديد يحتاج سطراً في `errors.irq` لميزته.
 9. لا تعدّل `.irq/` أبداً.
-10. اكتب حالة HTTP واحدة على الأقل لكل route جديد في `tests/http/`.
+10. اكتب حالة HTTP واحدة على الأقل لكل route جديد في `tests.http.toml` لميزته.
 
 ### 3.3 لماذا هذا التصميم مناسب لـAI
 
 | مشكلة AI المعروفة | كيف يعالجها التصميم |
 | --- | --- |
 | يخترع أسماء وواجهات غير موجودة | الخريطة تعطيه الأسماء الحقيقية، والفاحص يرفض المجهول |
-| يضع الكود في المكان الخاطئ | الطبقات مفروضة، والمولّدات تحدد المكان |
+| يضع الكود في المكان الخاطئ | شكل الميزة ثابت وحدودها مفروضة، والمولّدات تحدد المكان |
+| يخلط المعرّفات (`user_id` مكان `order_id`) | أنواع ID مختلفة: الخطأ لا يترجم |
+| يعدّل بيانات من أماكن متفرقة | ملكية الجداول: كل جدول من ميزته فقط |
 | ينسى الحالات الحدية والأخطاء | الأخطاء جزء من النوع، و`match` شامل |
 | ينسى الحماية | `auth:` إلزامي |
 | يكتب SQL خطير | SQL حرفي فقط |
@@ -100,8 +101,8 @@ $ irq web explain POST /orders
 `irq lsp` الحالي يتوسع ليفهم الإطار:
 - الانتقال من الـURL في اختبار إلى ملف الـroute.
 - hover على route يعرض `explain` مختصر.
-- تشخيص مخالفة الطبقات أثناء الكتابة.
-- إكمال تلقائي لأسماء الأخطاء من `errors.irq`.
+- تشخيص مخالفة حدود الميزات وملكية الجداول أثناء الكتابة.
+- إكمال تلقائي لأسماء الأخطاء من ملفات `errors.irq`.
 
 ## القرارات
 

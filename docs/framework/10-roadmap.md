@@ -57,10 +57,10 @@
 | المخرجات | شرط الإنهاء |
 | --- | --- |
 | crate `irq-web-runtime` (HTTP بـRust) | يخدم طلبات ويعزل الـtrap ← 500 |
-| توجيه بالملفات + اسم الدالة = method | `irq web routes` يطابق الملفات، والمخالفات مرفوضة |
+| ميزات + توجيه بالملفات (الميزة + الملف = URL) + اسم الدالة = method | `irq web routes` يطابق الملفات، والمخالفات مرفوضة |
 | `Path`/`Query`/`Body` + JSON + `errors.irq` | حالات HTTP تمر على المفسّر والـRust (تفاضلي) |
-| `irq web new/add/check/routes/map/explain/dev/build` | مشروع جديد يعمل بأمرين |
-| فرض الطبقات والأسماء | كل قاعدة في [05](05-project-layout.md) لها اختبار رفض |
+| `irq web new/add feature/add route/check/routes/map/explain/dev/build` | مشروع جديد يعمل بأمرين |
+| فرض حدود الميزات، ونقاء `model` و`shared`، والأسماء، وتنبيه `_id: i64` | كل قاعدة في [05](05-project-layout.md) لها اختبار رفض |
 
 ### W3 · قاعدة البيانات والاختبارات
 
@@ -68,6 +68,7 @@
 | --- | --- |
 | قدرة `Db` (SQLite) + SQL حرفي (L7) | SQL مبني بالدمج لا يترجم، وعدد `?` مفحوص |
 | فحص الأعمدة مقابل الـmigrations | خطأ اسم عمود يظهر في `check` |
+| ملكية الجداول ([05 §5](05-project-layout.md)) | SQL على جدول ميزة أخرى مرفوض |
 | transaction تلقائية لكل طلب كتابة | rollback مختبر عند `err` وtrap |
 | `test` في اللغة (L9) + حالات HTTP + `--cover` | تطبيق مثال بتغطية كاملة للـroutes |
 | PostgreSQL | نفس الاختبارات تمر على المحركين |
@@ -87,6 +88,7 @@
 | --- | --- |
 | 10 تطبيقات مرجعية بحالات HTTP مخفية | كل تطبيق مرجعي يمر 100% |
 | benchmark: irq-web مقابل FastAPI وExpress ([09 §3](09-testing-and-quality.md)) | النتائج منشورة بصدق، سواء كانت جيدة أم لا |
+| حسم `service.irq` مقابل `actions/` بالقياس ([05 §14](05-project-layout.md)) | القرار مسجل بالأرقام في `decisions.md` |
 | توثيق كامل (دليل الإطار بنفس أسلوب `docs/guide.md`) | كل مثال يترجم |
 | **irq-web 1.0** | فقط إذا تحققت معايير النجاح في [09](09-testing-and-quality.md) |
 

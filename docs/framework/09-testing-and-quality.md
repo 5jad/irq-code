@@ -15,17 +15,14 @@
 
 ### 1.1 اختبارات IRQ (المنطق)
 
-في `tests/*.test.irq`، لدوال `services/` و`models/`:
+`test` في نفس ملف ما يختبره (القواعد في `model.irq`، والعمليات في `service.irq`)، أو في `app/<ميزة>/tests.irq` إذا كبرت:
 
 ```irq
-mod orders_test
-use orders
-
 test "cannot order more than the stock"
   db: fresh
   body:
     try seed(db, "INSERT INTO products (id, name, price, stock) VALUES (1, 'tea', 3, 2)", [])
-    match orders.create_order(db, 10, 1, 5):
+    match place_order(db, UserId(value: 10), products.ProductId(value: 1), Quantity(value: 5)):
       ok(o):
         fail("expected OutOfStock")
       err(e):
@@ -37,25 +34,25 @@ test "cannot order more than the stock"
 
 ### 1.2 حالات HTTP (السلوك الخارجي)
 
-في `tests/http/*.http.toml`، **بيانات لا كود**: سهلة الكتابة لـAI والقراءة للإنسان:
+في `app/<ميزة>/tests.http.toml` بجانب الميزة، **بيانات لا كود**: سهلة الكتابة لـAI والقراءة للإنسان:
 
 ```toml
 [[case]]
 name = "create an order"
 user = "alice"                 # مستخدم اختبار معرّف في [users]
-request = { method = "POST", path = "/orders", body = { product_id = 1, quantity = 2 } }
+request = { method = "POST", path = "/orders", body = { product = 1, quantity = 2 } }
 expect = { status = 200, body = { quantity = 2, status = "Pending" } }
 
 [[case]]
 name = "anonymous users cannot order"
-request = { method = "POST", path = "/orders", body = { product_id = 1, quantity = 2 } }
+request = { method = "POST", path = "/orders", body = { product = 1, quantity = 2 } }
 expect = { status = 401 }
 
 [[case]]
 name = "quantity must be positive"
 user = "alice"
-request = { method = "POST", path = "/orders", body = { product_id = 1, quantity = 0 } }
-expect = { status = 400, body = { error = "InvalidData" } }
+request = { method = "POST", path = "/orders", body = { product = 1, quantity = 0 } }
+expect = { status = 400, body = { error = "InvalidQuantity" } }
 ```
 
 - `expect.body` مطابقة جزئية: الحقول المذكورة فقط.
@@ -77,7 +74,8 @@ expect = { status = 400, body = { error = "InvalidData" } }
 | الفئة | ماذا | كيف |
 | --- | --- | --- |
 | تفاضلي | المفسّر (dev) والـRust (prod) يعطيان نفس الرد | نفس حالات HTTP على الاثنين |
-| رفض | كل قاعدة في 05/06/07 لها مثال مرفوض | ملفات `compile-fail` كما في اللغة اليوم |
+| رفض | كل قاعدة في 05/06/07 لها مثال مرفوض (حدود الميزات، ملكية الجداول، أنواع ID، نقاء `model` و`shared`) | ملفات `compile-fail` كما في اللغة اليوم |
+| هيكلية | `service.irq` مقابل `actions/` ([05 §14](05-project-layout.md)) | نفس التطبيقات بالشكلين، ومهام تعديل لـAI، ومقارنة الأخطاء |
 | أمان | محاولة كل ثغرة في [07](07-security.md) | تطبيق تجريبي فيه كل محاولة، ويجب أن تُرفض أو تُمنع |
 | fuzz | طلبات HTTP عشوائية ومشوهة | الخادم لا يسقط، ولا يعطي 500 لمدخلات سيئة |
 | أداء | زمن الاستجابة والإنتاجية | مقارنة بـAxum بنفس الحمل |

@@ -7,7 +7,7 @@
 
 - **الـroute دالة عادية.** معاملاتها تحدد مدخلاتها، ونوع الإرجاع يحدد الرد، وأخطاؤها تحدد الحالات الأخرى.
 - **ثلاثة structs بأسماء ثابتة** للمدخلات: `Path` و`Query` و`Body`. الإطار يملؤها ويتحقق منها قبل استدعاء الدالة.
-- **الأخطاء تُترجم إلى HTTP في ملف واحد** (`errors.irq`).
+- **الأخطاء تُترجم إلى HTTP بجانب الميزة** (`app/<ميزة>/errors.irq`)، والمشتركة في `app/errors.irq`.
 - **SQL نص حرفي + معاملات.** حقن SQL لا يترجم.
 - **لا middleware بالمعنى التقليدي.** الحماية (auth) قسم معلن في توقيع الـroute.
 
@@ -15,94 +15,97 @@
 
 ## 1. مثال كامل: من الـURL إلى قاعدة البيانات
 
-الطلب: `POST /orders` بجسم `{"product_id": 7, "quantity": 2}`.
+الطلب: `POST /orders` بجسم `{"product": 7, "quantity": 2}`. الميزة `orders` تستخدم ميزة `products`، والجداول مملوكة ([05 §5](05-project-layout.md)): `orders` لا تلمس جدول `products`، بل تستدعي دالة عامة منه.
 
-### `app/models/order.irq`
+### `app/orders/model.irq`: الأنواع والقواعد النقية
 
 ```irq
-mod order
+pub struct OrderId
+  value: i64
 
-pub enum OrderStatus
+pub struct Quantity
+  value: u32
+
+pub enum Status
   Pending
   Paid
   Cancelled
 
 pub struct Order
-  id: i64
-  user_id: i64
-  product_id: i64
-  quantity: u32
-  status: OrderStatus
+  id: OrderId
+  user: UserId
+  product: products.ProductId
+  quantity: Quantity
+  status: Status
+
+pub fn quantity(n: u32) -> Quantity | err(InvalidQuantity)
+  body:
+    if n == 0 or n > 100:
+      return err(InvalidQuantity)
+    return ok(Quantity(value: n))
 ```
 
-### `app/services/orders.irq`
+### `app/orders/service.irq`: العملية
 
 ```irq
-mod orders
-use order
-use product
+use products
 
-pub fn create_order(db: Db, user_id: i64, product_id: i64, quantity: u32) -> order.Order | err(NotFound, OutOfStock)
+pub fn place_order(db: Db, user: UserId, product: products.ProductId, q: Quantity) -> Order | err(NotFound, OutOfStock)
   reads: db
   writes: db
-  requires: quantity > 0
-  ensures: result.quantity == quantity
+  ensures: result.quantity == q
   body:
-    let p: product.Product = try query_one(db, "SELECT id, name, price, stock FROM products WHERE id = ?", [product_id])
-    if p.stock < quantity:
-      return err(OutOfStock)
-    let id: i64 = try insert(db, "INSERT INTO orders (user_id, product_id, quantity, status) VALUES (?, ?, ?, 'Pending')", [user_id, product_id, quantity])
-    try execute(db, "UPDATE products SET stock = stock - ? WHERE id = ?", [quantity, product_id])
-    return ok(order.Order(id: id, user_id: user_id, product_id: product_id, quantity: quantity, status: order.Pending))
+    try products.reserve_stock(db, product, q.value)
+    let id: i64 = try insert(db, "INSERT INTO orders (user_id, product_id, quantity, status) VALUES (?, ?, ?, 'Pending')", [user.value, product.value, q.value])
+    return ok(Order(id: OrderId(value: id), user: user, product: product, quantity: q, status: Pending))
 ```
 
-### `app/routes/orders/index.irq`
+### `app/orders/routes/index.irq`: الحد
 
 ```irq
-mod routes_orders
-use orders
-use order
-
 pub struct Body
-  product_id: i64
+  product: products.ProductId
   quantity: u32
 
-pub fn post(body: Body, user: CurrentUser, db: Db) -> order.Order | err(NotFound, OutOfStock)
+pub fn post(body: Body, user: CurrentUser, db: Db) -> Order | err(InvalidQuantity, NotFound, OutOfStock)
   auth: user
   reads: db
   writes: db
   body:
-    return ok(try orders.create_order(db, user.id, body.product_id, body.quantity))
+    let q: Quantity = try quantity(body.quantity)
+    return ok(try place_order(db, user.id, body.product, q))
 ```
 
-### `app/errors.irq`
+### `app/orders/errors.irq`: أخطاء الميزة
 
 ```irq
-mod errors
-
 pub fn status(error: Error) -> Status
   body:
     match error:
-      NotFound:
-        return Status(code: 404)
+      InvalidQuantity:
+        return Status(code: 400)
       OutOfStock:
         return Status(code: 409)
-      InvalidData:
-        return Status(code: 400)
 ```
+
+(`NotFound` → 404 في `app/errors.irq` المشترك.)
 
 ### ما يحدث
 
 | الخطوة | من يقوم بها | النتيجة |
 | --- | --- | --- |
-| `POST /orders` ← `routes/orders/index.irq` → `fn post` | الإطار (جدول مولّد) | |
-| JSON ← `Body` | الإطار | حقل ناقص أو نوع خاطئ → `400` مع اسم الحقل |
+| `POST /orders` ← `app/orders/routes/index.irq` → `fn post` | الإطار (جدول مولّد) | |
+| JSON ← `Body`، و`7` ← `ProductId` | الإطار | حقل ناقص أو نوع خاطئ → `400` مع اسم الحقل |
 | `auth: user` ← `CurrentUser` | الإطار | غير مسجل → `401` |
-| `requires: quantity > 0` | اللغة | `quantity = 0` → `400` |
-| `create_order` | التطبيق | `ok(Order)` → `200` + JSON |
-| `err(OutOfStock)` | التطبيق ← `errors.irq` | `409` + `{"error":"OutOfStock"}` |
+| `quantity(...)` ← `Quantity` | الـroute (الحد) | `0` أو `> 100` → `err(InvalidQuantity)` → `400` |
+| `products.reserve_stock` | ميزة `products` (مالكة جدولها) | `err(OutOfStock)` → `409` |
+| `place_order` | ميزة `orders` | `ok(Order)` → `200` + JSON |
 
-**لاحظ:** الـroute **سطر واحد**: يحوّل HTTP إلى استدعاء خدمة. كل المنطق في الـservice، وكل الأشكال في الـmodels.
+**لاحظ:**
+- الـroute يفحص المدخلات مرة واحدة، ثم يستدعي الـservice.
+- الـservice يرتب العمليات، و`model` يحمل الأنواع والقواعد.
+- جدول `products` يُعدّل من ميزته فقط.
+- **تمرير `user` مكان `product` لا يترجم**، لأنهما `UserId` و`ProductId`.
 
 ## 2. توقيع الـroute
 
@@ -147,11 +150,11 @@ pub fn <method>(<مدخلات>, <هوية>, <قدرات>) -> <نوع الرد> |
 
 ## 4. الأخطاء
 
-**ملف واحد** `app/errors.irq` يحدد حالة HTTP لكل اسم خطأ يظهر في أي route.
+كل ميزة لها `errors.irq` يحدد حالة HTTP **لأخطائها**، و`app/errors.irq` للأخطاء المشتركة ([05 §9](05-project-layout.md)).
 
 - `Error` enum يولّده الإطار تلقائياً من كل أسماء الأخطاء التي تظهر في توقيعات الـroutes، و`errors.irq` يعمل `match` عليه.
 
-- `match` شامل (من `enum`): خطأ جديد في أي route بدون حالة في `errors.irq` = **خطأ ترجمة**.
+- `match` شامل (من `enum`): خطأ جديد في أي route بدون حالة في ميزته أو في الملف المشترك = **خطأ ترجمة**، وكذلك خطأ له حالتان في ملفين.
 - شكل جسم الخطأ موحد لكل التطبيق:
 
 ```json
@@ -182,7 +185,8 @@ pub fn <method>(<مدخلات>, <هوية>, <قدرات>) -> <نوع الرد> |
 1. **`sql` نص حرفي ثابت.** `query(db, "SELECT ... WHERE id = " + to_str(id), [])` **لا يترجم**. الرسالة: "SQL must be a string literal; pass values as parameters (`?`)". **حقن SQL مستحيل بالبناء.**
 2. **عدد `?` = عدد المعاملات**، يُفحص وقت الترجمة.
 3. **أعمدة النتيجة = حقول struct النتيجة بالاسم.** `irq web check` يقارنها مع مخطط قاعدة البيانات (من الـmigrations)، فخطأ اسم عمود يظهر قبل التشغيل.
-4. **المعاملات (transactions):** كل طلب يغيّر البيانات (`writes: db`) يُنفذ داخل transaction واحدة تلقائياً. نجاح ← commit، و`err` أو trap ← rollback. لا "نصف عملية" محفوظة. ⚖️ **الثمن:** لا تحكم يدوي في البداية.
+4. **ملكية الجداول:** SQL ميزة يذكر جداولها فقط، وجداول غيرها عبر دوالها العامة ([05 §5](05-project-layout.md)).
+5. **المعاملات (transactions):** كل طلب يغيّر البيانات (`writes: db`) يُنفذ داخل transaction واحدة تلقائياً. نجاح ← commit، و`err` أو trap ← rollback. لا "نصف عملية" محفوظة. ⚖️ **الثمن:** لا تحكم يدوي في البداية.
 
 ### الـmigrations
 
@@ -218,7 +222,7 @@ pub fn <method>(<مدخلات>, <هوية>, <قدرات>) -> <نوع الرد> |
 | CORS، حدود الحجم، المهلة | `irq.toml` → `[web]` |
 | ضغط الردود، headers الأمان | تلقائي في الـruntime |
 | تحديد المعدل (rate limit) | `irq.toml` → `[limits]`، ويمكن تخصيصه لكل route |
-| منطق مشترك بين routes | دالة في `services/` تستدعى صراحة |
+| منطق مشترك بين routes | دالة عامة في `service.irq` لميزة، أو دالة نقية في `shared/`، تستدعى صراحة |
 
 **المبدأ:** كل ما يؤثر على الـroute **إما في توقيعه، أو في `irq.toml`**. لا مكان ثالث.
 
@@ -236,4 +240,4 @@ pub fn <method>(<مدخلات>, <هوية>, <قدرات>) -> <نوع الرد> |
 ## أسئلة مفتوحة
 
 - ❓ طريقة الـauth الأولى: جلسات بكوكيز، أم JWT؟ الاقتراح: جلسات (أبسط وأأمن افتراضياً).
-- ❓ هل `errors.irq` يسمح بحالة افتراضية لكل الأخطاء غير المذكورة؟ الاقتراح: لا (شامل إلزامياً).
+- ❓ هل ملفات `errors.irq` تسمح بحالة افتراضية لكل الأخطاء غير المذكورة؟ الاقتراح: لا (شامل إلزامياً).
