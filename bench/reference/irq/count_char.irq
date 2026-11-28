@@ -1,0 +1,11 @@
+mod count_char
+
+pub fn count_char(s: str, c: str) -> u64 | err(InvalidChar)
+  body:
+    if len(c) != 1:
+      return err(InvalidChar)
+    let mut n: u64 = 0
+    for ch in split(s, ""):
+      if ch == c:
+        n = n + 1
+    return ok(n)

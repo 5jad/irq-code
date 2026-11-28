@@ -1,0 +1,28 @@
+mod collections
+
+# Lists are values; `for` iterates over a snapshot.
+pub fn evens(xs: list<i64>) -> list<i64>
+  body:
+    let mut out: list<i64> = []
+    for x in xs:
+      if x % 2 == 0:
+        out = push(out, x)
+    return out
+
+pub fn initials(name: str) -> str
+  body:
+    let mut out: str = ""
+    for word in split(name, " "):
+      match char_at(word, 0):
+        ok(c):
+          out = out + c
+        err(empty):
+          out = out + "?"
+    return out
+
+pub fn csv_total(text: str) -> i64 | err(InvalidNumber)
+  body:
+    let mut total: i64 = 0
+    for field in split(text, ","):
+      total = total + try parse_i64(field)
+    return ok(total)

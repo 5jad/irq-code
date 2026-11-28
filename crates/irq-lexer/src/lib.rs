@@ -1,5 +1,7 @@
 //! Lexer for the IRQ 0.1 starter syntax.
 
+#![forbid(unsafe_code)]
+
 use irq_diagnostics::codes;
 
 pub const MAX_SOURCE_BYTES: usize = 1_048_576;
@@ -29,6 +31,7 @@ pub enum TokenKind {
     RParen,
     LBracket,
     RBracket,
+    Dot,
     Arrow,
     Eq,
     EqEq,
@@ -347,6 +350,7 @@ fn single(c: char, i: &mut usize, col: &mut usize) -> Option<TokenKind> {
         ')' => TokenKind::RParen,
         '[' => TokenKind::LBracket,
         ']' => TokenKind::RBracket,
+        '.' => TokenKind::Dot,
         '=' => TokenKind::Eq,
         '<' => TokenKind::Lt,
         '>' => TokenKind::Gt,

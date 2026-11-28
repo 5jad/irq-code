@@ -1,0 +1,39 @@
+mod results
+
+# Fallible functions declare their errors; callers must use `try` or `match`.
+pub fn parse_digit(code: u32) -> u32 | err(NotADigit)
+  body:
+    if code >= 48 and code <= 57:
+      return ok(code - 48)
+    else:
+      return err(NotADigit)
+
+pub fn two_digits(high: u32, low: u32) -> u32 | err(NotADigit)
+  body:
+    let h: u32 = try parse_digit(high)
+    let l: u32 = try parse_digit(low)
+    return ok(h * 10 + l)
+
+pub fn digit_or_zero(code: u32) -> u32
+  body:
+    match parse_digit(code):
+      ok(value):
+        return value
+      err(problem):
+        return 0
+
+pub fn safe_mul(a: u64, b: u64) -> u64 | err(Overflow)
+  body:
+    return ok(try checked_mul(a, b))
+
+pub fn clamp(value: i32, low: i32, high: i32) -> i32
+  requires: low <= high
+  ensures: result >= low and result <= high
+  body:
+    if value < low:
+      return low
+    else:
+      if value > high:
+        return high
+      else:
+        return value

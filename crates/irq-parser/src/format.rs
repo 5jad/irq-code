@@ -1,0 +1,222 @@
+//! Canonical formatter. Line structure, indentation and comments are kept; inside
+//! each line the tokens are re-joined with canonical spacing. Only valid modules
+//! are formatted, and formatting never changes the parsed meaning (tested).
+
+use crate::{ParseError, parse};
+use irq_lexer::{Token, TokenKind};
+
+/// Formats a module. Fails (with the parse error) if the source is not valid IRQ.
+pub fn format_source(source: &str) -> Result<String, ParseError> {
+    parse(source)?;
+    let source = source.replace("\r\n", "\n");
+    let tokens = irq_lexer::lex(&source).map_err(|e| ParseError {
+        code: e.code,
+        line: e.span.line,
+        message: e.message,
+        span: Some(e.span),
+    })?;
+    let mut by_line: Vec<Vec<Token>> = vec![Vec::new(); source.lines().count() + 2];
+    for token in tokens {
+        if !matches!(token.kind, TokenKind::Newline | TokenKind::Eof) {
+            by_line[token.span.line].push(token);
+        }
+    }
+    let mut out: Vec<String> = Vec::new();
+    let mut previous_blank = true;
+    for (index, raw) in source.lines().enumerate() {
+        let tokens = &by_line[index + 1];
+        if tokens.is_empty() {
+            let comment = raw.trim();
+            if comment.is_empty() {
+                // At most one blank line in a row, none at the start.
+                if !previous_blank {
+                    out.push(String::new());
+                }
+                previous_blank = true;
+            } else {
+                let indent = raw.len() - raw.trim_start().len();
+                out.push(format!("{}{comment}", &raw[..indent]));
+                previous_blank = false;
+            }
+            continue;
+        }
+        let indent = " ".repeat(raw.len() - raw.trim_start().len());
+        let text = format_line(&source, tokens);
+        // A blank line before each top-level item.
+        let top_level = indent.is_empty()
+            && ["fn ", "pub ", "struct "]
+                .iter()
+                .any(|k| text.starts_with(k));
+        if top_level && !previous_blank && !out.is_empty() {
+            out.push(String::new());
+        }
+        out.push(format!("{indent}{text}"));
+        previous_blank = false;
+    }
+    while out.last().is_some_and(String::is_empty) {
+        out.pop();
+    }
+    Ok(if out.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", out.join("\n"))
+    })
+}
+
+/// Words that are followed by a space even before `(`.
+const SPACED_KEYWORDS: &[&str] = &[
+    "if", "while", "for", "in", "match", "return", "not", "try", "and", "or", "let", "mut", "else",
+    "mod", "use", "fn", "pub", "struct",
+];
+
+fn ident(token: &Token) -> Option<&str> {
+    match &token.kind {
+        TokenKind::Ident(name) => Some(name),
+        _ => None,
+    }
+}
+
+fn is_binary(kind: &TokenKind) -> bool {
+    matches!(
+        kind,
+        TokenKind::Plus
+            | TokenKind::Minus
+            | TokenKind::Star
+            | TokenKind::Slash
+            | TokenKind::Percent
+            | TokenKind::EqEq
+            | TokenKind::NotEq
+            | TokenKind::Lt
+            | TokenKind::Le
+            | TokenKind::Gt
+            | TokenKind::Ge
+            | TokenKind::Eq
+            | TokenKind::Arrow
+            | TokenKind::Pipe
+    )
+}
+
+fn format_line(source: &str, tokens: &[Token]) -> String {
+    // `list<i64>= []` lexes `>=` as one token; give the `let` its `>` and `=` back.
+    let mut tokens = tokens.to_vec();
+    if ident(&tokens[0]) == Some("let")
+        && !tokens.iter().any(|t| matches!(t.kind, TokenKind::Eq))
+        && let Some(ge) = tokens.iter().position(|t| matches!(t.kind, TokenKind::Ge))
+    {
+        let span = tokens[ge].span;
+        tokens[ge] = Token {
+            kind: TokenKind::Gt,
+            span: irq_lexer::Span {
+                end: span.start + 1,
+                ..span
+            },
+        };
+        tokens.insert(
+            ge + 1,
+            Token {
+                kind: TokenKind::Eq,
+                span: irq_lexer::Span {
+                    start: span.start + 1,
+                    ..span
+                },
+            },
+        );
+    }
+    let in_type = type_tokens(&tokens);
+    let mut out = String::new();
+    for (i, token) in tokens.iter().enumerate() {
+        if i > 0 && space_between(&tokens, i, &in_type) {
+            out.push(' ');
+        }
+        out.push_str(&source[token.span.start..token.span.end]);
+    }
+    out
+}
+
+/// Marks the tokens of `list<...>` types, which are written without spaces.
+fn type_tokens(tokens: &[Token]) -> Vec<bool> {
+    let mut marks = vec![false; tokens.len()];
+    let mut i = 0;
+    while i < tokens.len() {
+        let starts_type = ident(&tokens[i]) == Some("list")
+            && matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokenKind::Lt))
+            && matches!(
+                tokens.get(i + 2).map(|t| &t.kind),
+                Some(TokenKind::Ident(_))
+            );
+        if !starts_type {
+            i += 1;
+            continue;
+        }
+        // Only a well-formed `list<...>` (names and angle brackets, closed) counts.
+        let mut depth = 0;
+        let mut end = None;
+        for (j, token) in tokens.iter().enumerate().skip(i) {
+            match token.kind {
+                TokenKind::Lt => depth += 1,
+                TokenKind::Gt => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = Some(j);
+                        break;
+                    }
+                }
+                TokenKind::Ident(_) => {}
+                _ => break,
+            }
+        }
+        match end {
+            Some(end) => {
+                marks[i..=end].iter_mut().for_each(|m| *m = true);
+                i = end + 1;
+            }
+            None => i += 1,
+        }
+    }
+    marks
+}
+
+/// A minus is unary when nothing that ends an operand comes before it.
+fn is_unary_minus(tokens: &[Token], i: usize) -> bool {
+    if !matches!(tokens[i].kind, TokenKind::Minus) {
+        return false;
+    }
+    match tokens.get(i.wrapping_sub(1)) {
+        None => true,
+        Some(prev) => match &prev.kind {
+            TokenKind::Ident(word) => SPACED_KEYWORDS.contains(&word.as_str()),
+            TokenKind::Number(_)
+            | TokenKind::String(_)
+            | TokenKind::RParen
+            | TokenKind::RBracket => false,
+            _ => true,
+        },
+    }
+}
+
+fn space_between(tokens: &[Token], i: usize, in_type: &[bool]) -> bool {
+    let (prev, next) = (&tokens[i - 1], &tokens[i]);
+    if in_type[i - 1] && in_type[i] {
+        return false;
+    }
+    if is_unary_minus(tokens, i - 1) {
+        return false;
+    }
+    match (&prev.kind, &next.kind) {
+        (
+            _,
+            TokenKind::Comma
+            | TokenKind::Colon
+            | TokenKind::RParen
+            | TokenKind::RBracket
+            | TokenKind::Dot,
+        ) => false,
+        (TokenKind::LParen | TokenKind::LBracket | TokenKind::Dot, _) => false,
+        (TokenKind::Comma | TokenKind::Colon, _) => true,
+        // `f(` and `ok(`, but `if (`, `not (`, `return (`.
+        (TokenKind::Ident(word), TokenKind::LParen) => SPACED_KEYWORDS.contains(&word.as_str()),
+        (_, TokenKind::LParen | TokenKind::LBracket) => true,
+        (a, b) if is_binary(a) || is_binary(b) => true,
+        _ => true,
+    }
+}

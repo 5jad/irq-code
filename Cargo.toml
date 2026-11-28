@@ -9,14 +9,20 @@ members = [
   "crates/irq-hir",
   "crates/irq-codegen-rust",
   "crates/irq-project",
+  "crates/irq-verify",
+  "crates/irq-interp",
   "crates/irq-cli",
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.8.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 serde_json = "1"
+
+# The reference interpreter runs large test workloads; optimize it in test builds.
+[profile.dev.package.irq-interp]
+opt-level = 3

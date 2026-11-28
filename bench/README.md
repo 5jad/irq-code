@@ -1,0 +1,49 @@
+# IRQ benchmark
+
+السؤال الذي يقيسه: **هل يكتب نموذج AI كوداً أصح بـIRQ منه بـPython أو Rust، للمهمة نفسها؟** هذا هو مبرر وجود اللغة. نحتاج إجابته قبل توسيعها.
+
+## المحتوى
+
+| الملف | الوظيفة |
+| --- | --- |
+| `build_tasks.py` | يعرّف 35 مهمة (27 عددية و8 قوائم ونصوص)، ويحسب القيم المتوقعة بـoracles، ويكتب `tasks.json` |
+| `tasks.json` | المهام، و260 اختباراً تركز على الحالات الحدّية (الصفر، حدود الأنواع، الفيضان) |
+| `reference/{irq,python,rust}/` | حلول مرجعية مستقلة. كل لغة 260/260، وهذا يثبت صحة المهام والمقيّم |
+| `run.py` | يقيّم مجلد حلول. stdlib فقط، وكل اختبار في عملية مستقلة مع timeout |
+| `generate.py` | يولّد الحلول بـClaude مع حلقة إصلاح تعتمد على المترجم، ثم يقيّمها ويكتب تقريراً |
+
+## التشغيل
+
+```sh
+cargo build --release -p irq
+
+# التحقق من المهام والمقيّم
+python3 bench/run.py --lang irq --solutions bench/reference/irq
+python3 bench/generate.py --mock            # كل المسار بدون API
+
+# تشغيل حقيقي (يكلّف tokens)
+# في Claude Code على الويب: أضف ANTHROPIC_API_KEY كمتغير بيئة في إعدادات بيئة irq-code
+# (قائمة البيئة في شريط عنوان الجلسة ← Edit)، ثم ابدأ جلسة جديدة. محلياً: export ANTHROPIC_API_KEY=...
+pip install anthropic
+python3 bench/generate.py --model claude-opus-5-5 --effort medium --run-id opus-medium
+python3 bench/generate.py --model claude-haiku-5-5 --effort low --run-id haiku-low
+
+# أثر المساعدات الخاصة بـIRQ (قارنها بنفس التشغيل بدونها)
+python3 bench/generate.py --langs irq --few-shot 3 --run-id opus-fewshot
+python3 bench/generate.py --langs irq --autofix --run-id opus-autofix
+```
+
+النتائج في `bench/runs/<run-id>/`: الحلول، و`generation.json` (المحاولات وtokens والـfallback)، و`results.json`، و`report.md`.
+
+## قواعد عدالة المقارنة
+
+- نص المهمة واحد لكل اللغات. تختلف فقط صيغة التوقيع وطريقة الإبلاغ عن الخطأ: `err(Name)` في IRQ، و`ValueError("Name")` في Python، و`Err("Name")` في Rust.
+- حلقة الإصلاح تعطي النموذج **رسائل المترجم فقط**، ولا تكشف الاختبارات. عدد الجولات واحد لكل اللغات (`--repair`، والافتراضي 2).
+- Python غير محدودة الأعداد، لذا عليها فرض نطاقات الأنواع يدوياً. Rust تُبنى مع `overflow-checks=on`، وIRQ تتوقف بـtrap عند الفيضان. في اللغات الثلاث يُحسب الـcrash والـtrap فشلاً.
+- العينات التي خدمها نموذج fallback (بعد رفض) تُعلَّم في التقرير، ويجب استبعادها من المقارنة.
+
+## حدود معروفة
+
+- أغلب المهام عددية، و8 فقط على القوائم والنصوص. لا توجد مهام على structs أو IO، فالنتيجة لا تعمم على كل أنواع البرامج.
+- 35 مهمة عدد صغير. الفروق أقل من بضع مهام ليست دالة إحصائياً، فيجب تكرار التشغيل.
+- النماذج رأت Python وRust ملايين المرات، ورأت IRQ في الـprompt فقط. هذا هو الوضع الحقيقي الذي يجب أن تتغلب عليه اللغة.

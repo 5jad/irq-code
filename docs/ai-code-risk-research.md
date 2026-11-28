@@ -59,9 +59,21 @@ IRQ لا تستطيع إثبات أن وصف المستخدم كامل، أو أ
 - [ ] تشغيل static analysis واختبارات أمنية على كود backend والمترجم نفسه.
 - [ ] قياس نتائج IRQ مقابل baseline قبل تثبيت تصميم ميزات تدعي تحسين أداء النماذج.
 
+## تحديث 2026-11: أبحاث تؤثر مباشرة على اتجاه IRQ
+
+**1. اللغة الجديدة تبدأ بأسوأ وضع ممكن للنموذج.** دراسة 2026 على لغات «بلا موارد» وجدت نسب نجاح pass@1 بين 0 و1%، مقابل 27–84% للغات القليلة الموارد، واقترحت اعتبار نتيجة اللغة القليلة الموارد حداً أعلى لما يمكن توقعه من لغة جديدة. [5] مسح أوسع يؤكد الفجوة بين Python/Java وR/Julia، ويجد أن few-shot والبيانات المترجمة آلياً (MultiPL-T) يقلصانها دون إغلاقها. [6] **الأثر على IRQ:** المواصفة المضغوطة في الـprompt (`docs/llm/irq-llm-guide.md`) وحلقة الإصلاح المعتمدة على التشخيصات شرطان لا رفاهية، ويجب قياس الفجوة فعلياً (`bench/`).
+
+**2. القيود أثناء التوليد تعمل.** type-constrained decoding خفّض أخطاء الترجمة لأكثر من النصف وحسّن الصحة الوظيفية على HumanEval وMBPP، لنماذج من 2B إلى 34B. [7] **الأثر:** لغة صغيرة بنحو وأنواع صارمة هي المرشح المثالي لهذه التقنية، وهذه ميزة تنافسية حقيقية لـIRQ إن نُفذت (المرحلة D).
+
+**3. المنافس الحقيقي هو لغات التحقق.** في benchmark «vericoding» (12,504 مواصفة) نجحت النماذج بنسبة 82.2% في Dafny، و44.2% في Verus، و26.8% في Lean. [8] **الأثر:** إذا أرادت IRQ عقوداً مثبتة، فعليها أن تتفوق على Dafny في شيء محدد (البساطة؟ تشخيصات أفضل للنموذج؟)، وإلا فالأجدى توليد Dafny.
+
 ## المراجع
 
 [1]: https://link.springer.com/article/10.1007/s10664-025-10614-4 "Bugs in Large Language Models Generated Code: An Empirical Study"
 [2]: https://dl.acm.org/doi/10.1145/3716848 "Security Weaknesses of Copilot-Generated Code in GitHub Projects: An Empirical Study"
 [3]: https://arxiv.org/html/2506.23034v1 "An Empirical Study on LLM-Driven Secure Code Generation"
 [4]: https://www.nist.gov/publications/secure-software-development-practices-generative-ai-and-dual-use-foundation-models-ssdf "Secure Software Development Practices for Generative AI and Dual-Use Foundation Models"
+[5]: https://arxiv.org/pdf/2606.16827 "No Resource, No Benchmarks, No Problem? Evaluating and Improving LLMs for Code Generation in No-Resource Languages"
+[6]: https://arxiv.org/html/2410.03981v3 "A Survey on LLM-based Code Generation for Low-Resource and Domain-Specific Programming Languages"
+[7]: https://arxiv.org/abs/2504.09246 "Type-Constrained Code Generation with Language Models (PLDI 2025)"
+[8]: https://arxiv.org/abs/2509.22908 "A benchmark for vericoding: formally verified program synthesis"

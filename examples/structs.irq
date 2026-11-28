@@ -1,0 +1,54 @@
+mod structs
+
+pub struct Point
+  x: i64
+  y: i64
+
+pub struct Segment
+  start: Point
+  end: Point
+  label: str
+
+pub fn manhattan(a: Point, b: Point) -> i64
+  ensures: result >= 0
+  body:
+    let mut dx: i64 = a.x - b.x
+    if dx < 0:
+      dx = -dx
+    let mut dy: i64 = a.y - b.y
+    if dy < 0:
+      dy = -dy
+    return dx + dy
+
+pub fn segment(x: i64) -> Segment
+  body:
+    let mut s: Segment = Segment(start: Point(x: 0, y: 0), end: Point(x: x, y: 2), label: "s")
+    s.end.y = s.end.y + 1
+    s.label = s.label + "!"
+    return s
+
+pub fn length(x: i64) -> i64
+  body:
+    let s: Segment = segment(x)
+    return manhattan(s.start, s.end)
+
+pub fn farthest(points: list<Point>) -> i64
+  body:
+    let origin: Point = Point(x: 0, y: 0)
+    let mut best: i64 = 0
+    for p in points:
+      let d: i64 = manhattan(origin, p)
+      if d > best:
+        best = d
+    return best
+
+pub fn same() -> bool
+  body:
+    return Point(x: 1, y: 2) == Point(y: 2, x: 1)
+
+pub fn copies_are_independent() -> bool
+  body:
+    let mut a: Point = Point(x: 1, y: 1)
+    let b: Point = a
+    a.x = 99
+    return b.x == 1 and a.x == 99

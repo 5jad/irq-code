@@ -1,0 +1,5 @@
+mod is_leap_year
+
+pub fn is_leap_year(year: u32) -> bool
+  body:
+    return year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)

@@ -1,0 +1,1 @@
+pub fn compare_versions(a1: u32, a2: u32, b1: u32, b2: u32) -> i32 { match (a1, a2).cmp(&(b1, b2)) { std::cmp::Ordering::Less => -1, std::cmp::Ordering::Equal => 0, std::cmp::Ordering::Greater => 1 } }

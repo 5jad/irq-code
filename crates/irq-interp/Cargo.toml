@@ -1,0 +1,16 @@
+[package]
+name = "irq-interp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+irq-ast = { path = "../irq-ast" }
+irq-hir = { path = "../irq-hir" }
+
+[dev-dependencies]
+irq-parser = { path = "../irq-parser" }
+irq-check = { path = "../irq-check" }
+irq-codegen-rust = { path = "../irq-codegen-rust" }
+serde_json.workspace = true

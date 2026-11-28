@@ -1,0 +1,3 @@
+[package]
+name = "shapes"
+sources = ["src/app.irq", "src/geo.irq", "src/math.irq"]

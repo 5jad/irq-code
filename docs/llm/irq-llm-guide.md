@@ -1,0 +1,201 @@
+# IRQ language guide for code generation (IRQ 0.7 executable profile)
+
+You write IRQ: a small, strict, statically typed language. Output ONLY a complete
+IRQ source file. No Markdown fences, no prose. Anything not listed here does not exist.
+
+## File layout
+```
+mod <name>
+
+[pub] fn <name>(<param>: <type>, ...) -> <type>
+  requires: <bool expression>      # optional, default true
+  ensures: <bool expression>       # optional, default true; `result` = returned value
+  body:
+    <statements, 4 spaces>
+```
+- The first line is `mod name`. Then structs and functions, in any order; they may refer to
+  each other regardless of order.
+- Optional section lines use exactly 2 spaces, in this order: `reads: none`, `writes: none`, `requires:`, `ensures:`. `body:` is required.
+- Indentation: spaces only. Body statements use 4 spaces; each nested block adds 2.
+- Comments are whole lines starting with `#`. No comments after code on the same line.
+- Identifiers: ASCII `[A-Za-z_][A-Za-z0-9_]*`.
+
+## Types
+`i32` `i64` `u32` `u64` `bool` `str` `()`, your structs, and `list<T>` where T is any of
+those except `()` (lists may nest: `list<list<i64>>`). Nothing else: no floats, maps, enums,
+references, null, or generics. For a map, use a `list` of a struct.
+- Integer literals take the type their context expects. Two operands must have the same type.
+- Convert integers explicitly with `to_i32(x)`, `to_i64(x)`, `to_u32(x)`, `to_u64(x)`.
+  Lossless conversions (`u32`->`u64`, `i32`->`i64`, `u32`->`i64`) are plain calls. Every other
+  conversion can fail with `Overflow`, so it needs `try to_u32(x)` or `match`.
+- `str` literals use escapes `\n \t \r \" \\`. `a + b` joins strings. `==`/`!=` compare strings and lists.
+- Lists, strings and structs are values: assigning or passing one copies it; nothing aliases.
+
+## Files (capabilities)
+There is no global file access. A function can only touch files through a `Dir` value it
+receives as a parameter (the host grants it); paths are relative (`"notes.txt"`, `"a/b.txt"`):
+no `..`, no leading `/`, no symlinks. Declare effects: `reads: fs` and/or `writes: fs`
+(callers of such functions must declare them too; contracts may not do IO).
+| call | result | can fail with |
+| --- | --- | --- |
+| `read_text(d, path)` | `str` | `NotFound`, `Denied`, `InvalidPath`, `InvalidData` |
+| `write_text(d, path, text)` | `()` | `NotFound`, `Denied`, `InvalidPath`, `IoError` |
+| `list_dir(d, path)` (`"."` = the dir itself) | `list<str>` sorted | `NotFound`, `Denied`, `InvalidPath` |
+| `path_exists(d, path)` | `bool` | `Denied`, `InvalidPath` |
+| `subdir(d, path)` | a narrower `Dir` | `NotFound`, `Denied`, `InvalidPath` |
+
+A call whose result is `()` may stand alone as a statement: `try write_text(d, "out.txt", s)`.
+`Dir` cannot be stored in a struct or a list.
+
+## Modules (multi-file projects)
+```
+mod app
+use geo                  # right after `mod`; one module per line
+
+fn f() -> i64
+  body:
+    let p: geo.Point = geo.Point(x: 1, y: 2)   # qualified type and constructor
+    return geo.distance(p, geo.origin())       # qualified call
+```
+Only `pub fn` and `pub struct` are visible to other modules. A `pub fn` may not mention a
+non-`pub` struct. Import cycles are rejected.
+
+## Structs
+```
+struct Point
+  x: i64
+  y: i64
+
+let mut p: Point = Point(x: 1, y: 2)   # every field, by name, any order
+p.x = p.x + 1                          # needs `let mut p`; nested: s.end.y = 0
+```
+A struct may contain another struct and lists (also lists of itself), but not itself directly.
+`==`/`!=` compare structs field by field.
+
+## Lists and strings (built-in functions)
+Positions are `u64` and start at 0. Strings are indexed by Unicode character.
+| call | result | can fail with |
+| --- | --- | --- |
+| `len(x)` (list or str) | `u64` | |
+| `push(xs, v)` | new list with `v` appended | |
+| `to_str(x)` (integer, bool, str) | `str` | |
+| `split(s, sep)` | `list<str>`; `split(s, "")` gives the characters | |
+| `get(xs, i)` | element | `OutOfBounds` |
+| `set(xs, i, v)` | new list with position i replaced | `OutOfBounds` |
+| `char_at(s, i)` | one-character `str` | `OutOfBounds` |
+| `code_at(s, i)` | character code `u32` | `OutOfBounds` |
+| `slice(s, start, end)` | characters `start..end` (end excluded) | `OutOfBounds` |
+| `parse_i64(s)` | `i64` | `InvalidNumber` |
+
+Write `xs = push(xs, v)` and `xs = try set(xs, i, v)`: the compiler turns these into
+in-place updates. A list literal is `[1, 2, 3]`; an empty one needs a declared type:
+`let mut xs: list<i64> = []`. Prefer `for x in xs:` over indexing with `get`, which
+forces you to handle `OutOfBounds`. Exception: inside `while i < len(xs):` the compiler proves
+`get(xs, i)` and `set(xs, i, v)` in bounds, so they need no `try` until `i` or `xs` changes in
+that iteration (updating `xs` with `push`/`set` on itself keeps the proof).
+
+## Statements
+```
+let name: T = expr          # immutable
+let mut name: T = expr      # mutable
+name = expr                 # only for `let mut`
+return expr
+if cond:                    # `else if` and `else` are optional
+  ...
+else if other:
+  ...
+else:
+  ...
+while cond:
+  ...
+  break                     # leaves the innermost loop; last statement of its block
+  continue                  # next iteration; last statement of its block
+for x in xs:                # xs is a list; iterates over a snapshot
+  ...
+match fallible_call(args):  # both arms REQUIRED, ok first
+  ok(value):
+    ...
+  err(error):
+    ...
+```
+- `continue` skips to the next iteration; like `break` it is the last statement of its block.
+- `return` must be the last statement of its block. Every path must end in `return`.
+  A `while` loop never counts as returning, so always put a `return` after it.
+- Every `let` needs an explicit type. Names cannot be redeclared in the same function.
+
+## Expressions
+Precedence (low to high): `or`, `and`, comparisons (`== != < <= > >=`, not chainable),
+`+ -`, `* / %`, unary `not`, unary `-`, `try`. Calls: `f(a, b)` (a space after each comma).
+Logical operators are words: `and`, `or`, `not`. Use parentheses when in doubt.
+- `/` truncates toward zero; `%` has the sign of the left operand.
+- Plain `+ - * / %` are checked: overflow or division by zero is a runtime TRAP (the
+  program aborts). If overflow is a possible, expected outcome, use the checked built-ins.
+
+## Errors (no exceptions, no null)
+A function that can fail declares its error names:
+```
+fn parse_digit(code: u32) -> u32 | err(NotADigit)
+  body:
+    if code >= 48 and code <= 57:
+      return ok(code - 48)
+    else:
+      return err(NotADigit)
+```
+- In a fallible function every return is `return ok(value)` or `return err(Name)`.
+  Error names are any identifiers you declare in `| err(A, B)`.
+- A fallible call cannot be used as a plain value. Use exactly one of:
+  - `try f(x)`: gives the value, or returns the same error from the current function.
+    Allowed only if the current function declares all of the callee's errors.
+  - `match f(x):` with `ok(v):` and `err(e):` arms. In the `err` arm, `return err(e)` re-raises.
+- Checked built-ins (generic over one integer type, both operands the same type):
+  `checked_add`, `checked_sub`, `checked_mul` fail with `Overflow`;
+  `checked_div`, `checked_rem` fail with `DivisionByZero` or `Overflow`.
+  Example: `let p: u64 = try checked_mul(a, b)` inside `-> u64 | err(Overflow)`.
+
+## Contracts
+`requires` is checked when the function is called and `ensures` when it returns
+successfully (`result` is the returned value). A violation is a runtime trap. Contracts
+see only parameters and `result`. `irq verify` can also prove them for loop-free integer and
+bool code; a caller only knows what a callee's `ensures` promises, so state results exactly
+(`ensures: result == high - low`) when callers rely on them.
+
+## Complete example
+```
+mod math
+
+pub fn gcd(a: u64, b: u64) -> u64
+  ensures: result <= a or a == 0
+  body:
+    let mut x: u64 = a
+    let mut y: u64 = b
+    while y != 0:
+      let t: u64 = x % y
+      x = y
+      y = t
+    return x
+
+pub fn checked_factorial(n: u64) -> u64 | err(Overflow)
+  body:
+    let mut acc: u64 = 1
+    let mut i: u64 = 2
+    while i <= n:
+      acc = try checked_mul(acc, i)
+      i = i + 1
+    return ok(acc)
+
+fn describe(n: u64) -> str
+  body:
+    match checked_factorial(n):
+      ok(value):
+        if value > 1000:
+          return "big"
+        else:
+          return "small"
+      err(problem):
+        return "overflow"
+```
+
+## Tooling the reviewer will run
+`irq check file.irq` prints JSON diagnostics; a diagnostic may carry `fixes`
+(`{"line", "find", "replace"}`) that `irq fix file.irq` applies. `irq run file.irq fn args...` prints
+`{"status":"ok","value":...}`, `{"status":"err","error":"Name"}` or `{"status":"trap",...}`.

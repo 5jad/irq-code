@@ -1,0 +1,17 @@
+mod math
+
+pub fn abs(x: i64) -> i64
+  ensures: result >= 0
+  body:
+    if x < 0:
+      return -x
+    return x
+
+pub fn safe_add(a: i64, b: i64) -> i64 | err(Overflow)
+  body:
+    return ok(try checked_add(a, b))
+
+# Private: only usable inside `math`.
+fn square(x: i64) -> i64
+  body:
+    return x * x

@@ -1,0 +1,17 @@
+mod mod_pow
+
+pub fn mod_pow(base: u64, exp: u64, modulus: u64) -> u64 | err(InvalidModulus)
+  body:
+    if modulus == 0 or modulus > 4294967296:
+      return err(InvalidModulus)
+    else:
+      # Every factor stays below modulus <= 2^32, so each product fits in u64.
+      let mut result: u64 = 1 % modulus
+      let mut factor: u64 = base % modulus
+      let mut e: u64 = exp
+      while e > 0:
+        if e % 2 == 1:
+          result = result * factor % modulus
+        factor = factor * factor % modulus
+        e = e / 2
+      return ok(result)

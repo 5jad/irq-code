@@ -3,6 +3,8 @@
 //! This initial HIR deliberately models values and control flow without references.
 //! It is a compiler boundary, not yet an ownership proof or a memory-safety claim.
 
+#![forbid(unsafe_code)]
+
 use irq_ast::{self as ast, BinaryOp, UnaryOp};
 use std::collections::HashMap;
 
@@ -15,6 +17,14 @@ pub enum Type {
     U64,
     Bool,
     Str,
+    /// The value bound by an `err(name)` match arm.
+    Error,
+    /// `list<T>`: an immutable-by-value sequence of scalars.
+    List(Box<Type>),
+    /// A file-system capability granted by the host (`Dir`).
+    Dir,
+    /// A user struct, by name.
+    Struct(String),
 }
 
 impl Type {
@@ -27,7 +37,12 @@ impl Type {
             "u64" => Ok(Self::U64),
             "bool" => Ok(Self::Bool),
             "str" => Ok(Self::Str),
-            other => Err(LowerError(format!("unsupported HIR type `{other}`"))),
+            "Dir" => Ok(Self::Dir),
+            other => match irq_ast::list_element(other) {
+                Some(elem) => Ok(Self::List(Box::new(Self::parse(elem)?))),
+                // The checker has already validated every type name.
+                None => Ok(Self::Struct(other.to_owned())),
+            },
         }
     }
 }
@@ -35,15 +50,61 @@ impl Type {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Module {
     pub name: String,
+    pub structs: Vec<StructDef>,
     pub functions: Vec<Function>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructDef {
+    pub name: String,
+    pub fields: Vec<(String, Type)>,
+}
+
+thread_local! {
+    /// Struct definitions of the module being lowered (field name and type).
+    static STRUCTS: std::cell::RefCell<HashMap<String, Vec<(String, Type)>>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
+fn field_type(struct_name: &str, field: &str) -> Result<Type, LowerError> {
+    STRUCTS.with(|structs| {
+        structs
+            .borrow()
+            .get(struct_name)
+            .and_then(|fields| fields.iter().find(|(n, _)| n == field))
+            .map(|(_, ty)| ty.clone())
+            .ok_or_else(|| LowerError(format!("unknown field `{struct_name}.{field}`")))
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Function {
     pub name: String,
+    pub public: bool,
     pub parameters: Vec<(String, Type)>,
     pub return_type: Type,
+    /// Declared error tags; empty for an infallible function.
+    pub errors: Vec<String>,
+    /// Runtime-checked precondition. `None` when it is the literal `true`.
+    pub requires: Option<Expression>,
+    /// Runtime-checked postcondition over the local `result`. `None` when literally `true`.
+    pub ensures: Option<Expression>,
     pub body: Vec<Statement>,
+}
+
+impl Function {
+    pub fn is_fallible(&self) -> bool {
+        !self.errors.is_empty()
+    }
+}
+
+/// The value carried by `return err(...)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ErrorValue {
+    /// A declared tag such as `NotFound`.
+    Tag(String),
+    /// A local bound by an `err(name)` match arm, re-raised as-is.
+    Binding(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,7 +119,25 @@ pub enum Statement {
         name: String,
         value: Expression,
     },
+    SetField {
+        name: String,
+        path: Vec<String>,
+        value: Expression,
+    },
+    /// `return value` in an infallible function.
     Return(Expression),
+    /// `return ok(value)` in a fallible function.
+    ReturnOk(Expression),
+    /// `return err(...)` in a fallible function.
+    ReturnErr(ErrorValue),
+    Match {
+        /// A fallible call (`Call` or `Builtin`) whose type is the success type.
+        scrutinee: Expression,
+        ok_binding: String,
+        ok_body: Vec<Statement>,
+        err_binding: String,
+        err_body: Vec<Statement>,
+    },
     If {
         condition: Expression,
         then_body: Vec<Statement>,
@@ -68,6 +147,15 @@ pub enum Statement {
         condition: Expression,
         body: Vec<Statement>,
     },
+    For {
+        binding: String,
+        iterable: Expression,
+        body: Vec<Statement>,
+    },
+    /// A `()` call evaluated for its effect.
+    Expr(Expression),
+    Break,
+    Continue,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,9 +171,42 @@ pub enum ExpressionKind {
     Boolean(bool),
     String(String),
     Local(String),
+    /// Call of a user function. `fallible` calls appear only under `Try`/`Match`.
     Call {
         callee: String,
         arguments: Vec<Expression>,
+        fallible: bool,
+    },
+    /// Built-in checked arithmetic (`checked_add`, ...); always fallible.
+    Builtin {
+        name: String,
+        left: Box<Expression>,
+        right: Box<Expression>,
+    },
+    /// Unwrap a fallible call or propagate its error to the caller.
+    Try(Box<Expression>),
+    /// `[a, b]`; the element type is in `Expression::ty`.
+    List(Vec<Expression>),
+    /// A struct value; fields in source order.
+    Construct {
+        name: String,
+        fields: Vec<(String, Expression)>,
+    },
+    Field {
+        value: Box<Expression>,
+        field: String,
+    },
+    /// List/string built-in (`len`, `get`, `push`, ...). A fallible one appears only
+    /// under `Try`/`Match`.
+    Intrinsic {
+        name: String,
+        args: Vec<Expression>,
+        fallible: bool,
+    },
+    /// Integer conversion to `Expression::ty`. A fallible one appears only under `Try`/`Match`.
+    Convert {
+        value: Box<Expression>,
+        fallible: bool,
     },
     Unary {
         op: UnaryOp,
@@ -109,11 +230,46 @@ impl std::fmt::Display for LowerError {
 impl std::error::Error for LowerError {}
 
 type Locals = HashMap<String, (Type, bool)>;
-type Signatures = HashMap<String, (Vec<Type>, Type)>;
+type Signatures = HashMap<String, (Vec<Type>, Type, bool)>;
 
 /// Lowers a successfully type-checked AST module into normalized typed HIR.
 pub fn lower(module: &ast::Module) -> Result<Module, LowerError> {
-    let signatures: Signatures = module
+    lower_with(module, &[])
+}
+
+/// Lowers one module of a project; `imports` are the other modules' interfaces.
+/// Qualified names (`geo.Point`, `math.add`) stay qualified in HIR.
+pub fn lower_with(module: &ast::Module, imports: &[ast::Interface]) -> Result<Module, LowerError> {
+    let structs = module
+        .structs
+        .iter()
+        .map(|s| {
+            Ok(StructDef {
+                name: s.name.clone(),
+                fields: s
+                    .fields
+                    .iter()
+                    .map(|f| Ok((f.name.clone(), Type::parse(&f.ty)?)))
+                    .collect::<Result<_, LowerError>>()?,
+            })
+        })
+        .collect::<Result<Vec<_>, LowerError>>()?;
+    let mut known_structs: HashMap<String, Vec<(String, Type)>> = structs
+        .iter()
+        .map(|s| (s.name.clone(), s.fields.clone()))
+        .collect();
+    for iface in imports {
+        for item in &iface.structs {
+            let fields = item
+                .fields
+                .iter()
+                .map(|(f, ty)| Ok((f.clone(), Type::parse(ty)?)))
+                .collect::<Result<Vec<_>, LowerError>>()?;
+            known_structs.insert(format!("{}.{}", iface.module, item.name), fields);
+        }
+    }
+    STRUCTS.with(|map| *map.borrow_mut() = known_structs);
+    let mut signatures: Signatures = module
         .functions
         .iter()
         .map(|f| {
@@ -125,10 +281,26 @@ pub fn lower(module: &ast::Module) -> Result<Module, LowerError> {
                         .map(|p| Type::parse(&p.ty))
                         .collect::<Result<_, _>>()?,
                     Type::parse(&f.return_type)?,
+                    f.is_fallible(),
                 ),
             ))
         })
         .collect::<Result<_, LowerError>>()?;
+    for iface in imports {
+        for item in &iface.functions {
+            signatures.insert(
+                format!("{}.{}", iface.module, item.name),
+                (
+                    item.params
+                        .iter()
+                        .map(|t| Type::parse(t))
+                        .collect::<Result<_, _>>()?,
+                    Type::parse(&item.ret)?,
+                    !item.errors.is_empty(),
+                ),
+            );
+        }
+    }
     let functions = module
         .functions
         .iter()
@@ -143,29 +315,74 @@ pub fn lower(module: &ast::Module) -> Result<Module, LowerError> {
                 .map(|(name, ty)| (name.clone(), (ty.clone(), false)))
                 .collect();
             let return_type = Type::parse(&f.return_type)?;
+            let requires = lower_contract(&f.requires, &locals, &signatures)?;
+            let mut ensures_locals = locals.clone();
+            ensures_locals.insert("result".into(), (return_type.clone(), false));
+            let ensures = lower_contract(&f.ensures, &ensures_locals, &signatures)?;
             let body = lower_block(&f.body, &mut locals, &signatures, &return_type)?;
             Ok(Function {
                 name: f.name.clone(),
+                public: f.public,
                 parameters,
                 return_type,
+                errors: f.errors.clone(),
+                requires,
+                ensures,
                 body,
             })
         })
         .collect::<Result<Vec<_>, LowerError>>()?;
     Ok(Module {
         name: module.name.clone(),
+        structs,
         functions,
     })
 }
 
+fn lower_contract(
+    expr: &ast::Expression,
+    locals: &Locals,
+    signatures: &Signatures,
+) -> Result<Option<Expression>, LowerError> {
+    if *expr == ast::Expression::Boolean(true) {
+        return Ok(None);
+    }
+    lower_expr(expr, Some(&Type::Bool), locals, signatures).map(Some)
+}
+
 fn lower_block(
-    body: &[ast::Statement],
+    body: &[ast::Stmt],
     locals: &mut Locals,
     signatures: &Signatures,
     return_type: &Type,
 ) -> Result<Vec<Statement>, LowerError> {
     body.iter()
-        .map(|statement| match statement {
+        .map(|statement| match &statement.kind {
+            ast::Statement::Break => Ok(Statement::Break),
+            ast::Statement::Expr(value) => Ok(Statement::Expr(lower_expr(
+                value,
+                Some(&Type::Unit),
+                locals,
+                signatures,
+            )?)),
+            ast::Statement::Continue => Ok(Statement::Continue),
+            ast::Statement::For {
+                binding,
+                iterable,
+                body,
+            } => {
+                let iterable = lower_expr(iterable, None, locals, signatures)?;
+                let Type::List(elem) = &iterable.ty else {
+                    return Err(LowerError("`for` needs a list".into()));
+                };
+                let mut loop_locals = locals.clone();
+                loop_locals.insert(binding.clone(), ((**elem).clone(), false));
+                Ok(Statement::For {
+                    binding: binding.clone(),
+                    body: lower_block(body, &mut loop_locals, signatures, return_type)?,
+                    iterable,
+                })
+            }
             ast::Statement::Let {
                 name,
                 mutable,
@@ -182,6 +399,24 @@ fn lower_block(
                     value,
                 })
             }
+            ast::Statement::SetField { name, path, value } => {
+                let mut ty = locals
+                    .get(name)
+                    .ok_or_else(|| LowerError(format!("unknown local `{name}`")))?
+                    .0
+                    .clone();
+                for field in path {
+                    let Type::Struct(struct_name) = &ty else {
+                        return Err(LowerError(format!("`{name}` is not a struct")));
+                    };
+                    ty = field_type(struct_name, field)?;
+                }
+                Ok(Statement::SetField {
+                    name: name.clone(),
+                    path: path.clone(),
+                    value: lower_expr(value, Some(&ty), locals, signatures)?,
+                })
+            }
             ast::Statement::Assign { name, value } => {
                 let ty = locals
                     .get(name)
@@ -193,12 +428,41 @@ fn lower_block(
                     value: lower_expr(value, Some(&ty), locals, signatures)?,
                 })
             }
+            ast::Statement::Return(ast::Expression::Ok(value)) => Ok(Statement::ReturnOk(
+                lower_expr(value, Some(return_type), locals, signatures)?,
+            )),
+            ast::Statement::Return(ast::Expression::Err(name)) => {
+                Ok(Statement::ReturnErr(match locals.get(name) {
+                    Some((Type::Error, _)) => ErrorValue::Binding(name.clone()),
+                    _ => ErrorValue::Tag(name.clone()),
+                }))
+            }
             ast::Statement::Return(value) => Ok(Statement::Return(lower_expr(
                 value,
                 Some(return_type),
                 locals,
                 signatures,
             )?)),
+            ast::Statement::Match {
+                scrutinee,
+                ok_binding,
+                ok_body,
+                err_binding,
+                err_body,
+            } => {
+                let scrutinee = as_fallible(lower_expr(scrutinee, None, locals, signatures)?);
+                let mut ok_locals = locals.clone();
+                ok_locals.insert(ok_binding.clone(), (scrutinee.ty.clone(), false));
+                let mut err_locals = locals.clone();
+                err_locals.insert(err_binding.clone(), (Type::Error, false));
+                Ok(Statement::Match {
+                    ok_body: lower_block(ok_body, &mut ok_locals, signatures, return_type)?,
+                    err_body: lower_block(err_body, &mut err_locals, signatures, return_type)?,
+                    scrutinee,
+                    ok_binding: ok_binding.clone(),
+                    err_binding: err_binding.clone(),
+                })
+            }
             ast::Statement::If {
                 condition,
                 then_body,
@@ -248,8 +512,159 @@ fn lower_expr(
                 .clone(),
             ExpressionKind::Local(name.clone()),
         ),
+        E::Ok(_) | E::Err(_) => {
+            return Err(LowerError(
+                "`ok`/`err` are only valid directly after `return`".into(),
+            ));
+        }
+        E::Try(inner) => {
+            let inner = as_fallible(lower_expr(inner, hint, locals, signatures)?);
+            (inner.ty.clone(), ExpressionKind::Try(Box::new(inner)))
+        }
+        E::Construct { name, fields } => {
+            let fields = fields
+                .iter()
+                .map(|(field, value)| {
+                    let ty = field_type(name, field)?;
+                    Ok((
+                        field.clone(),
+                        lower_expr(value, Some(&ty), locals, signatures)?,
+                    ))
+                })
+                .collect::<Result<Vec<_>, LowerError>>()?;
+            (
+                Type::Struct(name.clone()),
+                ExpressionKind::Construct {
+                    name: name.clone(),
+                    fields,
+                },
+            )
+        }
+        E::Field { value, field } => {
+            let value = lower_expr(value, None, locals, signatures)?;
+            let Type::Struct(struct_name) = &value.ty else {
+                return Err(LowerError(format!("field `{field}` of a non-struct")));
+            };
+            (
+                field_type(struct_name, field)?,
+                ExpressionKind::Field {
+                    value: Box::new(value),
+                    field: field.clone(),
+                },
+            )
+        }
+        E::List(elements) => {
+            let elem = match hint {
+                Some(Type::List(elem)) => (**elem).clone(),
+                _ => match elements.first() {
+                    Some(first) => expression_type(first, locals, signatures)?,
+                    None => return Err(LowerError("untyped empty list".into())),
+                },
+            };
+            let elements = elements
+                .iter()
+                .map(|e| lower_expr(e, Some(&elem), locals, signatures))
+                .collect::<Result<Vec<_>, _>>()?;
+            (Type::List(Box::new(elem)), ExpressionKind::List(elements))
+        }
+        E::Call { callee, arguments } if irq_ast::intrinsic_errors(callee).is_some() => {
+            // A bare `get`/`set` reaches lowering only when the checker proved it in
+            // bounds; `try`/`match` mark it fallible again (see `as_fallible`).
+            let fallible = !irq_ast::intrinsic_errors(callee)
+                .unwrap_or_default()
+                .is_empty()
+                && !matches!(callee.as_str(), "get" | "set");
+            let lower =
+                |e: &ast::Expression, h: Option<&Type>| lower_expr(e, h, locals, signatures);
+            let first = match callee.as_str() {
+                "char_at" | "code_at" | "slice" | "parse_i64" | "split" => {
+                    lower(&arguments[0], Some(&Type::Str))?
+                }
+                _ => lower(&arguments[0], None)?,
+            };
+            let elem = match &first.ty {
+                Type::List(elem) => Some((**elem).clone()),
+                _ => None,
+            };
+            let mut args = vec![first.clone()];
+            for (index, argument) in arguments.iter().enumerate().skip(1) {
+                let arg_hint = match (callee.as_str(), index) {
+                    ("push", 1) | ("set", 2) => elem.clone(),
+                    ("split", _)
+                    | ("read_text", _)
+                    | ("write_text", _)
+                    | ("list_dir", _)
+                    | ("path_exists", _)
+                    | ("subdir", _) => Some(Type::Str),
+                    _ => Some(Type::U64),
+                };
+                args.push(lower(argument, arg_hint.as_ref())?);
+            }
+            let ty = match callee.as_str() {
+                "len" => Type::U64,
+                "get" => elem.ok_or_else(|| LowerError("`get` needs a list".into()))?,
+                "push" | "set" => first.ty.clone(),
+                "code_at" => Type::U32,
+                "parse_i64" => Type::I64,
+                "split" | "list_dir" => Type::List(Box::new(Type::Str)),
+                "write_text" => Type::Unit,
+                "path_exists" => Type::Bool,
+                "subdir" => Type::Dir,
+                _ => Type::Str,
+            };
+            (
+                ty,
+                ExpressionKind::Intrinsic {
+                    name: callee.clone(),
+                    args,
+                    fallible,
+                },
+            )
+        }
+        E::Call { callee, arguments } if irq_ast::conversion_target(callee).is_some() => {
+            let target = Type::parse(irq_ast::conversion_target(callee).unwrap_or_default())?;
+            let [argument] = arguments.as_slice() else {
+                return Err(LowerError(format!("wrong argument count for `{callee}`")));
+            };
+            if is_const_expr(argument) {
+                // A constant that fits the target is just a literal of that type.
+                return lower_expr(argument, Some(&target), locals, signatures);
+            }
+            let value = lower_expr(argument, None, locals, signatures)?;
+            let fallible =
+                !irq_ast::conversion_is_lossless(type_name(&value.ty), type_name(&target));
+            (
+                target,
+                ExpressionKind::Convert {
+                    value: Box::new(value),
+                    fallible,
+                },
+            )
+        }
+        E::Call { callee, arguments } if irq_ast::builtin_errors(callee).is_some() => {
+            let [left, right] = arguments.as_slice() else {
+                return Err(LowerError(format!("wrong argument count for `{callee}`")));
+            };
+            let operand_hint = if is_const_expr(left) && is_const_expr(right) {
+                hint.cloned()
+            } else if is_const_expr(left) {
+                Some(expression_type(right, locals, signatures)?)
+            } else {
+                Some(expression_type(left, locals, signatures)?)
+            };
+            let left = Box::new(lower_expr(left, operand_hint.as_ref(), locals, signatures)?);
+            let right = Box::new(lower_expr(right, Some(&left.ty), locals, signatures)?);
+            (
+                left.ty.clone(),
+                ExpressionKind::Builtin {
+                    name: callee.clone(),
+                    left,
+                    right,
+                },
+            )
+        }
         E::Call { callee, arguments } => {
-            let (params, result) = signatures
+            let (params, result, fallible) = signatures
                 .get(callee)
                 .ok_or_else(|| LowerError(format!("unknown function `{callee}`")))?;
             if params.len() != arguments.len() {
@@ -265,6 +680,7 @@ fn lower_expr(
                 ExpressionKind::Call {
                     callee: callee.clone(),
                     arguments: args,
+                    fallible: *fallible,
                 },
             )
         }
@@ -293,9 +709,18 @@ fn lower_expr(
                     | BinaryOp::GreaterEqual
             );
             let logical = matches!(op, BinaryOp::And | BinaryOp::Or);
+            let left_is_literal = is_const_expr(left) || matches!(**left, E::List(_));
             let inferred_hint = if logical {
                 Some(Type::Bool)
-            } else if hint.is_none() && is_const_expr(left) {
+            } else if comparison {
+                // Operands of a comparison take their type from the non-literal side,
+                // never from the boolean result type.
+                if left_is_literal {
+                    Some(expression_type(right, locals, signatures)?)
+                } else {
+                    None
+                }
+            } else if hint.is_none() && left_is_literal {
                 Some(expression_type(right, locals, signatures)?)
             } else {
                 hint.cloned()
@@ -318,6 +743,30 @@ fn lower_expr(
         }
     };
     Ok(Expression { ty, kind })
+}
+
+/// Under `try`/`match`, a list intrinsic is always the fallible form.
+fn as_fallible(mut expr: Expression) -> Expression {
+    if let ExpressionKind::Intrinsic { fallible, .. } = &mut expr.kind {
+        *fallible = true;
+    }
+    expr
+}
+
+fn type_name(ty: &Type) -> &'static str {
+    match ty {
+        Type::Unit => "()",
+        Type::I32 => "i32",
+        Type::I64 => "i64",
+        Type::U32 => "u32",
+        Type::U64 => "u64",
+        Type::Bool => "bool",
+        Type::Str => "str",
+        Type::Error => "error",
+        Type::List(_) => "list",
+        Type::Struct(_) => "struct",
+        Type::Dir => "Dir",
+    }
 }
 
 fn is_const_expr(expr: &ast::Expression) -> bool {
@@ -356,10 +805,57 @@ fn expression_type(
             .get(name)
             .map(|(ty, _)| ty.clone())
             .ok_or_else(|| LowerError(format!("unknown local `{name}`"))),
+        ast::Expression::Construct { name, .. } => Ok(Type::Struct(name.clone())),
+        ast::Expression::Field { value, field } => {
+            match expression_type(value, locals, signatures)? {
+                Type::Struct(struct_name) => field_type(&struct_name, field),
+                _ => Err(LowerError(format!("field `{field}` of a non-struct"))),
+            }
+        }
+        ast::Expression::List(elements) => match elements.first() {
+            Some(first) => Ok(Type::List(Box::new(expression_type(
+                first, locals, signatures,
+            )?))),
+            None => Err(LowerError("untyped empty list".into())),
+        },
+        ast::Expression::Call { callee, arguments }
+            if irq_ast::intrinsic_errors(callee).is_some() =>
+        {
+            Ok(match callee.as_str() {
+                "len" => Type::U64,
+                "code_at" => Type::U32,
+                "parse_i64" => Type::I64,
+                "split" | "list_dir" => Type::List(Box::new(Type::Str)),
+                "write_text" => Type::Unit,
+                "path_exists" => Type::Bool,
+                "subdir" => Type::Dir,
+                "get" => match expression_type(&arguments[0], locals, signatures)? {
+                    Type::List(elem) => *elem,
+                    _ => return Err(LowerError("`get` needs a list".into())),
+                },
+                "push" | "set" => expression_type(&arguments[0], locals, signatures)?,
+                _ => Type::Str,
+            })
+        }
+        ast::Expression::Call { callee, .. } if irq_ast::conversion_target(callee).is_some() => {
+            Type::parse(irq_ast::conversion_target(callee).unwrap_or_default())
+        }
+        ast::Expression::Call { callee, arguments }
+            if irq_ast::builtin_errors(callee).is_some() =>
+        {
+            match arguments.as_slice() {
+                [left, right] if is_const_expr(left) => expression_type(right, locals, signatures),
+                [left, _] => expression_type(left, locals, signatures),
+                _ => Err(LowerError(format!("wrong argument count for `{callee}`"))),
+            }
+        }
         ast::Expression::Call { callee, .. } => signatures
             .get(callee)
-            .map(|(_, result)| result.clone())
+            .map(|(_, result, _)| result.clone())
             .ok_or_else(|| LowerError(format!("unknown function `{callee}`"))),
+        ast::Expression::Try(inner) => expression_type(inner, locals, signatures),
+        ast::Expression::Ok(inner) => expression_type(inner, locals, signatures),
+        ast::Expression::Err(_) => Ok(Type::Error),
         ast::Expression::Unary { op, value } => {
             if *op == UnaryOp::Not {
                 Ok(Type::Bool)

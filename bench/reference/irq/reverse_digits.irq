@@ -1,0 +1,10 @@
+mod reverse_digits
+
+pub fn reverse_digits(n: u64) -> u64 | err(Overflow)
+  body:
+    let mut rest: u64 = n
+    let mut out: u64 = 0
+    while rest > 0:
+      out = try checked_add(try checked_mul(out, 10), rest % 10)
+      rest = rest / 10
+    return ok(out)

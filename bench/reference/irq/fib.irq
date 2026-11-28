@@ -1,0 +1,16 @@
+mod fib
+
+pub fn fib(n: u32) -> u32 | err(Overflow)
+  body:
+    if n == 0:
+      return ok(0)
+    else:
+      let mut a: u32 = 0
+      let mut b: u32 = 1
+      let mut i: u32 = 1
+      while i < n:
+        let next: u32 = try checked_add(a, b)
+        a = b
+        b = next
+        i = i + 1
+      return ok(b)

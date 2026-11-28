@@ -4,6 +4,8 @@
 //! `[package]` table with `name` and `sources` keys. Unknown syntax is rejected,
 //! never ignored. The parser is not a general-purpose TOML implementation.
 
+#![forbid(unsafe_code)]
+
 use std::{
     collections::HashSet,
     fmt, fs,
@@ -40,7 +42,8 @@ pub struct ProjectError {
     pub message: String,
     pub relative_path: Option<PathBuf>,
     pub line: Option<usize>,
-    pub span: Option<irq_lexer::Span>,
+    /// Boxed to keep the error small (`PathBuf` is larger on Windows).
+    pub span: Option<Box<irq_lexer::Span>>,
 }
 
 impl fmt::Display for ProjectError {
@@ -253,7 +256,7 @@ pub fn load_project(root: impl AsRef<Path>) -> Result<Project, ProjectError> {
             message: e.message,
             relative_path: Some(relative_path.clone()),
             line: Some(e.line),
-            span: e.span,
+            span: e.span.map(Box::new),
         })?;
         if !names.insert(module.name.clone()) {
             return Err(error(

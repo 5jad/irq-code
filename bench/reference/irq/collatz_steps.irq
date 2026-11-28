@@ -1,0 +1,16 @@
+mod collatz_steps
+
+pub fn collatz_steps(n: u64) -> u64 | err(InvalidInput, Overflow)
+  body:
+    if n == 0:
+      return err(InvalidInput)
+    else:
+      let mut x: u64 = n
+      let mut steps: u64 = 0
+      while x != 1:
+        if x % 2 == 0:
+          x = x / 2
+        else:
+          x = try checked_add(try checked_mul(x, 3), 1)
+        steps = steps + 1
+      return ok(steps)

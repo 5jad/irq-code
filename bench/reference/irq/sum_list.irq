@@ -1,0 +1,8 @@
+mod sum_list
+
+pub fn sum_list(xs: list<i64>) -> i64 | err(Overflow)
+  body:
+    let mut total: i64 = 0
+    for x in xs:
+      total = try checked_add(total, x)
+    return ok(total)

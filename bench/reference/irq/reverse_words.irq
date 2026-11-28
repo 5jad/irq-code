@@ -1,0 +1,13 @@
+mod reverse_words
+
+pub fn reverse_words(s: str) -> str
+  body:
+    let mut out: str = ""
+    let mut first: bool = true
+    for word in split(s, " "):
+      if first:
+        out = word
+        first = false
+      else:
+        out = word + " " + out
+    return out

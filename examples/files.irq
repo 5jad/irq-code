@@ -1,0 +1,36 @@
+mod files
+
+# A `Dir` is a capability: only the host can grant one (as a command-line path),
+# and every path inside it is checked: no `..`, no absolute paths, no symlinks.
+
+pub fn count_lines(data: Dir, name: str) -> u64 | err(NotFound, Denied, InvalidPath, InvalidData)
+  reads: fs
+  body:
+    let text: str = try read_text(data, name)
+    let mut n: u64 = 0
+    for line in split(text, "\n"):
+      if len(line) > 0:
+        n = n + 1
+    return ok(n)
+
+pub fn read(data: Dir, name: str) -> str | err(NotFound, Denied, InvalidPath, InvalidData)
+  reads: fs
+  body:
+    return ok(try read_text(data, name))
+
+pub fn write(data: Dir, name: str, text: str) -> () | err(NotFound, Denied, InvalidPath, IoError)
+  writes: fs
+  body:
+    try write_text(data, name, text)
+    return ok(())
+
+pub fn listing(data: Dir, name: str) -> list<str> | err(NotFound, Denied, InvalidPath)
+  reads: fs
+  body:
+    return ok(try list_dir(data, name))
+
+pub fn read_inside(data: Dir, folder: str, name: str) -> str | err(NotFound, Denied, InvalidPath, InvalidData)
+  reads: fs
+  body:
+    let narrow: Dir = try subdir(data, folder)
+    return ok(try read_text(narrow, name))

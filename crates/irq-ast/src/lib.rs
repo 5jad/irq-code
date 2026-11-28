@@ -1,25 +1,161 @@
-//! Backend-independent abstract syntax tree for the IRQ starter language.
+//! Backend-independent abstract syntax tree for the IRQ language.
+
+#![forbid(unsafe_code)]
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Module {
     pub name: String,
+    /// `use other` declarations, in source order.
+    pub uses: Vec<Use>,
+    pub structs: Vec<StructDef>,
     pub functions: Vec<Function>,
+}
+
+/// `use name`: makes `name.f(...)`, `name.Type` and `name.Type(...)` available.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Use {
+    pub module: String,
+    pub line: usize,
+}
+
+/// What a module exposes to the modules that `use` it. Type names are qualified
+/// (`geo.Point`), so the interface means the same thing in every importer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Interface {
+    pub module: String,
+    pub functions: Vec<InterfaceFn>,
+    pub structs: Vec<InterfaceStruct>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InterfaceFn {
+    pub name: String,
+    pub params: Vec<String>,
+    pub ret: String,
+    pub errors: Vec<String>,
+    pub public: bool,
+    pub reads_fs: bool,
+    pub writes_fs: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InterfaceStruct {
+    pub name: String,
+    /// `(field, type)` in declaration order.
+    pub fields: Vec<(String, String)>,
+    pub public: bool,
+}
+
+/// Rewrites a type of `module` so local struct names become `module.Name`.
+pub fn qualify_type(ty: &str, module: &Module) -> String {
+    if let Some(elem) = list_element(ty) {
+        return format!("list<{}>", qualify_type(elem, module));
+    }
+    if module.structs.iter().any(|s| s.name == ty) {
+        format!("{}.{ty}", module.name)
+    } else {
+        ty.to_owned()
+    }
+}
+
+/// The interface a module offers to importers (private items included, flagged, so
+/// importers can say "private" instead of "unknown").
+pub fn interface(module: &Module) -> Interface {
+    Interface {
+        module: module.name.clone(),
+        functions: module
+            .functions
+            .iter()
+            .map(|f| InterfaceFn {
+                name: f.name.clone(),
+                params: f
+                    .parameters
+                    .iter()
+                    .map(|p| qualify_type(&p.ty, module))
+                    .collect(),
+                ret: qualify_type(&f.return_type, module),
+                errors: f.errors.clone(),
+                public: f.public,
+                reads_fs: f.reads_fs,
+                writes_fs: f.writes_fs,
+            })
+            .collect(),
+        structs: module
+            .structs
+            .iter()
+            .map(|s| InterfaceStruct {
+                name: s.name.clone(),
+                fields: s
+                    .fields
+                    .iter()
+                    .map(|p| (p.name.clone(), qualify_type(&p.ty, module)))
+                    .collect(),
+                public: s.public,
+            })
+            .collect(),
+    }
+}
+
+/// `struct Name` followed by `  field: Type` lines. Structs are values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructDef {
+    pub name: String,
+    /// `pub struct`: visible to modules that `use` this one.
+    pub public: bool,
+    pub line: usize,
+    pub fields: Vec<Parameter>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Function {
     pub name: String,
+    pub public: bool,
     pub signature: String,
     pub line: usize,
     pub parameters: Vec<Parameter>,
+    /// The success value type (`T` in `-> T | err(...)`).
     pub return_type: String,
-    pub body: Vec<Statement>,
+    /// Declared error tags. Empty means the function is infallible.
+    pub errors: Vec<String>,
+    /// Precondition, checked at runtime on entry. `true` when the section is omitted.
+    pub requires: Expression,
+    /// Postcondition over `result`, checked at runtime on every successful return.
+    pub ensures: Expression,
+    /// `reads: fs` — the function (or something it calls) reads files.
+    pub reads_fs: bool,
+    /// `writes: fs` — the function (or something it calls) writes files.
+    pub writes_fs: bool,
+    pub body: Vec<Stmt>,
+}
+
+impl Function {
+    pub fn is_fallible(&self) -> bool {
+        !self.errors.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Parameter {
     pub name: String,
     pub ty: String,
+}
+
+/// A statement with its source position (used for diagnostics).
+#[derive(Debug, Clone, Eq)]
+pub struct Stmt {
+    /// 1-based line the statement starts on.
+    pub line: usize,
+    /// UTF-8 byte range of the statement's first line (its header for compound
+    /// statements); `(0, 0)` when unknown.
+    pub span: (usize, usize),
+    pub kind: Statement,
+}
+
+/// Statements compare by meaning and line; the byte span is position metadata.
+impl PartialEq for Stmt {
+    fn eq(&self, other: &Self) -> bool {
+        self.line == other.line && self.kind == other.kind
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,14 +171,40 @@ pub enum Statement {
         value: Expression,
     },
     Return(Expression),
+    /// `name.a.b = value` on a `let mut` struct binding.
+    SetField {
+        name: String,
+        path: Vec<String>,
+        value: Expression,
+    },
     If {
         condition: Expression,
-        then_body: Vec<Statement>,
-        else_body: Vec<Statement>,
+        then_body: Vec<Stmt>,
+        else_body: Vec<Stmt>,
     },
     While {
         condition: Expression,
-        body: Vec<Statement>,
+        body: Vec<Stmt>,
+    },
+    /// `for name in list:` visits each element of a list value (a snapshot).
+    For {
+        binding: String,
+        iterable: Expression,
+        body: Vec<Stmt>,
+    },
+    /// A call (or `try` call) used for its effect; its value must be `()`.
+    Expr(Expression),
+    /// Leaves the innermost enclosing `while` or `for` loop.
+    Break,
+    /// Skips to the next iteration of the innermost enclosing loop.
+    Continue,
+    /// Exhaustive handling of a fallible call: both `ok(..)` and `err(..)` arms are required.
+    Match {
+        scrutinee: Expression,
+        ok_binding: String,
+        ok_body: Vec<Stmt>,
+        err_binding: String,
+        err_body: Vec<Stmt>,
     },
 }
 
@@ -65,6 +227,24 @@ pub enum Expression {
         left: Box<Expression>,
         op: BinaryOp,
         right: Box<Expression>,
+    },
+    /// `ok(value)`: only valid as the value of `return` in a fallible function.
+    Ok(Box<Expression>),
+    /// `err(Tag)` or `err(binding)`: only valid as the value of `return` in a fallible function.
+    Err(String),
+    /// `try call(...)`: unwraps a fallible call or propagates its error.
+    Try(Box<Expression>),
+    /// `[a, b, c]`: a list literal. `[]` needs its type from context.
+    List(Vec<Expression>),
+    /// `Point(x: 1, y: 2)`: a struct value with every field named exactly once.
+    Construct {
+        name: String,
+        fields: Vec<(String, Expression)>,
+    },
+    /// `value.field`
+    Field {
+        value: Box<Expression>,
+        field: String,
     },
 }
 
@@ -90,3 +270,107 @@ pub enum BinaryOp {
     And,
     Or,
 }
+
+/// Built-in checked arithmetic functions. They are generic over one integer type
+/// and are the only way to *recover* from overflow; plain operators trap.
+pub const BUILTINS: &[(&str, &[&str])] = &[
+    ("checked_add", &["Overflow"]),
+    ("checked_sub", &["Overflow"]),
+    ("checked_mul", &["Overflow"]),
+    ("checked_div", &["DivisionByZero", "Overflow"]),
+    ("checked_rem", &["DivisionByZero", "Overflow"]),
+];
+
+/// Integer conversion built-ins: `to_i32(x)`, `to_i64(x)`, `to_u32(x)`, `to_u64(x)`.
+/// Lossless conversions are plain calls; any other conversion can fail with `Overflow`.
+pub fn conversion_target(name: &str) -> Option<&'static str> {
+    match name {
+        "to_i32" => Some("i32"),
+        "to_i64" => Some("i64"),
+        "to_u32" => Some("u32"),
+        "to_u64" => Some("u64"),
+        _ => None,
+    }
+}
+
+/// True when every value of `from` fits in `to`.
+pub fn conversion_is_lossless(from: &str, to: &str) -> bool {
+    from == to || matches!((from, to), ("i32", "i64") | ("u32", "u64") | ("u32", "i64"))
+}
+
+/// List, string and file intrinsics and the errors each can fail with (empty = cannot fail).
+pub const INTRINSICS: &[(&str, &[&str])] = &[
+    (
+        "read_text",
+        &["NotFound", "Denied", "InvalidPath", "InvalidData"],
+    ),
+    (
+        "write_text",
+        &["NotFound", "Denied", "InvalidPath", "IoError"],
+    ),
+    ("list_dir", &["NotFound", "Denied", "InvalidPath"]),
+    ("path_exists", &["Denied", "InvalidPath"]),
+    ("subdir", &["NotFound", "Denied", "InvalidPath"]),
+    ("len", &[]),
+    ("push", &[]),
+    ("to_str", &[]),
+    ("split", &[]),
+    ("get", &["OutOfBounds"]),
+    ("set", &["OutOfBounds"]),
+    ("char_at", &["OutOfBounds"]),
+    ("code_at", &["OutOfBounds"]),
+    ("slice", &["OutOfBounds"]),
+    ("parse_i64", &["InvalidNumber"]),
+];
+
+pub fn intrinsic_errors(name: &str) -> Option<&'static [&'static str]> {
+    INTRINSICS
+        .iter()
+        .find(|(intrinsic, _)| *intrinsic == name)
+        .map(|(_, errors)| *errors)
+}
+
+/// Error tags that built-ins can produce; always present in generated code.
+pub const BUILTIN_ERROR_TAGS: &[&str] = &[
+    "Overflow",
+    "DivisionByZero",
+    "OutOfBounds",
+    "InvalidNumber",
+    "NotFound",
+    "Denied",
+    "InvalidPath",
+    "InvalidData",
+    "IoError",
+];
+
+/// File-system effect of an intrinsic: `(reads, writes)`.
+pub fn intrinsic_effects(name: &str) -> (bool, bool) {
+    match name {
+        "read_text" | "list_dir" | "path_exists" | "subdir" => (true, false),
+        "write_text" => (false, true),
+        _ => (false, false),
+    }
+}
+
+/// The element type of `list<T>`, if `ty` is a list type.
+pub fn list_element(ty: &str) -> Option<&str> {
+    ty.strip_prefix("list<")
+        .and_then(|rest| rest.strip_suffix('>'))
+}
+
+/// Every built-in function name (cannot be redefined).
+pub fn is_builtin(name: &str) -> bool {
+    builtin_errors(name).is_some()
+        || conversion_target(name).is_some()
+        || intrinsic_errors(name).is_some()
+}
+
+pub fn builtin_errors(name: &str) -> Option<&'static [&'static str]> {
+    BUILTINS
+        .iter()
+        .find(|(builtin, _)| *builtin == name)
+        .map(|(_, errors)| *errors)
+}
+
+/// Trap names are produced by the runtime and cannot be declared or caught.
+pub const TRAPS: &[&str] = &["ContractViolation"];

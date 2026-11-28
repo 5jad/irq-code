@@ -19,23 +19,30 @@ fn accepts_normative_minimal_program_and_supported_ebnf_forms() {
 
 #[test]
 fn rejects_normative_invalid_examples_at_parse_time() {
-    let missing_writes = NORMATIVE_PROGRAM.replace("  writes: none\n", "");
+    // IRQ 0.2: sections are optional, but order is fixed and the body is required.
+    let swapped_sections = NORMATIVE_PROGRAM.replace(
+        "  reads: none\n  writes: none\n",
+        "  writes: none\n  reads: none\n",
+    );
+    let missing_body = NORMATIVE_PROGRAM.replace("  body:\n    return 42\n", "");
     let duplicate_reads =
         NORMATIVE_PROGRAM.replace("  writes: none\n", "  reads: none\n  writes: none\n");
     let reserved_function = NORMATIVE_PROGRAM.replace("answer", "return");
     let non_ascii_module = NORMATIVE_PROGRAM.replace("mod demo", "mod café");
     let tab_indentation = NORMATIVE_PROGRAM.replace("  reads:", "\treads:");
-    let missing_else = function("    if true:\n      return 1");
+    // IRQ 0.3: `else` is optional, but a dangling `else` is rejected.
+    let dangling_else = function("    else:\n      return 1");
     let chained_comparison = function("    return 1 < 2 < 3");
     let top_level_statement = format!("{NORMATIVE_PROGRAM}return 0\n");
 
     for (name, source) in [
-        ("missing writes", missing_writes),
+        ("sections out of order", swapped_sections),
+        ("missing body", missing_body),
         ("duplicate reads", duplicate_reads),
         ("reserved function name", reserved_function),
         ("non-ASCII module name", non_ascii_module),
         ("tab indentation", tab_indentation),
-        ("missing else", missing_else),
+        ("dangling else", dangling_else),
         ("chained comparison", chained_comparison),
         ("top-level statement", top_level_statement),
     ] {
@@ -44,6 +51,11 @@ fn rejects_normative_invalid_examples_at_parse_time() {
             "accepted normative rejection: {name}"
         );
     }
+}
+
+#[test]
+fn accepts_minimal_sectionless_function() {
+    assert!(parse("mod demo\n\nfn answer() -> i32\n  body:\n    return 42\n").is_ok());
 }
 
 #[test]

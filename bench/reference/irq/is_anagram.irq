@@ -1,0 +1,20 @@
+mod is_anagram
+
+fn count(chars: list<str>, c: str) -> u64
+  body:
+    let mut n: u64 = 0
+    for ch in chars:
+      if ch == c:
+        n = n + 1
+    return n
+
+pub fn is_anagram(a: str, b: str) -> bool
+  body:
+    if len(a) != len(b):
+      return false
+    let left: list<str> = split(a, "")
+    let right: list<str> = split(b, "")
+    for c in left:
+      if count(left, c) != count(right, c):
+        return false
+    return true

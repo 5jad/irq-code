@@ -1,0 +1,332 @@
+//! The reference interpreter and the Rust backend must agree on every outcome.
+
+use irq_hir::{Module, Type};
+use irq_interp::{Outcome, Trap, Value, call};
+use serde_json::{Value as Json, json};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const STEPS: u64 = 2_000_000;
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn lower(source: &str) -> Module {
+    let ast = irq_parser::parse(source).unwrap();
+    irq_check::check(&ast).unwrap();
+    irq_hir::lower(&ast).unwrap()
+}
+
+fn to_value(json: &Json, ty: &Type) -> Value {
+    match ty {
+        Type::Bool => Value::Bool(json.as_bool().unwrap()),
+        Type::Str => Value::Str(json.as_str().unwrap().to_owned()),
+        Type::List(elem) => Value::List(
+            json.as_array()
+                .unwrap()
+                .iter()
+                .map(|j| to_value(j, elem))
+                .collect(),
+        ),
+        _ => Value::Int(
+            json.as_i64()
+                .map(i128::from)
+                .unwrap_or_else(|| json.as_u64().unwrap().into()),
+        ),
+    }
+}
+
+fn to_json(value: &Value) -> Json {
+    match value {
+        Value::Int(n) => serde_json::from_str(&n.to_string()).unwrap(),
+        Value::Bool(b) => json!(b),
+        Value::Str(s) => json!(s),
+        Value::Unit => Json::Null,
+        Value::List(items) => Json::Array(items.iter().map(to_json).collect()),
+        Value::Struct(fields) => Json::Object(
+            fields
+                .iter()
+                .map(|(n, v)| (n.clone(), to_json(v)))
+                .collect(),
+        ),
+        Value::Error(tag) => json!(tag),
+    }
+}
+
+fn outcome_json(outcome: &Outcome) -> Json {
+    match outcome {
+        Outcome::Ok(v) => json!({ "ok": to_json(v) }),
+        Outcome::Err(tag) => json!({ "err": tag }),
+        Outcome::Trap(trap) => json!({ "trap": format!("{trap:?}") }),
+    }
+}
+
+/// The interpreter reproduces the expected outcome of all 260 benchmark tests.
+#[test]
+fn interpreter_matches_the_benchmark_oracle() {
+    let tasks: Json =
+        serde_json::from_str(&std::fs::read_to_string(root().join("bench/tasks.json")).unwrap())
+            .unwrap();
+    let mut checked = 0;
+    for task in tasks["tasks"].as_array().unwrap() {
+        let name = task["name"].as_str().unwrap();
+        let source =
+            std::fs::read_to_string(root().join(format!("bench/reference/irq/{name}.irq")))
+                .unwrap();
+        let module = lower(&source);
+        let function = module.functions.iter().find(|f| f.name == name).unwrap();
+        for test in task["tests"].as_array().unwrap() {
+            let args = test["args"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .zip(&function.parameters)
+                .map(|(j, (_, ty))| to_value(j, ty))
+                .collect();
+            let got = outcome_json(&call(&module, name, args, 500_000_000));
+            let expected = if let Some(ok) = test.get("ok") {
+                json!({ "ok": ok })
+            } else {
+                json!({ "err": test["err"] })
+            };
+            assert_eq!(got, expected, "{name}{}", test["args"]);
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 260);
+}
+
+// ------------------------------------------------------------ random inputs
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n.max(1)
+    }
+}
+
+fn random_value(ty: &Type, rng: &mut Rng) -> Option<Value> {
+    let (lo, hi): (i128, i128) = match ty {
+        Type::I32 => (i32::MIN.into(), i32::MAX.into()),
+        Type::I64 => (i64::MIN.into(), i64::MAX.into()),
+        Type::U32 => (0, u32::MAX.into()),
+        Type::U64 => (0, u64::MAX.into()),
+        Type::Bool => return Some(Value::Bool(rng.below(2) == 0)),
+        Type::Str => {
+            let alphabet = ["a", "b", " ", ",", "-", "0", "7", "é", "ع", "", "ab"];
+            let n = rng.below(5);
+            return Some(Value::Str(
+                (0..n)
+                    .map(|_| alphabet[rng.below(alphabet.len() as u64) as usize])
+                    .collect(),
+            ));
+        }
+        Type::List(elem) => {
+            let n = rng.below(6);
+            return (0..n)
+                .map(|_| random_value(elem, rng))
+                .collect::<Option<Vec<_>>>()
+                .map(Value::List);
+        }
+        _ => return None,
+    };
+    let edges = [lo, hi, 0, 1, -1, lo + 1, hi - 1, 2, -2, 10, 100];
+    let n = match rng.below(3) {
+        0 => edges[rng.below(edges.len() as u64) as usize],
+        1 => (rng.below(2001) as i128) - 1000,
+        _ => lo + (rng.next() as i128 % (hi - lo + 1)).abs(),
+    };
+    Some(Value::Int(n.clamp(lo, hi)))
+}
+
+fn rust_literal(value: &Value, ty: &Type) -> String {
+    match (value, ty) {
+        (Value::Bool(b), _) => b.to_string(),
+        (Value::Str(s), _) => format!("String::from({})", serde_json::to_string(s).unwrap()),
+        (Value::List(items), Type::List(elem)) => {
+            if items.is_empty() {
+                format!("Vec::<{}>::new()", rust_type(elem))
+            } else {
+                format!(
+                    "vec![{}]",
+                    items
+                        .iter()
+                        .map(|v| rust_literal(v, elem))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            }
+        }
+        (Value::Int(n), t) => format!("({n}{})", rust_type(t)),
+        _ => unreachable!(),
+    }
+}
+
+fn rust_type(ty: &Type) -> String {
+    match ty {
+        Type::I32 => "i32".into(),
+        Type::I64 => "i64".into(),
+        Type::U32 => "u32".into(),
+        Type::U64 => "u64".into(),
+        Type::Bool => "bool".into(),
+        Type::Str => "String".into(),
+        Type::Unit => "()".into(),
+        Type::List(e) => format!("Vec<{}>", rust_type(e)),
+        _ => unreachable!(),
+    }
+}
+
+fn printable(ty: &Type) -> bool {
+    match ty {
+        Type::List(e) => printable(e),
+        Type::Struct(_) | Type::Dir | Type::Error => false,
+        _ => true,
+    }
+}
+
+const HARNESS: &str = r#"
+trait Out { fn out(&self) -> String; }
+impl Out for i32 { fn out(&self) -> String { self.to_string() } }
+impl Out for i64 { fn out(&self) -> String { self.to_string() } }
+impl Out for u32 { fn out(&self) -> String { self.to_string() } }
+impl Out for u64 { fn out(&self) -> String { self.to_string() } }
+impl Out for bool { fn out(&self) -> String { self.to_string() } }
+impl Out for () { fn out(&self) -> String { "null".into() } }
+impl Out for String {
+    fn out(&self) -> String {
+        let mut s = String::from("\"");
+        for c in self.chars() {
+            match c {
+                '"' => s.push_str("\\\""),
+                '\\' => s.push_str("\\\\"),
+                '\n' => s.push_str("\\n"),
+                '\r' => s.push_str("\\r"),
+                '\t' => s.push_str("\\t"),
+                c if (c as u32) < 0x20 => s.push_str(&format!("\\u{:04x}", c as u32)),
+                c => s.push(c),
+            }
+        }
+        s.push('"'); s
+    }
+}
+impl<T: Out> Out for Vec<T> { fn out(&self) -> String { format!("[{}]", self.iter().map(|v| v.out()).collect::<Vec<_>>().join(",")) } }
+fn ok<T: Out>(v: T) { println!("{{\"ok\":{}}}", v.out()); }
+fn err(e: IrqError) { println!("{{\"err\":\"{:?}\"}}", e); }
+fn trap(t: IrqTrap) { println!("{{\"trap\":\"{:?}\"}}", t); }
+"#;
+
+/// The backend's compiled code and the interpreter agree on random inputs for
+/// every function of every reference solution and example.
+#[test]
+fn backend_agrees_with_the_interpreter_on_random_inputs() {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(root().join("bench/reference/irq"))
+        .unwrap()
+        .chain(std::fs::read_dir(root().join("examples")).unwrap())
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "irq"))
+        .collect();
+    files.sort();
+    let mut rng = Rng(0x00c0_ffee);
+    let work = std::env::temp_dir().join(format!("irq_interp_diff_{}", std::process::id()));
+    std::fs::create_dir_all(&work).unwrap();
+    // All files go into one Rust program (one module each) so rustc runs once.
+    let mut program = String::new();
+    let mut main = String::from("fn main() {\n");
+    let mut expected: Vec<(String, Json)> = Vec::new();
+    for (index, file) in files.iter().enumerate() {
+        let source = std::fs::read_to_string(file).unwrap();
+        if source.contains("Dir") {
+            continue; // file IO is outside the interpreter
+        }
+        let module = lower(&source);
+        let mut calls = String::new();
+        for function in &module.functions {
+            if !printable(&function.return_type) {
+                continue;
+            }
+            for _ in 0..40 {
+                let Some(args) = function
+                    .parameters
+                    .iter()
+                    .map(|(_, ty)| random_value(ty, &mut rng))
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    break;
+                };
+                let outcome = call(&module, &function.name, args.clone(), STEPS);
+                if matches!(outcome, Outcome::Trap(Trap::StepLimit)) {
+                    continue; // too long to run here; not a disagreement
+                }
+                let literals: Vec<String> = args
+                    .iter()
+                    .zip(&function.parameters)
+                    .map(|(v, (_, ty))| rust_literal(v, ty))
+                    .collect();
+                let call = format!("__irq_{}({})", function.name, literals.join(", "));
+                if function.is_fallible() {
+                    calls.push_str(&format!("        match {call} {{ Ok(Ok(v)) => ok(v), Ok(Err(e)) => err(e), Err(t) => trap(t) }}\n"));
+                } else {
+                    calls.push_str(&format!(
+                        "        match {call} {{ Ok(v) => ok(v), Err(t) => trap(t) }}\n"
+                    ));
+                }
+                expected.push((
+                    format!("{}: {}", file.display(), call),
+                    outcome_json(&outcome),
+                ));
+            }
+        }
+        if calls.is_empty() {
+            continue;
+        }
+        program.push_str(&format!(
+            "#[allow(dead_code, unused)]\nmod case_{index} {{\n"
+        ));
+        program.push_str(&irq_codegen_rust::emit(&module).unwrap());
+        program.push_str(HARNESS);
+        program.push_str(&format!("    pub fn run() {{\n{calls}    }}\n}}\n"));
+        main.push_str(&format!("    case_{index}::run();\n"));
+    }
+    main.push_str("}\n");
+    program.push_str(&main);
+    let src = work.join("all.rs");
+    let bin = work.join(format!("all{}", std::env::consts::EXE_SUFFIX));
+    std::fs::write(&src, &program).unwrap();
+    let compile = Command::new("rustc")
+        .args(["--edition", "2021", "-C", "opt-level=1", "-A", "warnings"])
+        .arg(&src)
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(
+        compile.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let run = Command::new(&bin).output().unwrap();
+    let lines: Vec<Json> = String::from_utf8_lossy(&run.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(
+        lines.len(),
+        expected.len(),
+        "the compiled program stopped early"
+    );
+    let mut compared = 0;
+    for ((what, want), got) in expected.iter().zip(&lines) {
+        assert_eq!(got, want, "{what}");
+        compared += 1;
+    }
+    let _ = std::fs::remove_dir_all(&work);
+    assert!(compared > 1_000, "only {compared} cases compared");
+    eprintln!("compared {compared} random cases");
+}

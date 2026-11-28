@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use std::{
     env, fs,
     io::Read,
@@ -5,14 +6,28 @@ use std::{
     process::{Command, ExitCode},
 };
 
+mod lsp;
+
 use irq_diagnostics::{ByteSpan, Diagnostic, Label, SourceMap, codes, render_json};
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
     let command = args.get(1).map(String::as_str).unwrap_or("");
+    if command == "lsp" && args.len() == 2 {
+        let stdin = std::io::stdin();
+        let code = lsp::serve(&mut stdin.lock(), &mut std::io::stdout());
+        return ExitCode::from(code as u8);
+    }
+    if command == "prompt" && args.len() == 2 {
+        print!("{LLM_GUIDE}");
+        return ExitCode::SUCCESS;
+    }
     let valid_args = match command {
-        "check" | "check-project" | "emit-rust" | "fmt" => args.len() == 3,
+        "check" | "check-project" | "emit-rust" | "fmt" | "fix" | "emit-rust-project"
+        | "verify" => args.len() == 3,
+        "run-project" => args.len() >= 5,
         "build" => args.len() == 4,
+        "run" | "interpret" => args.len() >= 4,
         _ => false,
     };
     if !valid_args {
@@ -20,7 +35,7 @@ fn main() -> ExitCode {
             &[Diagnostic::error(
                 codes::INVALID_USAGE,
                 "usage_error",
-                "usage: irq <check|check-project|emit-rust|fmt> <file.irq|project-dir> | irq build <file.irq> <output.rlib>",
+                "usage: irq <check|check-project|emit-rust|fmt|fix|verify> <file.irq|project-dir> | irq build <file.irq> <output.rlib> | irq run <file.irq> <function> [args...] | irq interpret <file.irq> <function> [args...] | irq emit-rust-project <dir> | irq run-project <dir> <module> <function> [args...] | irq prompt | irq lsp",
             )],
             &SourceMap::default(),
         );
@@ -28,7 +43,47 @@ fn main() -> ExitCode {
     }
 
     if command == "check-project" {
-        return check_project(&args[2]);
+        return match analyze_project(&args[2]) {
+            Ok((project, _)) => {
+                let imports: usize = project.modules.iter().map(|m| m.module.uses.len()).sum();
+                println!(
+                    "{{\"status\":\"ok\",\"kind\":\"project_check\",\"phase\":\"project\",\"package\":{:?},\"modules\":{},\"imports\":{imports},\"checks\":[\"imports\",\"import_cycles\",\"privacy\",\"cross_module_types\"],\"not_checked\":[\"contract_proofs\",\"effects\"]}}",
+                    project.manifest.name,
+                    project.modules.len()
+                );
+                ExitCode::SUCCESS
+            }
+            Err(code) => code,
+        };
+    }
+    if command == "emit-rust-project" || command == "run-project" {
+        let (_, modules) = match analyze_project(&args[2]) {
+            Ok(result) => result,
+            Err(code) => return code,
+        };
+        let generated = if command == "emit-rust-project" {
+            irq_codegen_rust::emit_project(&modules)
+        } else {
+            irq_codegen_rust::emit_project_runner(&modules, &args[3], &args[4])
+        };
+        return match generated {
+            Ok(code) if command == "emit-rust-project" => {
+                print!("{code}");
+                ExitCode::SUCCESS
+            }
+            Ok(code) => compile_and_run(code, &args[5..], &SourceMap::default()),
+            Err(error) => {
+                emit_error(
+                    &[Diagnostic::error(
+                        codes::CODEGEN_ERROR,
+                        "codegen_error",
+                        error.to_string(),
+                    )],
+                    &SourceMap::default(),
+                );
+                ExitCode::FAILURE
+            }
+        };
     }
 
     let input_path = PathBuf::from(&args[2]);
@@ -73,58 +128,87 @@ fn main() -> ExitCode {
     };
     let mut sources = SourceMap::default();
     let file_id = sources.add_file(input_path.to_string_lossy().into_owned(), source.clone());
+    if command == "fix" {
+        return apply_fixes(&source);
+    }
 
-    let module = match irq_parser::parse(&source) {
+    let module = match irq_parser::parse_all(&source) {
         Ok(module) => module,
-        Err(error) => {
-            let diagnostic = Diagnostic::error(error.code, "parse_error", error.message);
-            let diagnostic = match error.span {
-                Some(span) => diagnostic.with_label(Label::primary(
-                    file_id,
-                    ByteSpan {
-                        start: span.start,
-                        end: span.end,
-                    },
-                    "here",
-                )),
-                None => add_line_label(diagnostic, &sources, file_id, error.line),
-            };
-            emit_error(&[diagnostic], &sources);
+        Err(errors) => {
+            let diagnostics: Vec<_> = errors
+                .into_iter()
+                .map(|error| {
+                    let diagnostic = Diagnostic::error(error.code, "parse_error", error.message);
+                    match error.span {
+                        Some(span) => diagnostic.with_label(Label::primary(
+                            file_id,
+                            ByteSpan {
+                                start: span.start,
+                                end: span.end,
+                            },
+                            "here",
+                        )),
+                        None => add_line_label(diagnostic, &sources, file_id, error.line),
+                    }
+                })
+                .collect();
+            emit_error(&diagnostics, &sources);
             return ExitCode::FAILURE;
         }
     };
     if command == "fmt" {
-        print!("{}", format_source(&source));
-        return ExitCode::SUCCESS;
+        return match irq_parser::format_source(&source) {
+            Ok(formatted) => {
+                print!("{formatted}");
+                ExitCode::SUCCESS
+            }
+            Err(_) => ExitCode::FAILURE,
+        };
     }
     if let Err(errors) = irq_check::check(&module) {
         let diagnostics: Vec<_> = errors
             .into_iter()
             .map(|error| {
-                let diagnostic = Diagnostic::error(error.code, "type_error", error.message);
-                match module.functions.iter().find(|f| f.name == error.function) {
-                    Some(function) => add_line_label(diagnostic, &sources, file_id, function.line),
-                    None => diagnostic,
+                let diagnostic = with_check_fix(
+                    Diagnostic::error(error.code, "type_error", error.message),
+                    error.fix,
+                );
+                let function_line = module
+                    .functions
+                    .iter()
+                    .find(|f| f.name == error.function)
+                    .map(|f| f.line);
+                match (error.span, error.line.or(function_line)) {
+                    (Some((start, end)), _) => diagnostic.with_label(Label::primary(
+                        file_id,
+                        ByteSpan { start, end },
+                        "here",
+                    )),
+                    (None, Some(line)) => add_line_label(diagnostic, &sources, file_id, line),
+                    (None, None) => diagnostic,
                 }
             })
             .collect();
         emit_error(&diagnostics, &sources);
         return ExitCode::FAILURE;
     }
-    if let Err(error) = irq_hir::lower(&module) {
-        emit_error(
-            &[Diagnostic::error(
-                codes::TYPE_EXPRESSION,
-                "hir_lowering_error",
-                error.to_string(),
-            )],
-            &sources,
-        );
-        return ExitCode::FAILURE;
-    }
+    let hir = match irq_hir::lower(&module) {
+        Ok(hir) => hir,
+        Err(error) => {
+            emit_error(
+                &[Diagnostic::error(
+                    codes::TYPE_EXPRESSION,
+                    "hir_lowering_error",
+                    error.to_string(),
+                )],
+                &sources,
+            );
+            return ExitCode::FAILURE;
+        }
+    };
 
     match command {
-        "emit-rust" => match irq_codegen_rust::emit(&module) {
+        "emit-rust" => match irq_codegen_rust::emit(&hir) {
             Ok(code) => {
                 print!("{code}");
                 ExitCode::SUCCESS
@@ -141,10 +225,13 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        "build" => build_rust(&module, &args[3], &sources),
+        "build" => build_rust(&hir, &args[3], &sources),
+        "verify" => verify_contracts(&hir),
+        "interpret" => interpret(&hir, &args[3], &args[4..]),
+        "run" => run_function(&hir, &args[3], &args[4..], &sources),
         _ => {
             println!(
-                "{{\"status\":\"ok\",\"phase\":\"mvp_subset\",\"checks\":[\"syntax_subset\",\"scalar_types\",\"immutability\",\"return_types\",\"if_else_flow\",\"while_subset\",\"constant_zero_division\",\"constant_integer_range\",\"typed_hir_lowering\"],\"not_checked\":[\"contracts\",\"effects\",\"for_loops\",\"break\",\"loop_invariants\",\"general_dataflow\",\"ownership_and_borrowing\",\"multi_module_resolution\"],\"backend\":\"rust_subset_available_via_emit-rust_and_build\",\"generated_runtime_guards\":[\"integer_overflow\",\"division_by_zero\"],\"module\":{:?},\"functions\":{}}}",
+                "{{\"status\":\"ok\",\"phase\":\"mvp_subset\",\"checks\":[\"syntax_subset\",\"scalar_types\",\"immutability\",\"return_types\",\"if_else_flow\",\"while_subset\",\"constant_zero_division\",\"constant_integer_range\",\"explicit_results\",\"exhaustive_match\",\"error_propagation\",\"contract_typing\",\"typed_hir_lowering\"],\"not_checked\":[\"contract_proofs\",\"effects\",\"for_loops\",\"break\",\"loop_invariants\",\"general_dataflow\",\"ownership_and_borrowing\",\"multi_module_resolution\"],\"backend\":\"rust_subset_available_via_emit-rust_and_build\",\"generated_runtime_guards\":[\"integer_overflow\",\"division_by_zero\",\"requires\",\"ensures\"],\"module\":{:?},\"functions\":{}}}",
                 module.name,
                 module.functions.len()
             );
@@ -153,7 +240,9 @@ fn main() -> ExitCode {
     }
 }
 
-fn check_project(root: &str) -> ExitCode {
+/// Loads, checks and lowers every module of a project, resolving `use` between
+/// modules. On failure the diagnostics are printed and the exit code returned.
+fn analyze_project(root: &str) -> Result<(irq_project::Project, Vec<irq_hir::Module>), ExitCode> {
     let project = match irq_project::load_project(root) {
         Ok(project) => project,
         Err(error) => {
@@ -189,9 +278,15 @@ fn check_project(root: &str) -> ExitCode {
                 diagnostic
             };
             emit_error(&[diagnostic], &sources);
-            return ExitCode::FAILURE;
+            return Err(ExitCode::FAILURE);
         }
     };
+    let interfaces: Vec<irq_ast::Interface> = project
+        .modules
+        .iter()
+        .map(|m| irq_ast::interface(&m.module))
+        .collect();
+    let mut hir_modules = Vec::new();
 
     let mut sources = SourceMap::default();
     let mut diagnostics = Vec::new();
@@ -209,29 +304,54 @@ fn check_project(root: &str) -> ExitCode {
             }
         };
         let file_id = sources.add_file(loaded.relative_path.to_string_lossy().into_owned(), source);
-        match irq_check::check(&loaded.module) {
-            Ok(()) => {
-                if let Err(error) = irq_hir::lower(&loaded.module) {
-                    diagnostics.push(Diagnostic::error(
-                        codes::TYPE_EXPRESSION,
-                        "hir_lowering_error",
-                        format!("module `{}`: {error}", loaded.module.name),
-                    ));
-                }
-            }
+        let others: Vec<irq_ast::Interface> = interfaces
+            .iter()
+            .filter(|i| i.module != loaded.module.name)
+            .cloned()
+            .collect();
+        if let Some(cycle) = import_cycle(&project, &loaded.module.name) {
+            let line = loaded.module.uses.first().map_or(1, |u| u.line);
+            diagnostics.push(add_line_label(
+                Diagnostic::error(
+                    codes::TYPE_UNKNOWN_NAME,
+                    "import_cycle",
+                    format!("import cycle: {}", cycle.join(" -> ")),
+                ),
+                &sources,
+                file_id,
+                line,
+            ));
+            continue;
+        }
+        match irq_check::check_with(&loaded.module, &others) {
+            Ok(()) => match irq_hir::lower_with(&loaded.module, &others) {
+                Ok(hir) => hir_modules.push(hir),
+                Err(error) => diagnostics.push(Diagnostic::error(
+                    codes::TYPE_EXPRESSION,
+                    "hir_lowering_error",
+                    format!("module `{}`: {error}", loaded.module.name),
+                )),
+            },
             Err(errors) => {
                 diagnostics.extend(errors.into_iter().map(|error| {
-                    let diagnostic = Diagnostic::error(error.code, "type_error", error.message);
-                    match loaded
+                    let diagnostic = with_check_fix(
+                        Diagnostic::error(error.code, "type_error", error.message),
+                        error.fix,
+                    );
+                    let function_line = loaded
                         .module
                         .functions
                         .iter()
                         .find(|f| f.name == error.function)
-                    {
-                        Some(function) => {
-                            add_line_label(diagnostic, &sources, file_id, function.line)
-                        }
-                        None => diagnostic,
+                        .map(|f| f.line);
+                    match (error.span, error.line.or(function_line)) {
+                        (Some((start, end)), _) => diagnostic.with_label(Label::primary(
+                            file_id,
+                            ByteSpan { start, end },
+                            "here",
+                        )),
+                        (None, Some(line)) => add_line_label(diagnostic, &sources, file_id, line),
+                        (None, None) => diagnostic,
                     }
                 }));
             }
@@ -239,77 +359,110 @@ fn check_project(root: &str) -> ExitCode {
     }
     if !diagnostics.is_empty() {
         emit_error(&diagnostics, &sources);
-        return ExitCode::FAILURE;
+        return Err(ExitCode::FAILURE);
     }
-    println!(
-        "{{\"status\":\"ok\",\"kind\":\"project_check\",\"phase\":\"per_module_subset\",\"package\":{:?},\"modules\":{},\"not_checked\":[\"cross_module_resolution\",\"imports\",\"privacy\",\"contracts\",\"effects\"]}}",
-        project.manifest.name,
-        project.modules.len()
-    );
-    ExitCode::SUCCESS
+    Ok((project, hir_modules))
 }
 
-/// Applies a stable whitespace-only format after parsing has established syntax validity.
-fn format_source(source: &str) -> String {
-    let normalized = source.replace("\r\n", "\n");
-    let mut lines = Vec::new();
-    let mut previous_blank = true;
-    for raw in normalized.lines() {
-        let line = trim_trailing_space_outside_literals(raw);
-        let blank = line.trim().is_empty();
-        if blank {
-            if !previous_blank && !lines.is_empty() {
-                lines.push(String::new());
+/// The first import cycle through `start` (module names, ending where it began).
+fn import_cycle(project: &irq_project::Project, start: &str) -> Option<Vec<String>> {
+    let uses = |name: &str| -> Vec<String> {
+        let mut names: Vec<String> = project
+            .modules
+            .iter()
+            .find(|m| m.module.name == name)
+            .map(|m| m.module.uses.iter().map(|u| u.module.clone()).collect())
+            .unwrap_or_default();
+        names.sort();
+        names
+    };
+    fn search(
+        current: &str,
+        start: &str,
+        path: &mut Vec<String>,
+        uses: &dyn Fn(&str) -> Vec<String>,
+    ) -> bool {
+        for next in uses(current) {
+            // `use self` is reported by the checker with its own message.
+            if next == start && current == start && path.len() == 1 {
+                continue;
             }
-            previous_blank = true;
-            continue;
+            if next == start {
+                path.push(next);
+                return true;
+            }
+            if path.contains(&next) {
+                continue;
+            }
+            path.push(next.clone());
+            if search(&next, start, path, uses) {
+                return true;
+            }
+            path.pop();
         }
-        let trimmed = line.trim_start();
-        let top_level_function =
-            line == trimmed && (trimmed.starts_with("fn ") || trimmed.starts_with("pub fn "));
-        if top_level_function && !lines.is_empty() && !previous_blank {
-            lines.push(String::new());
+        false
+    }
+    let mut path = vec![start.to_owned()];
+    search(start, start, &mut path, &uses).then_some(path)
+}
+
+fn with_check_fix(diagnostic: Diagnostic, fix: Option<irq_check::CheckFix>) -> Diagnostic {
+    match fix {
+        Some(fix) => diagnostic.with_fix(irq_diagnostics::Fix {
+            line: fix.line,
+            find: fix.find,
+            replace: fix.replace,
+        }),
+        None => diagnostic,
+    }
+}
+
+/// Applies a fix when `find` occurs exactly once on its line. Returns the new source.
+fn apply_fix(source: &str, fix: &irq_check::CheckFix) -> Option<String> {
+    let mut lines: Vec<&str> = source.split_inclusive('\n').collect();
+    let line = *lines.get(fix.line.checked_sub(1)?)?;
+    if line.matches(fix.find.as_str()).count() != 1 {
+        return None;
+    }
+    let edited = line.replacen(fix.find.as_str(), &fix.replace, 1);
+    lines[fix.line - 1] = &edited;
+    Some(lines.concat())
+}
+
+/// `irq fix`: repeatedly applies the checker's mechanical fixes (one per round, then
+/// re-checks), prints the resulting source, and reports on stderr what is left.
+fn apply_fixes(source: &str) -> ExitCode {
+    let mut current = source.to_owned();
+    let mut applied = 0;
+    let mut remaining = 0;
+    for _ in 0..32 {
+        let errors = match irq_parser::parse(&current) {
+            Ok(module) => irq_check::check(&module).err().unwrap_or_default(),
+            Err(_) => {
+                remaining = 1;
+                break;
+            }
+        };
+        remaining = errors.len();
+        let next = errors
+            .iter()
+            .filter_map(|error| error.fix.as_ref())
+            .find_map(|fix| apply_fix(&current, fix));
+        match next {
+            Some(fixed) => {
+                current = fixed;
+                applied += 1;
+            }
+            None => break,
         }
-        lines.push(line);
-        previous_blank = false;
     }
-    while lines.last().is_some_and(String::is_empty) {
-        lines.pop();
-    }
-    if lines.is_empty() {
-        String::new()
+    print!("{current}");
+    eprintln!("{{\"status\":\"fix\",\"applied\":{applied},\"remaining_errors\":{remaining}}}");
+    if remaining == 0 {
+        ExitCode::SUCCESS
     } else {
-        format!("{}\n", lines.join("\n"))
+        ExitCode::FAILURE
     }
-}
-
-fn trim_trailing_space_outside_literals(line: &str) -> String {
-    let mut quoted = false;
-    let mut escaped = false;
-    let mut last_significant_end = 0;
-    for (offset, ch) in line.char_indices() {
-        if quoted {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                quoted = false;
-                last_significant_end = offset + ch.len_utf8();
-            } else {
-                last_significant_end = offset + ch.len_utf8();
-            }
-        } else if ch == '"' {
-            quoted = true;
-            last_significant_end = offset + ch.len_utf8();
-        } else if ch == '#' {
-            last_significant_end = line.trim_end().len();
-            break;
-        } else if !ch.is_whitespace() {
-            last_significant_end = offset + ch.len_utf8();
-        }
-    }
-    line[..last_significant_end].to_owned()
 }
 
 fn read_source(path: &Path) -> std::io::Result<String> {
@@ -346,7 +499,286 @@ fn emit_error(diagnostics: &[Diagnostic], sources: &SourceMap) {
     println!("{}", render_json(diagnostics, sources));
 }
 
-fn build_rust(module: &irq_ast::Module, output: &str, sources: &SourceMap) -> ExitCode {
+const LLM_GUIDE: &str = include_str!("../../../docs/llm/irq-llm-guide.md");
+
+/// Compiles the module with a generated `main` and runs `function` with `args`.
+/// The program prints one JSON line; its exit code is 0 (ok), 1 (declared error),
+/// 2 (bad arguments) or 3 (runtime trap).
+fn run_function(
+    module: &irq_hir::Module,
+    function: &str,
+    args: &[String],
+    sources: &SourceMap,
+) -> ExitCode {
+    let generated = match irq_codegen_rust::emit_runner(module, function) {
+        Ok(code) => code,
+        Err(error) => {
+            emit_error(
+                &[Diagnostic::error(
+                    codes::CODEGEN_ERROR,
+                    "codegen_error",
+                    error.to_string(),
+                )],
+                sources,
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+    compile_and_run(generated, args, sources)
+}
+
+/// Compiles generated Rust with a `main` and runs it, forwarding its JSON output
+/// and exit code.
+fn compile_and_run(generated: String, args: &[String], sources: &SourceMap) -> ExitCode {
+    let work = env::temp_dir().join(format!("irq_run_{}", std::process::id()));
+    if let Err(error) = fs::create_dir_all(&work) {
+        emit_error(
+            &[Diagnostic::error(
+                codes::IO_ERROR,
+                "io_error",
+                format!("cannot create work dir: {error}"),
+            )],
+            sources,
+        );
+        return ExitCode::FAILURE;
+    }
+    let source_path = work.join("main.rs");
+    let binary_path = work.join(format!("program{}", std::env::consts::EXE_SUFFIX));
+    let result = (|| {
+        fs::write(&source_path, generated)
+            .map_err(|e| (codes::IO_ERROR, "io_error", e.to_string()))?;
+        let compile = Command::new("rustc")
+            .arg("--edition")
+            .arg("2021")
+            .arg("-C")
+            .arg("opt-level=1")
+            .arg(&source_path)
+            .arg("-o")
+            .arg(&binary_path)
+            .output()
+            .map_err(|e| (codes::RUSTC_UNAVAILABLE, "rustc_unavailable", e.to_string()))?;
+        if !compile.status.success() {
+            return Err((
+                codes::RUSTC_ERROR,
+                "rustc_error",
+                String::from_utf8_lossy(&compile.stderr).into_owned(),
+            ));
+        }
+        run_with_timeout(&binary_path, args)
+            .map_err(|e| (codes::IO_ERROR, "io_error", e.to_string()))
+    })();
+    let _ = fs::remove_dir_all(&work);
+    match result {
+        Ok(None) => {
+            println!(
+                "{{\"status\":\"timeout\",\"seconds\":{}}}",
+                run_timeout().as_secs()
+            );
+            ExitCode::from(4)
+        }
+        Ok(Some(output)) => {
+            print!("{}", String::from_utf8_lossy(&output.stdout));
+            ExitCode::from(output.status.code().unwrap_or(3).clamp(0, 255) as u8)
+        }
+        Err((code, kind, message)) => {
+            emit_error(&[Diagnostic::error(code, kind, message)], sources);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `irq interpret`: runs a function with the reference interpreter (no `rustc`).
+/// Same JSON and exit codes as `irq run`.
+fn interpret(module: &irq_hir::Module, function: &str, args: &[String]) -> ExitCode {
+    use irq_interp::{Outcome, Trap, Value};
+    let usage = |message: String| {
+        println!("{{\"status\":\"usage_error\",\"message\":{message:?}}}");
+        ExitCode::from(2)
+    };
+    let Some(target) = module.functions.iter().find(|f| f.name == function) else {
+        return usage(format!("unknown function `{function}`"));
+    };
+    if args.len() != target.parameters.len() {
+        return usage(format!("expected {} argument(s)", target.parameters.len()));
+    }
+    let mut values = Vec::new();
+    for ((name, ty), raw) in target.parameters.iter().zip(args) {
+        let value = match ty {
+            irq_hir::Type::I32 | irq_hir::Type::I64 | irq_hir::Type::U32 | irq_hir::Type::U64 => {
+                match raw.parse::<i128>() {
+                    Ok(n) => Value::Int(n),
+                    Err(_) => return usage(format!("argument `{name}` must be an integer")),
+                }
+            }
+            irq_hir::Type::Bool => match raw.as_str() {
+                "true" => Value::Bool(true),
+                "false" => Value::Bool(false),
+                _ => return usage(format!("argument `{name}` must be true or false")),
+            },
+            irq_hir::Type::Str => Value::Str(raw.clone()),
+            _ => {
+                return usage(format!(
+                    "argument `{name}`: only integers, bool and str can be passed"
+                ));
+            }
+        };
+        if let (Value::Int(n), Some((lo, hi))) = (&value, int_range(ty))
+            && !(lo..=hi).contains(n)
+        {
+            return usage(format!("argument `{name}` is out of range"));
+        }
+        values.push(value);
+    }
+    fn json(value: &Value) -> String {
+        match value {
+            Value::Int(n) => n.to_string(),
+            Value::Bool(b) => b.to_string(),
+            Value::Str(s) => format!("{s:?}"),
+            Value::Unit => "null".into(),
+            Value::List(items) => {
+                format!("[{}]", items.iter().map(json).collect::<Vec<_>>().join(","))
+            }
+            Value::Struct(fields) => format!(
+                "{{{}}}",
+                fields
+                    .iter()
+                    .map(|(n, v)| format!("{n:?}:{}", json(v)))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+            Value::Error(tag) => format!("{tag:?}"),
+        }
+    }
+    match irq_interp::call(module, function, values, 100_000_000) {
+        Outcome::Ok(value) => {
+            println!("{{\"status\":\"ok\",\"value\":{}}}", json(&value));
+            ExitCode::SUCCESS
+        }
+        Outcome::Err(tag) => {
+            println!("{{\"status\":\"err\",\"error\":{tag:?}}}");
+            ExitCode::from(1)
+        }
+        Outcome::Trap(Trap::Unsupported(what)) => {
+            usage(format!("not supported by the interpreter: {what}"))
+        }
+        Outcome::Trap(trap) => {
+            println!("{{\"status\":\"trap\",\"trap\":\"{trap:?}\"}}");
+            ExitCode::from(3)
+        }
+    }
+}
+
+fn int_range(ty: &irq_hir::Type) -> Option<(i128, i128)> {
+    match ty {
+        irq_hir::Type::I32 => Some((i32::MIN.into(), i32::MAX.into())),
+        irq_hir::Type::I64 => Some((i64::MIN.into(), i64::MAX.into())),
+        irq_hir::Type::U32 => Some((0, u32::MAX.into())),
+        irq_hir::Type::U64 => Some((0, u64::MAX.into())),
+        _ => None,
+    }
+}
+
+/// `irq verify`: proves or refutes contracts with an SMT solver; prints one JSON
+/// object. Exit code 1 when a contract is refuted.
+fn verify_contracts(module: &irq_hir::Module) -> ExitCode {
+    let solver = irq_verify::Solver::discover();
+    let reports = irq_verify::verify(module, &solver);
+    let mut refuted = false;
+    let functions: Vec<String> = reports
+        .iter()
+        .map(|r| {
+            let detail = match &r.verdict {
+                irq_verify::Verdict::Proven if r.obligations == 0 => {
+                    "\"verdict\":\"no_contracts\"".to_owned()
+                }
+                irq_verify::Verdict::Proven => "\"verdict\":\"proven\"".to_owned(),
+                irq_verify::Verdict::Refuted {
+                    obligation,
+                    counterexample,
+                } => {
+                    refuted = true;
+                    let values: Vec<String> = counterexample
+                        .iter()
+                        .map(|(name, value)| format!("{name:?}:{value:?}"))
+                        .collect();
+                    format!(
+                        "\"verdict\":\"refuted\",\"obligation\":{obligation:?},\"counterexample\":{{{}}}",
+                        values.join(",")
+                    )
+                }
+                irq_verify::Verdict::Unknown(reason) => {
+                    format!("\"verdict\":\"unknown\",\"reason\":{reason:?}")
+                }
+            };
+            format!(
+                "{{\"function\":{:?},\"obligations\":{},{detail}}}",
+                r.name, r.obligations
+            )
+        })
+        .collect();
+    println!(
+        "{{\"status\":\"{}\",\"kind\":\"verify\",\"solver\":{},\"functions\":[{}]}}",
+        if refuted { "refuted" } else { "ok" },
+        solver.available(),
+        functions.join(",")
+    );
+    if refuted {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// Wall-clock limit for `irq run`: `IRQ_TIMEOUT_SECONDS`, default 10.
+fn run_timeout() -> std::time::Duration {
+    let seconds = env::var("IRQ_TIMEOUT_SECONDS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|s| *s > 0)
+        .unwrap_or(10);
+    std::time::Duration::from_secs(seconds)
+}
+
+/// Runs the program; `None` means it was killed for exceeding the time limit.
+fn run_with_timeout(
+    binary: &Path,
+    args: &[String],
+) -> std::io::Result<Option<std::process::Output>> {
+    use std::process::Stdio;
+    let mut child = Command::new(binary)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    // Drain stdout on a thread so a chatty program cannot block on a full pipe.
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    let reader = std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut stdout, &mut buffer);
+        buffer
+    });
+    let deadline = std::time::Instant::now() + run_timeout();
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break Some(status);
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    let stdout = reader.join().unwrap_or_default();
+    Ok(status.map(|status| std::process::Output {
+        status,
+        stdout,
+        stderr: Vec::new(),
+    }))
+}
+
+fn build_rust(module: &irq_hir::Module, output: &str, sources: &SourceMap) -> ExitCode {
     let generated = match irq_codegen_rust::emit(module) {
         Ok(code) => code,
         Err(error) => {

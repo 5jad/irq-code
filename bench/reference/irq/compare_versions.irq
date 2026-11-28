@@ -1,0 +1,17 @@
+mod compare_versions
+
+pub fn compare_versions(a_major: u32, a_minor: u32, b_major: u32, b_minor: u32) -> i32
+  body:
+    if a_major != b_major:
+      if a_major < b_major:
+        return -1
+      else:
+        return 1
+    else:
+      if a_minor < b_minor:
+        return -1
+      else:
+        if a_minor > b_minor:
+          return 1
+        else:
+          return 0

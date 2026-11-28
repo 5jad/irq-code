@@ -1,0 +1,29 @@
+mod triangle_kind
+
+pub fn triangle_kind(a: u64, b: u64, c: u64) -> str | err(NotATriangle)
+  body:
+    let mut longest: u64 = a
+    let mut x: u64 = b
+    let mut y: u64 = c
+    if b >= a and b >= c:
+      longest = b
+      x = a
+      y = c
+    else:
+      if c >= a and c >= b:
+        longest = c
+        x = a
+        y = b
+      else:
+        longest = a
+    # x + y > longest, rewritten so it cannot overflow.
+    if x == 0 or y == 0 or x <= longest - y:
+      return err(NotATriangle)
+    else:
+      if a == b and b == c:
+        return ok("equilateral")
+      else:
+        if a == b or b == c or a == c:
+          return ok("isosceles")
+        else:
+          return ok("scalene")

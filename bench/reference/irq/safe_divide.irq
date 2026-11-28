@@ -1,0 +1,5 @@
+mod safe_divide
+
+pub fn safe_divide(a: i32, b: i32) -> i32 | err(DivisionByZero, Overflow)
+  body:
+    return ok(try checked_div(a, b))

@@ -1,7 +1,11 @@
 //! Structural parser for the first IRQ subset.
 //! Expression parsing is provided for the MVP expression subset.
 
-use irq_ast::{BinaryOp, Expression, Function, Module, Parameter, Statement, UnaryOp};
+#![forbid(unsafe_code)]
+
+use irq_ast::{BinaryOp, Expression, Module, UnaryOp};
+#[cfg(test)]
+use irq_ast::{Statement, Stmt};
 use irq_diagnostics::codes;
 use irq_lexer::{Token, TokenKind};
 
@@ -25,7 +29,7 @@ pub fn parse_expression(source: &str) -> Result<Expression, ParseError> {
         span: Some(e.span),
     })?;
     let mut p = ExprParser {
-        source: source.to_owned(),
+        source,
         tokens,
         pos: 0,
         depth: 0,
@@ -37,13 +41,13 @@ pub fn parse_expression(source: &str) -> Result<Expression, ParseError> {
     Ok(expr)
 }
 
-struct ExprParser {
-    source: String,
-    tokens: Vec<Token>,
-    pos: usize,
-    depth: usize,
+pub(crate) struct ExprParser<'a> {
+    pub(crate) source: &'a str,
+    pub(crate) tokens: Vec<Token>,
+    pub(crate) pos: usize,
+    pub(crate) depth: usize,
 }
-impl ExprParser {
+impl ExprParser<'_> {
     fn peek(&self) -> &TokenKind {
         &self.tokens[self.pos].kind
     }
@@ -92,6 +96,28 @@ impl ExprParser {
                 op: UnaryOp::Not,
                 value: Box::new(self.expression(11)?),
             },
+            TokenKind::Ident(ref n) if n == "try" => {
+                Expression::Try(Box::new(self.expression(11)?))
+            }
+            TokenKind::Ident(ref n) if n == "ok" && matches!(self.peek(), TokenKind::LParen) => {
+                self.take();
+                let value = self.expression(0)?;
+                if !matches!(self.take(), TokenKind::RParen) {
+                    return Err(self.err("expected `)` after `ok(value`"));
+                }
+                Expression::Ok(Box::new(value))
+            }
+            TokenKind::Ident(ref n) if n == "err" && matches!(self.peek(), TokenKind::LParen) => {
+                self.take();
+                let tag = match self.take() {
+                    TokenKind::Ident(tag) if valid_ident(&tag) => tag,
+                    _ => return Err(self.err("expected an error name inside `err(...)`")),
+                };
+                if !matches!(self.take(), TokenKind::RParen) {
+                    return Err(self.err("expected `)` after `err(Name`"));
+                }
+                Expression::Err(tag)
+            }
             TokenKind::Ident(ref n) if is_reserved(n) => {
                 return Err(self.err(&format!("reserved word `{n}` cannot be used as a name")));
             }
@@ -100,6 +126,30 @@ impl ExprParser {
                 op: UnaryOp::Negate,
                 value: Box::new(self.expression(11)?),
             },
+            TokenKind::LBracket => {
+                let mut elements = Vec::new();
+                if !matches!(self.peek(), TokenKind::RBracket) {
+                    loop {
+                        elements.push(self.expression(0)?);
+                        if matches!(self.peek(), TokenKind::Comma) {
+                            let comma = self.tokens[self.pos].span;
+                            self.take();
+                            let next = self.tokens[self.pos].span;
+                            self.require_spaces(
+                                comma.end,
+                                next.start,
+                                "expected a space after `,`",
+                            )?;
+                            continue;
+                        }
+                        break;
+                    }
+                }
+                if !matches!(self.take(), TokenKind::RBracket) {
+                    return Err(self.err("expected `]` to close the list"));
+                }
+                Expression::List(elements)
+            }
             TokenKind::LParen => {
                 if matches!(self.peek(), TokenKind::RParen) {
                     self.take();
@@ -115,15 +165,65 @@ impl ExprParser {
         };
         let mut comparison_seen = false;
         loop {
+            if matches!(self.peek(), TokenKind::Dot) {
+                self.take();
+                let TokenKind::Ident(field) = self.take() else {
+                    return Err(self.err("expected a field name after `.`"));
+                };
+                lhs = Expression::Field {
+                    value: Box::new(lhs),
+                    field,
+                };
+                continue;
+            }
             if matches!(self.peek(), TokenKind::LParen) {
-                let Expression::Name(callee) = lhs else {
-                    return Err(self.err("only a named function can be called in this subset"));
+                // `f(...)` or a qualified `module.f(...)`.
+                let callee = match lhs {
+                    Expression::Name(callee) => callee,
+                    Expression::Field { value, field } => match *value {
+                        Expression::Name(module) => format!("{module}.{field}"),
+                        _ => {
+                            return Err(
+                                self.err("only a named function can be called in this subset")
+                            );
+                        }
+                    },
+                    _ => {
+                        return Err(self.err("only a named function can be called in this subset"));
+                    }
                 };
                 self.take();
                 let mut arguments = Vec::new();
+                let mut named: Vec<(String, Expression)> = Vec::new();
                 if !matches!(self.peek(), TokenKind::RParen) {
                     loop {
-                        arguments.push(self.expression(0)?);
+                        // `name: value` arguments construct a struct value.
+                        let is_named = matches!(self.peek(), TokenKind::Ident(_))
+                            && matches!(
+                                self.tokens.get(self.pos + 1).map(|t| &t.kind),
+                                Some(TokenKind::Colon)
+                            );
+                        if is_named {
+                            let TokenKind::Ident(field) = self.take() else {
+                                unreachable!("checked above")
+                            };
+                            let colon = self.tokens[self.pos].span;
+                            self.take();
+                            let next = self.tokens[self.pos].span;
+                            self.require_spaces(
+                                colon.end,
+                                next.start,
+                                "expected a space after `:`",
+                            )?;
+                            named.push((field, self.expression(0)?));
+                        } else {
+                            arguments.push(self.expression(0)?);
+                        }
+                        if !named.is_empty() && !arguments.is_empty() {
+                            return Err(self.err(
+                                "use either all `name: value` arguments (to build a struct) or none",
+                            ));
+                        }
                         if matches!(self.peek(), TokenKind::Comma) {
                             let comma = self.tokens[self.pos].span;
                             self.take();
@@ -141,7 +241,14 @@ impl ExprParser {
                 if !matches!(self.take(), TokenKind::RParen) {
                     return Err(self.err("expected `)` after function arguments"));
                 }
-                lhs = Expression::Call { callee, arguments };
+                lhs = if named.is_empty() {
+                    Expression::Call { callee, arguments }
+                } else {
+                    Expression::Construct {
+                        name: callee,
+                        fields: named,
+                    }
+                };
                 continue;
             }
             let (op, l, r) = match self.peek() {
@@ -217,8 +324,30 @@ impl ExprParser {
     }
 }
 
+mod format;
+#[cfg(test)]
+mod legacy;
+mod structure;
+
+pub use format::format_source;
+
+/// Parses a module and returns every independent syntax error (in source order).
+pub fn parse_all(source: &str) -> Result<Module, Vec<ParseError>> {
+    structure::parse_all(source).map_err(|errors| {
+        errors
+            .into_iter()
+            .map(|mut parse_error| {
+                if parse_error.span.is_none() {
+                    parse_error.span = Some(line_span(source, parse_error.line));
+                }
+                parse_error
+            })
+            .collect()
+    })
+}
+
 pub fn parse(source: &str) -> Result<Module, ParseError> {
-    parse_inner(source).map_err(|mut parse_error| {
+    structure::parse(source).map_err(|mut parse_error| {
         if parse_error.span.is_none() {
             parse_error.span = Some(line_span(source, parse_error.line));
         }
@@ -226,251 +355,7 @@ pub fn parse(source: &str) -> Result<Module, ParseError> {
     })
 }
 
-fn parse_inner(source: &str) -> Result<Module, ParseError> {
-    irq_lexer::lex(source).map_err(|e| ParseError {
-        code: e.code,
-        line: e.span.line,
-        message: e.message,
-        span: Some(e.span),
-    })?;
-    for (index, raw) in source.lines().enumerate() {
-        let prefix: String = raw
-            .chars()
-            .take_while(|ch| *ch == ' ' || *ch == '\t')
-            .collect();
-        if prefix.contains('\t') {
-            return Err(error(index + 1, "tabs are not allowed in indentation"));
-        }
-    }
-    let rows: Vec<(usize, &str)> = source
-        .lines()
-        .enumerate()
-        .map(|(i, s)| (i + 1, strip_comment(s).trim_end()))
-        .filter(|(_, s)| !s.trim().is_empty())
-        .collect();
-    let Some((mod_line, first)) = rows.first().copied() else {
-        return Err(error(1, "file is empty; expected `mod name`"));
-    };
-    if first.starts_with(' ') || first.starts_with('\t') {
-        return Err(error(mod_line, "module declaration must not be indented"));
-    }
-    let Some(module_name) = first.strip_prefix("mod ") else {
-        return Err(error(mod_line, "file must start with `mod name`"));
-    };
-    let name = module_name.trim();
-    if !valid_ident(name) {
-        return Err(error(mod_line, "invalid module declaration"));
-    }
-
-    let mut functions = Vec::new();
-    let mut i = 1;
-    while i < rows.len() {
-        let (line, text) = rows[i];
-        let trimmed = text.trim();
-        if text.starts_with(' ') || text.starts_with('\t') {
-            return Err(error(line, "function declaration must not be indented"));
-        }
-        let signature = if let Some(s) = trimmed.strip_prefix("pub fn ") {
-            s
-        } else if let Some(s) = trimmed.strip_prefix("fn ") {
-            s
-        } else {
-            return Err(error(
-                line,
-                "expected function declaration `fn name(...) -> Type`",
-            ));
-        };
-        let open = signature
-            .find('(')
-            .ok_or_else(|| error(line, "expected `(` after function name"))?;
-        let fn_name = &signature[..open];
-        if !valid_ident(fn_name) {
-            return Err(error(line, "invalid function name"));
-        }
-        let close = matching_paren(signature, open)
-            .ok_or_else(|| error(line, "expected `)` in function signature"))?;
-        let return_tail = signature[close + 1..].trim_start_matches(' ');
-        if return_tail == &signature[close + 1..]
-            || !return_tail.starts_with("->")
-            || !return_tail[2..].starts_with(' ')
-        {
-            return Err(error(line, "function signature must use `) -> ReturnType`"));
-        }
-        let params_text = &signature[open + 1..close];
-        let mut parameters = Vec::new();
-        if !params_text.trim().is_empty() {
-            for (parameter_index, raw_param) in params_text.split(',').enumerate() {
-                let param = if parameter_index == 0 {
-                    raw_param
-                } else {
-                    raw_param.trim_start_matches(' ')
-                };
-                if parameter_index > 0 && !raw_param.starts_with(' ') {
-                    return Err(error(line, "parameters after `,` require a space"));
-                }
-                if raw_param.contains('\t') {
-                    return Err(error(line, "tabs are not allowed in parameter separators"));
-                }
-                let (param_name, param_ty) = param
-                    .split_once(':')
-                    .ok_or_else(|| error(line, "each parameter requires `name: Type`"))?;
-                if param_name.trim() != param_name {
-                    return Err(error(
-                        line,
-                        "parameter name must not contain surrounding spaces",
-                    ));
-                }
-                if !param_ty.starts_with(' ') || param_ty.trim_end() != param_ty {
-                    return Err(error(
-                        line,
-                        "parameter type requires a space after `:` and none before `,`",
-                    ));
-                }
-                let param_name = param_name.trim();
-                let param_ty = param_ty.trim();
-                if !valid_ident(param_name) || param_ty.is_empty() {
-                    return Err(error(
-                        line,
-                        "invalid parameter name or missing parameter type",
-                    ));
-                }
-                if parameters.iter().any(|p: &Parameter| p.name == param_name) {
-                    return Err(error(line, "duplicate parameter name"));
-                }
-                parameters.push(Parameter {
-                    name: param_name.to_owned(),
-                    ty: param_ty.to_owned(),
-                });
-            }
-        }
-        let return_tail = return_tail[2..].trim();
-        let return_type = return_tail
-            .split("| err(")
-            .next()
-            .unwrap_or(return_tail)
-            .trim();
-        if return_type.is_empty() {
-            return Err(error(line, "return type is missing"));
-        }
-
-        let mut sections = Vec::new();
-        let mut body_index = None;
-        i += 1;
-        while i < rows.len() {
-            let section = rows[i].1.trim();
-            if section.starts_with("fn ") || section.starts_with("pub fn ") {
-                break;
-            }
-            if ["reads:", "writes:", "requires:", "ensures:", "body:"]
-                .iter()
-                .any(|key| section.starts_with(*key))
-            {
-                let indent = rows[i].1.len() - rows[i].1.trim_start_matches(' ').len();
-                if indent != 2 {
-                    return Err(error(
-                        rows[i].0,
-                        "function signature sections must use exactly two leading spaces",
-                    ));
-                }
-                let (section_name, section_value) = section.split_once(':').unwrap();
-                let section_value = section_value.trim();
-                if sections
-                    .iter()
-                    .any(|(existing, _)| *existing == section_name)
-                {
-                    return Err(error(
-                        rows[i].0,
-                        &format!("duplicate `{section_name}:` section"),
-                    ));
-                }
-                match section_name {
-                    "reads" | "writes" if section_value != "none" => {
-                        return Err(error(
-                            rows[i].0,
-                            "IRQ 0.1 permits only `none` in reads/writes sections",
-                        ));
-                    }
-                    "requires" | "ensures" => {
-                        let expression = section_value;
-                        parse_expression(expression)
-                            .map_err(|e| map_expression_error(e, expression, source, rows[i].0))?;
-                    }
-                    "body" if !section_value.is_empty() => {
-                        return Err(error(rows[i].0, "`body:` section header must be empty"));
-                    }
-                    _ => {}
-                }
-                let key = section_name;
-                sections.push((key, rows[i].0));
-                if key == "body" {
-                    body_index = Some(i);
-                }
-            }
-            i += 1;
-        }
-        for required in ["reads", "writes", "requires", "ensures", "body"] {
-            if !sections.iter().any(|(key, _)| *key == required) {
-                return Err(error(
-                    line,
-                    &format!("function `{fn_name}` is missing `{required}:` section"),
-                ));
-            }
-        }
-        let mut previous = 0;
-        for (key, section_line) in &sections {
-            let rank = match *key {
-                "reads" => 1,
-                "writes" => 2,
-                "requires" => 3,
-                "ensures" => 4,
-                "body" => 5,
-                _ => 0,
-            };
-            if rank < previous {
-                return Err(error(*section_line, "function sections are out of order"));
-            }
-            previous = rank;
-        }
-        let body_index = body_index.ok_or_else(|| error(line, "body section missing"))?;
-        let mut body_cursor = body_index + 1;
-        let body = parse_block(&rows, &mut body_cursor, 4, source)?;
-        if body.is_empty() {
-            return Err(error(
-                rows[body_index].0,
-                "function body must contain at least one supported statement",
-            ));
-        }
-        if body_cursor < rows.len() {
-            let (next_line, next_text) = rows[body_cursor];
-            let next_trimmed = next_text.trim_start();
-            let is_next_function = next_text.len() == next_trimmed.len()
-                && (next_trimmed.starts_with("fn ") || next_trimmed.starts_with("pub fn "));
-            if !is_next_function {
-                return Err(error(
-                    next_line,
-                    "unexpected content outside a function body",
-                ));
-            }
-        }
-        functions.push(Function {
-            name: fn_name.to_owned(),
-            signature: trimmed.to_owned(),
-            line,
-            parameters,
-            return_type: return_type.to_owned(),
-            body,
-        });
-    }
-    if functions.is_empty() {
-        return Err(error(mod_line, "module must contain at least one function"));
-    }
-    Ok(Module {
-        name: name.to_owned(),
-        functions,
-    })
-}
-
-fn line_span(source: &str, target_line: usize) -> irq_lexer::Span {
+pub(crate) fn line_span(source: &str, target_line: usize) -> irq_lexer::Span {
     let mut offset = 0usize;
     for (index, segment) in source.split_inclusive('\n').enumerate() {
         if index + 1 == target_line {
@@ -498,52 +383,14 @@ fn line_span(source: &str, target_line: usize) -> irq_lexer::Span {
     }
 }
 
-fn strip_comment(line: &str) -> &str {
-    let mut quoted = false;
-    let mut escaped = false;
-    for (offset, ch) in line.char_indices() {
-        if quoted {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                quoted = false;
-            }
-        } else if ch == '"' {
-            quoted = true;
-        } else if ch == '#' {
-            return &line[..offset];
-        }
-    }
-    line
-}
-
-fn matching_paren(text: &str, open: usize) -> Option<usize> {
-    let mut depth = 0usize;
-    for (relative, ch) in text[open..].char_indices() {
-        match ch {
-            '(' => depth += 1,
-            ')' => {
-                depth = depth.checked_sub(1)?;
-                if depth == 0 {
-                    return Some(open + relative);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-fn valid_ident(s: &str) -> bool {
+pub(crate) fn valid_ident(s: &str) -> bool {
     let mut c = s.chars();
     matches!(c.next(), Some(x) if x.is_ascii_alphabetic() || x == '_')
         && c.all(|x| x.is_ascii_alphanumeric() || x == '_')
         && !is_reserved(s)
 }
 
-fn is_reserved(s: &str) -> bool {
+pub(crate) fn is_reserved(s: &str) -> bool {
     matches!(
         s,
         "mod"
@@ -591,168 +438,7 @@ fn is_reserved(s: &str) -> bool {
     )
 }
 
-fn parse_block(
-    rows: &[(usize, &str)],
-    cursor: &mut usize,
-    expected_indent: usize,
-    full_source: &str,
-) -> Result<Vec<Statement>, ParseError> {
-    if expected_indent > 4 + MAX_BLOCK_DEPTH * 2 {
-        return Err(ParseError {
-            code: codes::NESTING_LIMIT,
-            line: rows.get(*cursor).map(|row| row.0).unwrap_or(1),
-            message: format!("block nesting exceeds the {MAX_BLOCK_DEPTH} level limit"),
-            span: None,
-        });
-    }
-    let mut statements = Vec::new();
-    while *cursor < rows.len() {
-        let (line, text) = rows[*cursor];
-        let trimmed = text.trim();
-        if trimmed.starts_with("fn ") || trimmed.starts_with("pub fn ") || trimmed == "else:" {
-            break;
-        }
-        let indent = text.chars().take_while(|c| *c == ' ').count();
-        if indent < expected_indent {
-            break;
-        }
-        if indent > expected_indent {
-            return Err(error(line, "unexpected indentation level"));
-        }
-        if let Some(condition) = trimmed
-            .strip_prefix("if ")
-            .and_then(|s| s.strip_suffix(':'))
-        {
-            let condition = condition.trim();
-            let condition = parse_expression(condition)
-                .map_err(|e| map_expression_error(e, condition, full_source, line))?;
-            *cursor += 1;
-            let then_body = parse_block(rows, cursor, expected_indent + 2, full_source)?;
-            if then_body.is_empty() {
-                return Err(error(line, "if branch must not be empty"));
-            }
-            let Some((else_line, else_text)) = rows.get(*cursor).copied() else {
-                return Err(error(
-                    line,
-                    "if requires an `else:` branch in this MVP subset",
-                ));
-            };
-            let else_indent = else_text.chars().take_while(|c| *c == ' ').count();
-            if else_indent != expected_indent || else_text.trim() != "else:" {
-                return Err(error(
-                    else_line,
-                    "if requires an `else:` branch at the same indentation",
-                ));
-            }
-            *cursor += 1;
-            let else_body = parse_block(rows, cursor, expected_indent + 2, full_source)?;
-            if else_body.is_empty() {
-                return Err(error(else_line, "else branch must not be empty"));
-            }
-            statements.push(Statement::If {
-                condition,
-                then_body,
-                else_body,
-            });
-        } else if let Some(condition) = trimmed
-            .strip_prefix("while ")
-            .and_then(|s| s.strip_suffix(':'))
-        {
-            let condition = condition.trim();
-            let condition = parse_expression(condition)
-                .map_err(|e| map_expression_error(e, condition, full_source, line))?;
-            *cursor += 1;
-            let body = parse_block(rows, cursor, expected_indent + 2, full_source)?;
-            if body.is_empty() {
-                return Err(error(line, "while body must not be empty"));
-            }
-            statements.push(Statement::While { condition, body });
-        } else {
-            statements.push(parse_statement(trimmed, line, full_source)?);
-            *cursor += 1;
-        }
-    }
-    Ok(statements)
-}
-
-fn parse_statement(source: &str, line: usize, full_source: &str) -> Result<Statement, ParseError> {
-    if let Some(expr) = source.strip_prefix("return ") {
-        return Ok(Statement::Return(
-            parse_expression(expr).map_err(|e| map_expression_error(e, expr, full_source, line))?,
-        ));
-    }
-    if let Some(decl) = source.strip_prefix("let ") {
-        let (lhs, rhs) = decl
-            .split_once('=')
-            .ok_or_else(|| error(line, "expected `=` in let declaration"))?;
-        let lhs = lhs.trim();
-        let (mutable, typed_name) = if let Some(rest) = lhs.strip_prefix("mut ") {
-            (true, rest.trim())
-        } else {
-            (false, lhs)
-        };
-        let (name, ty) = typed_name
-            .split_once(':')
-            .ok_or_else(|| error(line, "let declaration requires an explicit type"))?;
-        let name = name.trim();
-        let ty = ty.trim();
-        if !valid_ident(name) || ty.is_empty() {
-            return Err(error(line, "invalid let name or missing type"));
-        }
-        let rhs = rhs.trim();
-        let value =
-            parse_expression(rhs).map_err(|e| map_expression_error(e, rhs, full_source, line))?;
-        return Ok(Statement::Let {
-            name: name.to_owned(),
-            mutable,
-            ty: ty.to_owned(),
-            value,
-        });
-    }
-    if let Some((lhs, rhs)) = source.split_once('=')
-        && !rhs.starts_with('=')
-    {
-        let name = lhs.trim();
-        if valid_ident(name) {
-            let rhs = rhs.trim();
-            let value = parse_expression(rhs)
-                .map_err(|e| map_expression_error(e, rhs, full_source, line))?;
-            return Ok(Statement::Assign {
-                name: name.to_owned(),
-                value,
-            });
-        }
-    }
-    Err(error(
-        line,
-        "unsupported statement in current parser subset",
-    ))
-}
-
-fn map_expression_error(
-    mut error: ParseError,
-    expression: &str,
-    full_source: &str,
-    line: usize,
-) -> ParseError {
-    error.line = line;
-    if let Some(mut span) = error.span {
-        let base = (expression.as_ptr() as usize).saturating_sub(full_source.as_ptr() as usize);
-        let base = base.min(full_source.len());
-        let line_start = full_source[..base]
-            .rfind('\n')
-            .map_or(0, |offset| offset + 1);
-        let base_column = full_source[line_start..base].chars().count() + 1;
-        span.start += base;
-        span.end += base;
-        span.line = line;
-        span.column += base_column - 1;
-        error.span = Some(span);
-    }
-    error
-}
-
-fn error(line: usize, message: &str) -> ParseError {
+pub(crate) fn error(line: usize, message: &str) -> ParseError {
     ParseError {
         code: codes::PARSE_ERROR,
         line,
@@ -764,6 +450,43 @@ fn error(line: usize, message: &str) -> ParseError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn kinds(body: &[Stmt]) -> Vec<&Statement> {
+        body.iter().map(|stmt| &stmt.kind).collect()
+    }
+
+    #[test]
+    fn parses_else_if_chains_optional_else_and_break() {
+        let source = "mod r\nfn grade(s: u32) -> str\n  body:\n    if s >= 90:\n      return \"A\"\n    else if s >= 80:\n      return \"B\"\n    else:\n      return \"C\"\nfn count(n: u32) -> u32\n  body:\n    let mut i: u32 = 0\n    while true:\n      if i == n:\n        break\n      i = i + 1\n    return i\n";
+        let module = parse(source).unwrap();
+        let [Statement::If { else_body, .. }] = kinds(&module.functions[0].body)[..] else {
+            panic!("expected one if");
+        };
+        assert_eq!(else_body[0].line, 6);
+        assert!(matches!(
+            &else_body[0].kind,
+            Statement::If { else_body, .. } if else_body.len() == 1
+        ));
+        let Statement::While { body, .. } = &module.functions[1].body[1].kind else {
+            panic!("expected while");
+        };
+        assert!(matches!(
+            kinds(body).as_slice(),
+            [Statement::If { else_body, .. }, Statement::Assign { .. }] if else_body.is_empty()
+        ));
+        assert_eq!(body[1].line, 16);
+    }
+
+    #[test]
+    fn rejects_dangling_and_misindented_else() {
+        for bad in [
+            "mod r\nfn f() -> i32\n  body:\n    else:\n      return 1\n",
+            "mod r\nfn f(x: i32) -> i32\n  body:\n    if x > 0:\n      return 1\n      else:\n        return 2\n    return 0\n",
+            "mod r\nfn f(x: i32) -> i32\n  body:\n    if x > 0:\n      return 1\n    else:\n      return 2\n    else:\n      return 3\n",
+        ] {
+            assert!(parse(bad).is_err(), "should reject: {bad}");
+        }
+    }
     const VALID: &str = "mod demo\n\npub fn main() -> i32\n  reads: none\n  writes: none\n  requires: true\n  ensures: result == 0\n  body:\n    return 0\n";
     #[test]
     fn parses_module_and_function() {
@@ -771,14 +494,52 @@ mod tests {
         assert_eq!(m.name, "demo");
         assert_eq!(m.functions[0].name, "main");
         assert!(matches!(
-            m.functions[0].body.as_slice(),
+            kinds(&m.functions[0].body).as_slice(),
             [Statement::Return(Expression::Integer(0))]
         ));
     }
     #[test]
-    fn rejects_missing_contract_section() {
+    fn omitted_contract_and_effect_sections_default_to_true_and_none() {
         let source = VALID.replace("  ensures: result == 0\n", "");
-        assert!(parse(&source).unwrap_err().message.contains("ensures"));
+        let module = parse(&source).unwrap();
+        assert_eq!(module.functions[0].ensures, Expression::Boolean(true));
+        let minimal = "mod demo\nfn f() -> i32\n  body:\n    return 1\n";
+        let module = parse(minimal).unwrap();
+        assert_eq!(module.functions[0].requires, Expression::Boolean(true));
+    }
+
+    #[test]
+    fn rejects_missing_body_and_out_of_order_sections() {
+        let no_body = "mod demo\nfn f() -> i32\n  requires: true\n";
+        assert!(parse(no_body).unwrap_err().message.contains("body"));
+        let swapped =
+            "mod demo\nfn f() -> i32\n  ensures: true\n  requires: true\n  body:\n    return 1\n";
+        assert!(parse(swapped).unwrap_err().message.contains("order"));
+        let junk = "mod demo\nfn f() -> i32\n  bogus\n  body:\n    return 1\n";
+        assert!(parse(junk).unwrap_err().message.contains("section"));
+    }
+
+    #[test]
+    fn parses_fallible_signatures_results_try_and_match() {
+        let source = "mod r\nfn half(x: i32) -> i32 | err(Odd, Negative)\n  body:\n    if x % 2 == 0:\n      return ok(x / 2)\n    else:\n      return err(Odd)\nfn quarter(x: i32) -> i32 | err(Odd, Negative)\n  body:\n    let h: i32 = try half(x)\n    return ok(try half(h))\nfn safe(x: i32) -> i32\n  body:\n    match half(x):\n      ok(v):\n        return v\n      err(e):\n        return 0\n";
+        let module = parse(source).unwrap();
+        assert_eq!(module.functions[0].errors, vec!["Odd", "Negative"]);
+        assert!(matches!(
+            kinds(&module.functions[2].body).as_slice(),
+            [Statement::Match { ok_binding, err_binding, .. }] if ok_binding == "v" && err_binding == "e"
+        ));
+        for bad in [
+            "mod r\nfn f() -> i32 |err(A)\n  body:\n    return ok(1)\n",
+            "mod r\nfn f() -> i32 | err(A,B)\n  body:\n    return ok(1)\n",
+            "mod r\nfn f() -> i32 | err(A, A)\n  body:\n    return ok(1)\n",
+            "mod r\nfn f() -> i32 | err(ContractViolation)\n  body:\n    return ok(1)\n",
+            "mod r\nfn f() -> i32 | oops\n  body:\n    return ok(1)\n",
+            "mod r\nfn f() -> i32\n  body:\n    match g():\n      err(e):\n        return 0\n      ok(v):\n        return v\n",
+            "mod r\nfn f() -> i32\n  body:\n    match g():\n      ok(v):\n        return v\n",
+            "mod r\nfn f() -> i32\n  body:\n    return err(1)\n",
+        ] {
+            assert!(parse(bad).is_err(), "should reject: {bad}");
+        }
     }
 
     #[test]
@@ -899,11 +660,11 @@ mod tests {
         let module = parse(source).unwrap();
         assert_eq!(module.functions[0].body.len(), 3);
         assert!(matches!(
-            module.functions[0].body[0],
+            module.functions[0].body[0].kind,
             Statement::Let { mutable: true, .. }
         ));
         assert!(matches!(
-            module.functions[0].body[1],
+            module.functions[0].body[1].kind,
             Statement::Assign { .. }
         ));
     }
@@ -922,7 +683,7 @@ mod tests {
             .replace("return 0", "return \"left#right\"");
         let module = parse(&source).unwrap();
         assert!(matches!(
-            module.functions[0].body.as_slice(),
+            kinds(&module.functions[0].body).as_slice(),
             [Statement::Return(Expression::String(value))] if value == "left#right"
         ));
     }
@@ -1026,13 +787,22 @@ mod tests {
 
     #[test]
     fn rejects_unsupported_body_statement() {
+        // A bare call parses as a call statement (the checker then requires `()`).
         let source = VALID.replace("    return 0", "    print(0)");
-        assert!(
-            parse(&source)
-                .unwrap_err()
-                .message
-                .contains("unsupported statement")
-        );
+        assert!(matches!(
+            kinds(&parse(&source).unwrap().functions[0].body).as_slice(),
+            [Statement::Expr(_)]
+        ));
+        for statement in ["    x + 1", "    42", "    try", "    (f)(1)"] {
+            let source = VALID.replace("    return 0", statement);
+            assert!(
+                parse(&source)
+                    .unwrap_err()
+                    .message
+                    .contains("unsupported statement"),
+                "{statement}"
+            );
+        }
     }
 
     #[test]
@@ -1040,7 +810,7 @@ mod tests {
         let source = "mod demo\nfn sign(x: i32) -> i32\n  reads: none\n  writes: none\n  requires: true\n  ensures: true\n  body:\n    if x > 0:\n      return 1\n    else:\n      return 0\n";
         let module = parse(source).unwrap();
         assert!(matches!(
-            module.functions[0].body.as_slice(),
+            kinds(&module.functions[0].body).as_slice(),
             [Statement::If { .. }]
         ));
     }
@@ -1050,9 +820,9 @@ mod tests {
         let source = "mod demo\nfn count() -> i32\n  reads: none\n  writes: none\n  requires: true\n  ensures: true\n  body:\n    let mut n: i32 = 0\n    while n < 3:\n      n = n + 1\n    return n\n";
         let module = parse(source).unwrap();
         assert!(matches!(
-            module.functions[0].body.as_slice(),
+            kinds(&module.functions[0].body).as_slice(),
             [Statement::Let { .. }, Statement::While { body, .. }, Statement::Return(_)]
-                if matches!(body.as_slice(), [Statement::Assign { .. }])
+                if matches!(kinds(body).as_slice(), [Statement::Assign { .. }])
         ));
     }
 
@@ -1161,6 +931,315 @@ mod tests {
             }
             let input = String::from_utf8(input).expect("mutations preserve UTF-8 boundaries");
             assert!(std::panic::catch_unwind(|| parse(&input)).is_ok());
+        }
+    }
+}
+
+/// Differential tests: the token parser must agree with the original line parser
+/// (kept in `legacy.rs` as an oracle) on acceptance and on the AST it builds.
+#[cfg(test)]
+mod differential {
+    use super::*;
+
+    fn corpus() -> Vec<String> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut sources = Vec::new();
+        for dir in [
+            "bench/reference/irq",
+            "examples",
+            "crates/irq-cli/tests/fixtures/pass",
+        ] {
+            let mut entries: Vec<_> = std::fs::read_dir(root.join(dir))
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| p.extension().is_some_and(|x| x == "irq"))
+                .collect();
+            entries.sort();
+            sources.extend(entries.iter().map(|p| std::fs::read_to_string(p).unwrap()));
+        }
+        sources
+    }
+
+    fn compare(source: &str) -> Option<String> {
+        // `use` and qualified names (phase G) postdate the line parser.
+        if source
+            .lines()
+            .any(|l| l.starts_with("use ") || l.trim_end().ends_with(": fs"))
+        {
+            return None;
+        }
+        let old = legacy::parse_inner(source);
+        let new = structure::parse(source);
+        match (old, new) {
+            (Ok(a), Ok(b)) if a == b => None,
+            // Different spellings of a type the checker rejects either way.
+            (Ok(a), Ok(b)) if irq_check::check(&a).is_err() && irq_check::check(&b).is_err() => {
+                None
+            }
+            (Err(_), Err(_)) => None,
+            (Ok(a), Ok(b)) => Some(format!("different ASTs\n{a:#?}\n---\n{b:#?}")),
+            // The line parser deferred malformed type names to the type checker;
+            // the token parser rejects them while parsing. Both reject the program.
+            (Ok(a), Err(_)) if irq_check::check(&a).is_err() => None,
+            (Ok(_), Err(e)) => Some(format!("new parser rejects: {}", e.message)),
+            // Call statements postdate the line parser.
+            (Err(_), Ok(b)) if contains_call_statement(&b) => None,
+            // Both reject the program, at different stages.
+            (Err(_), Ok(b)) if irq_check::check(&b).is_err() => None,
+            (Err(e), Ok(_)) => Some(format!("new parser accepts; old said: {}", e.message)),
+        }
+    }
+
+    fn contains_call_statement(module: &Module) -> bool {
+        fn walk(body: &[Stmt]) -> bool {
+            body.iter().any(|s| match &s.kind {
+                Statement::Expr(_) => true,
+                Statement::If {
+                    then_body,
+                    else_body,
+                    ..
+                } => walk(then_body) || walk(else_body),
+                Statement::While { body, .. } | Statement::For { body, .. } => walk(body),
+                Statement::Match {
+                    ok_body, err_body, ..
+                } => walk(ok_body) || walk(err_body),
+                _ => false,
+            })
+        }
+        module.functions.iter().any(|f| walk(&f.body))
+    }
+
+    #[test]
+    fn agrees_with_the_line_parser_on_every_program() {
+        for source in corpus() {
+            if let Some(problem) = compare(&source) {
+                panic!("{problem}\n--- source ---\n{source}");
+            }
+        }
+    }
+
+    #[test]
+    fn agrees_with_the_line_parser_on_mutated_programs() {
+        let corpus = corpus();
+        let pieces = [
+            " ",
+            "  ",
+            "\n",
+            "\t",
+            "(",
+            ")",
+            ":",
+            ",",
+            "-",
+            "x",
+            "0",
+            "#",
+            "=",
+            ".",
+            "[",
+            "]",
+            "else:",
+            "if ",
+            "try ",
+            "ok(",
+            "| err(A)",
+            "for x in ",
+            "let ",
+            "mut ",
+            "return ",
+            "break",
+            "struct ",
+            "pub ",
+            "->",
+            "\"",
+            "ع",
+        ];
+        let mut state = 0x5eed_u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut disagreements = Vec::new();
+        for _ in 0..6_000 {
+            let source = &corpus[(next() as usize) % corpus.len()];
+            let mut chars: Vec<char> = source.chars().collect();
+            for _ in 0..1 + next() % 2 {
+                let at = (next() as usize) % chars.len().max(1);
+                if next() % 2 == 0 {
+                    let piece = pieces[(next() as usize) % pieces.len()];
+                    for (k, c) in piece.chars().enumerate() {
+                        chars.insert(at + k, c);
+                    }
+                } else if !chars.is_empty() {
+                    chars.remove(at.min(chars.len() - 1));
+                }
+            }
+            let mutant: String = chars.into_iter().collect();
+            if let Some(problem) = compare(&mutant) {
+                disagreements.push(format!("{problem}\n--- source ---\n{mutant}"));
+            }
+        }
+        if let Ok(path) = std::env::var("IRQ_DIFF_DUMP") {
+            std::fs::write(path, disagreements.join("\n=====\n")).unwrap();
+        }
+        assert!(
+            disagreements.is_empty(),
+            "{} disagreement(s); first:\n{}",
+            disagreements.len(),
+            disagreements[0]
+        );
+    }
+}
+
+/// The formatter keeps meaning (same AST apart from positions) and is idempotent,
+/// on every program and on mutants that still parse.
+#[cfg(test)]
+mod formatting {
+    use super::*;
+    use irq_ast::Function;
+
+    fn strip(body: &[Stmt]) -> Vec<Stmt> {
+        body.iter()
+            .map(|s| Stmt {
+                line: 0,
+                span: (0, 0),
+                kind: match &s.kind {
+                    Statement::If {
+                        condition,
+                        then_body,
+                        else_body,
+                    } => Statement::If {
+                        condition: condition.clone(),
+                        then_body: strip(then_body),
+                        else_body: strip(else_body),
+                    },
+                    Statement::While { condition, body } => Statement::While {
+                        condition: condition.clone(),
+                        body: strip(body),
+                    },
+                    Statement::For {
+                        binding,
+                        iterable,
+                        body,
+                    } => Statement::For {
+                        binding: binding.clone(),
+                        iterable: iterable.clone(),
+                        body: strip(body),
+                    },
+                    Statement::Match {
+                        scrutinee,
+                        ok_binding,
+                        ok_body,
+                        err_binding,
+                        err_body,
+                    } => Statement::Match {
+                        scrutinee: scrutinee.clone(),
+                        ok_binding: ok_binding.clone(),
+                        ok_body: strip(ok_body),
+                        err_binding: err_binding.clone(),
+                        err_body: strip(err_body),
+                    },
+                    other => other.clone(),
+                },
+            })
+            .collect()
+    }
+
+    fn meaning(module: &Module) -> Module {
+        let mut m = module.clone();
+        for s in &mut m.structs {
+            s.line = 0;
+        }
+        for u in &mut m.uses {
+            u.line = 0;
+        }
+        m.functions = m
+            .functions
+            .iter()
+            .map(|f| Function {
+                signature: String::new(),
+                line: 0,
+                body: strip(&f.body),
+                ..f.clone()
+            })
+            .collect();
+        m
+    }
+
+    fn check_formatting(source: &str) {
+        let Ok(original) = parse(source) else { return };
+        let formatted = format_source(source).expect("valid source formats");
+        let reparsed = parse(&formatted)
+            .unwrap_or_else(|e| panic!("formatted output does not parse: {e:?}\n{formatted}"));
+        // Meaning is defined for programs that type-check; those must not change.
+        if irq_check::check(&original).is_ok() {
+            assert_eq!(
+                meaning(&original),
+                meaning(&reparsed),
+                "meaning changed:\n{source}\n---\n{formatted}"
+            );
+        }
+        assert_eq!(
+            format_source(&formatted).unwrap(),
+            formatted,
+            "not idempotent:\n{formatted}"
+        );
+    }
+
+    fn corpus() -> Vec<String> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut sources = Vec::new();
+        for dir in ["bench/reference/irq", "examples", "examples/project/src"] {
+            for entry in std::fs::read_dir(root.join(dir)).unwrap() {
+                let path = entry.unwrap().path();
+                if path.extension().is_some_and(|x| x == "irq") {
+                    sources.push(std::fs::read_to_string(path).unwrap());
+                }
+            }
+        }
+        sources.sort();
+        sources
+    }
+
+    #[test]
+    fn formats_every_program_without_changing_meaning() {
+        for source in corpus() {
+            check_formatting(&source);
+        }
+    }
+
+    #[test]
+    fn formats_spacing_variants_canonically() {
+        let messy = "mod  m\n# note\nfn f(a: i32, b: list<i64>) -> i64 | err(E)\n  requires: a>0 and len(b)  >  0\n  body:\n    let   mut  x: list<i64>= [1, 2,  -3]\n    let y: i64 = - g( a ) * (2+-3)\n\n\n    x = push( x , -1 )\n    if not(a == 1)  or  -g(a)<0:\n      return ok(y)\n    return err( E )\nfn g(a: i32) -> i64\n  body:\n    return to_i64(a)\n";
+        let expected = "mod m\n# note\n\nfn f(a: i32, b: list<i64>) -> i64 | err(E)\n  requires: a > 0 and len(b) > 0\n  body:\n    let mut x: list<i64> = [1, 2, -3]\n    let y: i64 = -g(a) * (2 + -3)\n\n    x = push(x, -1)\n    if not (a == 1) or -g(a) < 0:\n      return ok(y)\n    return err(E)\n\nfn g(a: i32) -> i64\n  body:\n    return to_i64(a)\n";
+        assert_eq!(format_source(messy).unwrap(), expected);
+        check_formatting(messy);
+    }
+
+    #[test]
+    fn formatting_preserves_meaning_on_mutants() {
+        let corpus = corpus();
+        let pieces = [
+            " ", "  ", "-", "(", ")", "x", "0", "#", ". ", "not ", "- ", " - ",
+        ];
+        let mut state = 0xf0f0_u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..4_000 {
+            let source = &corpus[(next() as usize) % corpus.len()];
+            let mut chars: Vec<char> = source.chars().collect();
+            let at = (next() as usize) % chars.len();
+            let piece = pieces[(next() as usize) % pieces.len()];
+            for (k, c) in piece.chars().enumerate() {
+                chars.insert(at + k, c);
+            }
+            check_formatting(&chars.into_iter().collect::<String>());
         }
     }
 }

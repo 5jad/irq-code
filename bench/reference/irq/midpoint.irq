@@ -1,0 +1,10 @@
+mod midpoint
+
+pub fn midpoint(a: i64, b: i64) -> i64
+  body:
+    if (a < 0) != (b < 0):
+      # Opposite signs: the sum cannot overflow.
+      return (a + b) / 2
+    else:
+      # Same sign: halve first; the remainders restore truncation toward zero.
+      return a / 2 + b / 2 + (a % 2 + b % 2) / 2

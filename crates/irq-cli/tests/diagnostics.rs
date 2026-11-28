@@ -32,7 +32,7 @@ fn compile_fail_parse_fixture_uses_schema_and_stable_code() {
     let output = run_check("fail/missing_section.irq");
     assert!(!output.status.success());
     let response: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(response["schema_version"], "1.0.0");
+    assert_eq!(response["schema_version"], "1.1.0");
     assert_eq!(response["status"], "error");
     let diagnostic = &response["diagnostics"][0];
     assert_eq!(diagnostic["code"], "E0100");
@@ -135,7 +135,10 @@ fn fmt_is_idempotent_normalizes_crlf_and_preserves_string_contents() {
     for (original, formatted) in original_ast.functions.iter().zip(&formatted_ast.functions) {
         assert_eq!(original.name, formatted.name);
         assert_eq!(original.signature, formatted.signature);
-        assert_eq!(original.body, formatted.body);
+        // Formatting may move lines (blank lines are normalized); meaning must not change.
+        let kinds =
+            |body: &[irq_ast::Stmt]| body.iter().map(|s| s.kind.clone()).collect::<Vec<_>>();
+        assert_eq!(kinds(&original.body), kinds(&formatted.body));
     }
 
     std::fs::write(&path, &formatted).unwrap();
@@ -153,15 +156,15 @@ fn checked_in_schema_matches_response_contract_version() {
         schema["$schema"],
         "https://json-schema.org/draft/2020-12/schema"
     );
-    assert_eq!(schema["properties"]["schema_version"]["const"], "1.0.0");
+    assert_eq!(schema["properties"]["schema_version"]["const"], "1.1.0");
     assert_eq!(schema["$defs"]["diagnostic"]["required"][0], "code");
 }
 
 fn temp_project() -> PathBuf {
-    let unique = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    // Tests run in parallel, and clocks can be coarse (macOS): a counter keeps
+    // every project directory unique within the process.
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let unique = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let root =
         std::env::temp_dir().join(format!("irq_cli_project_{}_{}", std::process::id(), unique));
     std::fs::create_dir_all(root.join("src")).unwrap();
@@ -193,13 +196,13 @@ fn check_project_checks_each_listed_module_and_reports_limits() {
     assert!(output.status.success());
     let response: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(response["kind"], "project_check");
-    assert_eq!(response["phase"], "per_module_subset");
+    assert_eq!(response["phase"], "project");
     assert_eq!(response["modules"], 2);
     assert!(
-        response["not_checked"]
+        response["checks"]
             .as_array()
             .unwrap()
-            .contains(&Value::from("cross_module_resolution"))
+            .contains(&Value::from("privacy"))
     );
 }
 
@@ -249,4 +252,655 @@ fn check_project_parse_diagnostic_uses_the_failing_module_file_and_span() {
     assert_eq!(diagnostic["kind"], "parse_error");
     assert!(label["file"].as_str().unwrap().ends_with("src/math.irq"));
     assert_eq!(label["start"], bad.find('+').unwrap() + 1);
+}
+
+fn run_example(args: &[&str]) -> (i32, Value) {
+    let example = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/results.irq");
+    let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .arg("run")
+        .arg(example)
+        .args(args)
+        .output()
+        .expect("CLI executable should run");
+    let value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|_| panic!("not JSON: {}", String::from_utf8_lossy(&output.stdout)));
+    (output.status.code().unwrap(), value)
+}
+
+#[test]
+fn run_reports_ok_err_trap_and_usage_as_json() {
+    let (code, value) = run_example(&["two_digits", "52", "55"]);
+    assert_eq!(
+        (code, value["status"].as_str(), value["value"].as_u64()),
+        (0, Some("ok"), Some(47))
+    );
+
+    let (code, value) = run_example(&["two_digits", "52", "65"]);
+    assert_eq!((code, value["error"].as_str()), (1, Some("NotADigit")));
+
+    let (code, value) = run_example(&["safe_mul", "18446744073709551615", "2"]);
+    assert_eq!((code, value["error"].as_str()), (1, Some("Overflow")));
+
+    let (code, value) = run_example(&["clamp", "5", "9", "1"]);
+    assert_eq!(
+        (code, value["trap"].as_str()),
+        (3, Some("ContractViolation"))
+    );
+
+    let (code, value) = run_example(&["clamp", "abc", "1", "9"]);
+    assert_eq!((code, value["status"].as_str()), (2, Some("usage_error")));
+}
+
+#[test]
+fn prompt_prints_the_llm_guide() {
+    let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .arg("prompt")
+        .output()
+        .expect("CLI executable should run");
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("IRQ language guide"));
+}
+
+#[test]
+fn type_error_label_points_at_the_offending_statement_line() {
+    let dir = std::env::temp_dir().join(format!("irq_line_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("bad.irq");
+    std::fs::write(
+        &path,
+        "mod bad\nfn f(x: i32) -> i32\n  body:\n    let y: i32 = x\n    y = 2\n    return y\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .arg("check")
+        .arg(&path)
+        .output()
+        .expect("CLI executable should run");
+    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(response["diagnostics"][0]["code"], "E0206");
+    assert_eq!(response["diagnostics"][0]["labels"][0]["line"], 5);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn fixes_are_reported_and_irq_fix_applies_them_until_the_program_checks() {
+    let dir = std::env::temp_dir().join(format!("irq_fix_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("broken.irq");
+    std::fs::write(
+        &path,
+        "mod broken\n\nfn half(x: i32) -> i32 | err(Odd)\n  body:\n    if x % 2 == 0:\n      return ok(x / 2)\n    return err(Odd)\n\nfn quarter(x: i32) -> i32 | err(Negative)\n  body:\n    let h: i32 = half(x)\n    let n: i32 = 0\n    n = h\n    return ok(try half(n))\n",
+    )
+    .unwrap();
+    let check = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .arg("check")
+        .arg(&path)
+        .output()
+        .unwrap();
+    let response: Value = serde_json::from_slice(&check.stdout).unwrap();
+    let immutable = response["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["code"] == "E0206")
+        .unwrap();
+    assert_eq!(immutable["fixes"][0]["line"], 12);
+    assert_eq!(immutable["fixes"][0]["replace"], "let mut n");
+
+    let fixed = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .arg("fix")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(
+        fixed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fixed.stderr)
+    );
+    let source = String::from_utf8(fixed.stdout).unwrap();
+    assert!(source.contains("-> i32 | err(Negative, Odd)"));
+    assert!(source.contains("let h: i32 = try half(x)"));
+    assert!(source.contains("let mut n: i32 = 0"));
+    let module = irq_parser::parse(&source).unwrap();
+    assert!(irq_check::check(&module).is_ok());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn reports_independent_parse_errors_together_without_cascades() {
+    let dir = std::env::temp_dir().join(format!("irq_multi_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("multi.irq");
+    std::fs::write(
+        &path,
+        "mod multi\n\nfn a() -> i32\n  body:\n    let x: i32 = (1 +\n\nfn b() -> i32\n  body:\n    if true\n      return 2\n    return 3\n\nfn c() -> i32\n  body:\n    return 3\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .arg("check")
+        .arg(&path)
+        .output()
+        .unwrap();
+    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let diagnostics = response["diagnostics"].as_array().unwrap();
+    let summary: Vec<(u64, &str)> = diagnostics
+        .iter()
+        .map(|d| {
+            (
+                d["labels"][0]["line"].as_u64().unwrap(),
+                d["message"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    // Two independent errors; fn a's now-empty body is not reported as a third.
+    assert_eq!(
+        summary,
+        vec![
+            (5, "expected expression"),
+            (9, "expected `:` at the end of the `if` line"),
+        ]
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn type_error_label_covers_exactly_the_statement() {
+    let dir = std::env::temp_dir().join(format!("irq_stmt_span_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("span.irq");
+    let source =
+        "mod span\nfn f(x: i32) -> i32\n  body:\n    let y: i32 = x\n    y = 4\n    return y\n";
+    std::fs::write(&path, source).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .arg("check")
+        .arg(&path)
+        .output()
+        .unwrap();
+    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let label = &response["diagnostics"][0]["labels"][0];
+    let start = source.find("y = 4").unwrap();
+    assert_eq!(label["start"], start);
+    assert_eq!(label["end"], start + "y = 4".len());
+    assert_eq!(label["column"], 5);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn check_two_modules(main: &str, math: &str) -> Value {
+    let root = temp_project();
+    std::fs::write(root.join("src/main.irq"), main).unwrap();
+    std::fs::write(root.join("src/math.irq"), math).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .arg("check-project")
+        .arg(&root)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn first_message(response: &Value) -> String {
+    response["diagnostics"][0]["message"]
+        .as_str()
+        .unwrap_or("<no error>")
+        .to_owned()
+}
+
+const MATH: &str = "mod math\n\npub struct Pair\n  a: i64\n  b: i64\n\nstruct Hidden\n  x: i64\n\npub fn add(p: Pair) -> i64\n  body:\n    return p.a + p.b\n\nfn secret() -> i64\n  body:\n    return 7\n";
+
+#[test]
+fn modules_resolve_qualified_names_across_files() {
+    let main = "mod main\nuse math\n\nfn value() -> i64\n  body:\n    let p: math.Pair = math.Pair(a: 1, b: 2)\n    return math.add(p) + p.b\n";
+    let response = check_two_modules(main, MATH);
+    assert_eq!(response["status"], "ok", "{response}");
+    assert_eq!(response["imports"], 1);
+}
+
+#[test]
+fn module_errors_name_the_problem() {
+    let cases = [
+        (
+            "mod main\n\nfn value() -> i64\n  body:\n    return math.add(math.Pair(a: 1, b: 2))\n",
+            "add `use math`",
+        ),
+        (
+            "mod main\nuse math\n\nfn value() -> i64\n  body:\n    return math.secret()\n",
+            "`secret` is private to module `math`",
+        ),
+        (
+            "mod main\nuse math\n\nfn value() -> i64\n  body:\n    let h: math.Hidden = math.Hidden(x: 1)\n    return h.x\n",
+            "`Hidden` is private to module `math`",
+        ),
+        (
+            "mod main\nuse math\n\nfn value() -> i64\n  body:\n    return math.nothing()\n",
+            "module `math` has no public function `nothing`",
+        ),
+        (
+            "mod main\nuse geometry\n\nfn value() -> i64\n  body:\n    return 1\n",
+            "unknown module `geometry`; the project has: math",
+        ),
+        (
+            "mod main\nuse main\n\nfn value() -> i64\n  body:\n    return 1\n",
+            "a module cannot `use` itself",
+        ),
+        (
+            "mod main\nuse math\nuse math\n\nfn value() -> i64\n  body:\n    return 1\n",
+            "duplicate `use math`",
+        ),
+        (
+            "mod main\n\nfn value() -> i64\n  body:\n    return 1\nuse math\n",
+            "`use` declarations must come right after the `mod` line",
+        ),
+    ];
+    for (main, expected) in cases {
+        let response = check_two_modules(main, MATH);
+        let message = first_message(&response);
+        assert!(
+            message.contains(expected),
+            "expected `{expected}`, got `{message}`\n{main}"
+        );
+    }
+}
+
+#[test]
+fn public_items_may_not_expose_private_structs() {
+    let math = "mod math\n\nstruct Hidden\n  x: i64\n\npub fn leak() -> Hidden\n  body:\n    return Hidden(x: 1)\n";
+    let response = check_two_modules(
+        "mod main\n\nfn value() -> i64\n  body:\n    return 1\n",
+        math,
+    );
+    assert!(first_message(&response).contains("`pub fn leak` exposes private struct `Hidden`"));
+}
+
+#[test]
+fn import_cycles_are_rejected() {
+    let main = "mod main\nuse math\n\npub fn value() -> i64\n  body:\n    return 1\n";
+    let math = "mod math\nuse main\n\npub fn other() -> i64\n  body:\n    return main.value()\n";
+    let response = check_two_modules(main, math);
+    assert!(
+        response["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["message"] == "import cycle: main -> math -> main"),
+        "{response}"
+    );
+}
+
+#[test]
+fn run_project_executes_across_modules() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/project");
+    let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .args(["run-project"])
+        .arg(&root)
+        .args(["app", "demo"])
+        .output()
+        .unwrap();
+    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(response["value"], 14, "{response}");
+    let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .args(["run-project"])
+        .arg(&root)
+        .args(["app", "far_corner"])
+        .output()
+        .unwrap();
+    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(response["value"]["x"], 7);
+}
+
+fn run_files(args: &[&str]) -> Value {
+    let example = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/files.irq");
+    let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .arg("run")
+        .arg(example)
+        .args(args)
+        .output()
+        .unwrap();
+    serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|_| panic!("not JSON: {}", String::from_utf8_lossy(&output.stdout)))
+}
+
+/// Path checks that need no symlinks, so they also run on Windows, where a
+/// drive prefix (`C:`) pushed onto a path would replace the granted root.
+#[test]
+fn dir_capability_rejects_escaping_paths_on_every_platform() {
+    let root = temp_project();
+    std::fs::create_dir_all(root.join("data/sub")).unwrap();
+    std::fs::write(root.join("data/notes.txt"), "a\nb\n").unwrap();
+    std::fs::write(root.join("data/sub/inner.txt"), "inner").unwrap();
+    let data = root.join("data");
+    let data = data.to_str().unwrap();
+
+    assert_eq!(run_files(&["count_lines", data, "notes.txt"])["value"], 2);
+    assert_eq!(
+        run_files(&["read_inside", data, "sub", "inner.txt"])["value"],
+        "inner"
+    );
+    let mut rejected = vec![
+        "../notes.txt",
+        "/etc/passwd",
+        "sub/../notes.txt",
+        "sub\\inner.txt",
+        "./notes.txt",
+        "",
+        "C:/Windows/win.ini",
+        "C:notes.txt",
+        "notes.txt:stream",
+        "//server/share/x",
+    ];
+    if cfg!(windows) {
+        rejected.extend(["NUL", "con.txt", "COM1", "notes.txt.", "notes.txt "]);
+    }
+    for path in rejected {
+        assert_eq!(
+            run_files(&["read", data, path])["error"],
+            "InvalidPath",
+            "path {path:?}"
+        );
+        assert_eq!(
+            run_files(&["write", data, path, "x"])["error"],
+            "InvalidPath",
+            "path {path:?}"
+        );
+    }
+    assert_eq!(
+        run_files(&["read", data, "missing.txt"])["error"],
+        "NotFound"
+    );
+    assert_eq!(
+        run_files(&["write", data, "out.txt", "hello"])["status"],
+        "ok"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("data/out.txt")).unwrap(),
+        "hello"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A sandbox with `data/` (granted) next to `outside/` (not granted), and links
+/// inside `data/` that point outside.
+#[cfg(unix)]
+#[test]
+fn dir_capability_cannot_reach_outside_its_root() {
+    let root = std::env::temp_dir().join(format!("irq_fs_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("data/sub")).unwrap();
+    std::fs::create_dir_all(root.join("outside")).unwrap();
+    std::fs::write(root.join("data/notes.txt"), "a\nb\n\nc\n").unwrap();
+    std::fs::write(root.join("data/sub/inner.txt"), "inner").unwrap();
+    std::fs::write(root.join("outside/secret.txt"), "SECRET").unwrap();
+    std::os::unix::fs::symlink("../outside/secret.txt", root.join("data/link")).unwrap();
+    std::os::unix::fs::symlink("../outside", root.join("data/linkdir")).unwrap();
+    let data = root.join("data");
+    let data = data.to_str().unwrap();
+
+    assert_eq!(run_files(&["count_lines", data, "notes.txt"])["value"], 3);
+    for (path, error) in [
+        ("../outside/secret.txt", "InvalidPath"),
+        ("/etc/passwd", "InvalidPath"),
+        ("sub/../notes.txt", "InvalidPath"),
+        ("sub\\inner.txt", "InvalidPath"),
+        ("./notes.txt", "InvalidPath"),
+        ("", "InvalidPath"),
+        ("link", "Denied"),
+        ("linkdir/secret.txt", "Denied"),
+        ("missing.txt", "NotFound"),
+        ("sub", "NotFound"),
+    ] {
+        assert_eq!(
+            run_files(&["read", data, path])["error"],
+            error,
+            "path {path:?}"
+        );
+    }
+    // Writes: inside works; escaping or writing through a link does not.
+    assert_eq!(
+        run_files(&["write", data, "out.txt", "hello"])["status"],
+        "ok"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("data/out.txt")).unwrap(),
+        "hello"
+    );
+    assert_eq!(
+        run_files(&["write", data, "../escape.txt", "x"])["error"],
+        "InvalidPath"
+    );
+    assert_eq!(
+        run_files(&["write", data, "link", "pwned"])["error"],
+        "Denied"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("outside/secret.txt")).unwrap(),
+        "SECRET"
+    );
+    assert!(!root.join("escape.txt").exists());
+    // Narrowing with subdir, and refusing to narrow through a link.
+    assert_eq!(
+        run_files(&["read_inside", data, "sub", "inner.txt"])["value"],
+        "inner"
+    );
+    assert_eq!(
+        run_files(&["read_inside", data, "linkdir", "secret.txt"])["error"],
+        "Denied"
+    );
+    assert_eq!(
+        run_files(&["listing", data, "."])["value"],
+        serde_json::json!(["link", "linkdir", "notes.txt", "out.txt", "sub"])
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn runaway_programs_are_stopped_by_the_time_limit() {
+    let dir = std::env::temp_dir().join(format!("irq_timeout_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("spin.irq");
+    std::fs::write(
+        &path,
+        "mod spin\nfn forever() -> i32\n  body:\n    let mut n: i32 = 0\n    while true:\n      n = n\n    return n\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .env("IRQ_TIMEOUT_SECONDS", "1")
+        .args(["run"])
+        .arg(&path)
+        .arg("forever")
+        .output()
+        .unwrap();
+    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(response["status"], "timeout");
+    assert_eq!(output.status.code(), Some(4));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Every counterexample `irq verify` reports must make the program actually
+/// violate its contract when run.
+#[test]
+fn verify_counterexamples_reproduce_at_runtime() {
+    let has_z3 = Command::new("z3")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !has_z3 {
+        eprintln!("z3 not installed; skipping");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("irq_verify_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("wrong.irq");
+    std::fs::write(
+        &path,
+        "mod wrong\n\npub fn bad_abs(x: i32) -> i32\n  ensures: result > 0\n  body:\n    if x < 0:\n      return -x\n    return x\n\npub fn bad_call(x: i64) -> i64\n  body:\n    return width(x, 0)\n\nfn width(low: i64, high: i64) -> i64\n  requires: low <= high\n  ensures: result >= 0\n  body:\n    return high - low\n\npub fn off_by_one(a: u32, b: u32) -> u32\n  requires: a < b\n  ensures: result < b\n  body:\n    return b - a + a\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .arg("verify")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let mut refuted = 0;
+    for function in response["functions"].as_array().unwrap() {
+        if function["verdict"] != "refuted" {
+            continue;
+        }
+        refuted += 1;
+        let name = function["function"].as_str().unwrap();
+        let example = function["counterexample"].as_object().unwrap();
+        // Parameters in declaration order (all here are named a, b or x).
+        let mut args: Vec<String> = Vec::new();
+        for param in ["x", "a", "b"] {
+            if let Some(value) = example.get(param) {
+                args.push(value.as_str().unwrap().to_owned());
+            }
+        }
+        let run = Command::new(env!("CARGO_BIN_EXE_irq"))
+            .arg("run")
+            .arg(&path)
+            .arg(name)
+            .args(&args)
+            .output()
+            .unwrap();
+        let outcome: Value = serde_json::from_slice(&run.stdout).unwrap();
+        assert_eq!(
+            outcome["trap"], "ContractViolation",
+            "{name} {args:?}: {outcome}"
+        );
+    }
+    assert_eq!(refuted, 3, "{response}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn interpret_matches_run_without_rustc() {
+    for args in [
+        vec!["two_digits", "52", "55"],
+        vec!["two_digits", "52", "65"],
+        vec!["safe_mul", "18446744073709551615", "2"],
+        vec!["clamp", "5", "9", "1"],
+    ] {
+        let compiled = run_example(&args);
+        let example = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/results.irq");
+        let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+            .arg("interpret")
+            .arg(example)
+            .args(&args)
+            .output()
+            .unwrap();
+        let interpreted: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(compiled.1, interpreted, "{args:?}");
+        assert_eq!(compiled.0, output.status.code().unwrap(), "{args:?}");
+    }
+}
+
+mod lsp_session {
+    use serde_json::{Value, json};
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+
+    fn frame(message: &Value) -> Vec<u8> {
+        let body = message.to_string();
+        format!("Content-Length: {}\r\n\r\n{body}", body.len()).into_bytes()
+    }
+
+    fn read(reader: &mut impl BufRead) -> Value {
+        let mut length = 0;
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let line = line.trim_end();
+            if line.is_empty() {
+                break;
+            }
+            if let Some(v) = line.strip_prefix("Content-Length:") {
+                length = v.trim().parse().unwrap();
+            }
+        }
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).unwrap();
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    #[test]
+    fn lsp_reports_diagnostics_formats_and_navigates() {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_irq"))
+            .arg("lsp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let uri = "file:///demo.irq";
+        let mut send = |m: Value| stdin.write_all(&frame(&m)).unwrap();
+
+        send(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}));
+        let init = read(&mut stdout);
+        assert_eq!(
+            init["result"]["capabilities"]["documentFormattingProvider"],
+            true
+        );
+
+        // An Arabic string before the error checks UTF-16 columns.
+        let broken = "mod demo\nfn f(x: i32) -> i32\n  body:\n    let s: str = \"مرحبا\"\n    let y: i32 = x\n    y = 2\n    return y\n";
+        send(
+            json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"languageId":"irq","version":1,"text":broken}}}),
+        );
+        let published = read(&mut stdout);
+        assert_eq!(published["method"], "textDocument/publishDiagnostics");
+        let diagnostic = &published["params"]["diagnostics"][0];
+        assert_eq!(diagnostic["code"], "E0206");
+        assert_eq!(
+            diagnostic["range"]["start"],
+            json!({"line":5,"character":4})
+        );
+
+        let fixed = "mod demo\nfn helper(x: i32) -> i32\n  body:\n    return x+1\nfn f(x: i32) -> i32\n  body:\n    return helper(x)\n";
+        send(
+            json!({"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":fixed}]}}),
+        );
+        let published = read(&mut stdout);
+        assert_eq!(published["params"]["diagnostics"], json!([]), "{published}");
+
+        // Hover and go-to-definition on `helper` in the last line.
+        send(
+            json!({"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":uri},"position":{"line":6,"character":12}}}),
+        );
+        let hover = read(&mut stdout);
+        assert!(
+            hover["result"]["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .contains("fn helper(x: i32) -> i32"),
+            "{hover}"
+        );
+        send(
+            json!({"jsonrpc":"2.0","id":3,"method":"textDocument/definition","params":{"textDocument":{"uri":uri},"position":{"line":6,"character":12}}}),
+        );
+        let definition = read(&mut stdout);
+        assert_eq!(
+            definition["result"]["range"]["start"],
+            json!({"line":1,"character":0})
+        );
+
+        send(
+            json!({"jsonrpc":"2.0","id":4,"method":"textDocument/formatting","params":{"textDocument":{"uri":uri},"options":{}}}),
+        );
+        let formatting = read(&mut stdout);
+        let new_text = formatting["result"][0]["newText"].as_str().unwrap();
+        assert!(
+            new_text.contains("\nfn helper(x: i32) -> i32\n") && new_text.contains("return x + 1"),
+            "{new_text}"
+        );
+
+        send(json!({"jsonrpc":"2.0","id":5,"method":"workspace/symbol","params":{}}));
+        assert_eq!(read(&mut stdout)["error"]["code"], -32601);
+
+        send(json!({"jsonrpc":"2.0","id":6,"method":"shutdown"}));
+        assert_eq!(read(&mut stdout)["result"], Value::Null);
+        send(json!({"jsonrpc":"2.0","method":"exit"}));
+        assert_eq!(child.wait().unwrap().code(), Some(0));
+    }
 }

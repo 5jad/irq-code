@@ -1,0 +1,13 @@
+mod is_prime
+
+pub fn is_prime(n: u64) -> bool
+  body:
+    if n < 2:
+      return false
+    let mut i: u64 = 2
+    # `i <= n / i` avoids the overflow that `i * i <= n` would hit near u64::MAX.
+    while i <= n / i:
+      if n % i == 0:
+        return false
+      i = i + 1
+    return true

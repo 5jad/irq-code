@@ -1,0 +1,14 @@
+mod digital_root
+
+pub fn digital_root(n: u64) -> u64
+  ensures: result <= 9
+  body:
+    let mut x: u64 = n
+    while x >= 10:
+      let mut rest: u64 = x
+      let mut sum: u64 = 0
+      while rest > 0:
+        sum = sum + rest % 10
+        rest = rest / 10
+      x = sum
+    return x

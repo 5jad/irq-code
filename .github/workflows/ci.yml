@@ -24,7 +24,24 @@ jobs:
           components: clippy, rustfmt
       - name: Check formatting
         run: cargo fmt --all -- --check
+      - name: Install the Z3 SMT solver (for irq verify tests)
+        if: runner.os == 'Linux'
+        run: python3 -m pip install --quiet z3-solver
       - name: Test workspace and compile-pass/fail fixtures
-        run: cargo test --locked --workspace
+        run: cargo test --locked --workspace --no-fail-fast
       - name: Lint workspace
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Benchmark reference solutions (IRQ, Python, Rust)
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --release --locked -p irq
+          python3 bench/run.py --lang irq --solutions bench/reference/irq
+          python3 bench/run.py --lang python --solutions bench/reference/python
+          python3 bench/run.py --lang rust --solutions bench/reference/rust
+          python3 bench/generate.py --mock --run-id ci
+      - name: Grammar for constrained decoding
+        if: runner.os == 'Linux'
+        run: |
+          python3 -m pip install --quiet lark
+          python3 tools/gen_gbnf.py --check
+          python3 tools/test_grammar.py

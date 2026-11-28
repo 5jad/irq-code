@@ -1,0 +1,21 @@
+mod power
+
+pub fn power(base: i64, exp: i64) -> i64 | err(NegativeExponent, Overflow)
+  body:
+    if exp < 0:
+      return err(NegativeExponent)
+    else if exp == 0 or base == 1:
+      return ok(1)
+    else if base == 0:
+      return ok(0)
+    else if base == -1:
+      if exp % 2 == 0:
+        return ok(1)
+      return ok(-1)
+    # |base| >= 2, so overflow stops the loop after at most 63 steps.
+    let mut acc: i64 = 1
+    let mut i: i64 = 0
+    while i < exp:
+      acc = try checked_mul(acc, base)
+      i = i + 1
+    return ok(acc)
