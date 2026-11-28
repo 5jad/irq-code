@@ -1,0 +1,12 @@
+mod bit_count
+
+pub fn bit_count(n: u64) -> u64
+  body:
+    let mut count: u64 = 0
+    let mut v: u64 = n
+    while v > 0:
+      let rem: u64 = v % 2
+      if rem == 1:
+        count = count + 1
+      v = v / 2
+    return count

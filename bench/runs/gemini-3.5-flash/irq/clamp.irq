@@ -1,0 +1,12 @@
+mod clamp
+
+pub fn clamp(x: i32, low: i32, high: i32) -> i32 | err(InvalidRange)
+  body:
+    if low > high:
+      return err(InvalidRange)
+    else if x < low:
+      return ok(low)
+    else if x > high:
+      return ok(high)
+    else:
+      return ok(x)

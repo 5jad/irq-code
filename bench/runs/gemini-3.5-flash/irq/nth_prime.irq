@@ -1,0 +1,29 @@
+mod nth_prime
+
+pub fn nth_prime(n: u32) -> u32 | err(InvalidInput)
+  body:
+    if n == 0:
+      return err(InvalidInput)
+
+    let mut primes: list<u32> = [2]
+    let mut candidate: u32 = 3
+    let mut count: u32 = 1
+    let mut last_prime: u32 = 2
+
+    while count < n:
+      let mut is_prime: bool = true
+      let cand_u64: u64 = to_u64(candidate)
+      for p in primes:
+        let p_u64: u64 = to_u64(p)
+        if p_u64 * p_u64 > cand_u64:
+          break
+        if candidate % p == 0:
+          is_prime = false
+          break
+      if is_prime:
+        primes = push(primes, candidate)
+        last_prime = candidate
+        count = count + 1
+      candidate = candidate + 2
+
+    return ok(last_prime)

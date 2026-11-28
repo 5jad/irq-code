@@ -1,0 +1,9 @@
+mod abs_value
+
+pub fn abs_value(x: i32) -> i32 | err(Overflow)
+  body:
+    if x >= 0:
+      return ok(x)
+    else:
+      let res: i32 = try checked_sub(0, x)
+      return ok(res)

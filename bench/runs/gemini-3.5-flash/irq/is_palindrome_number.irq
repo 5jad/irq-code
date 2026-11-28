@@ -1,0 +1,10 @@
+mod is_palindrome_number
+
+pub fn is_palindrome_number(n: u64) -> bool
+  body:
+    let s: str = to_str(n)
+    let chars: list<str> = split(s, "")
+    let mut rev: str = ""
+    for c in chars:
+      rev = c + rev
+    return s == rev

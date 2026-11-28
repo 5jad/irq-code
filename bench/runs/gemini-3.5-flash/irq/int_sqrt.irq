@@ -1,0 +1,16 @@
+mod int_sqrt
+
+pub fn int_sqrt(n: u64) -> u64
+  body:
+    let mut low: u64 = 0
+    let mut high: u64 = 4294967295
+    let mut ans: u64 = 0
+    while low <= high:
+      let mid: u64 = low + (high - low) / 2
+      let sq: u64 = mid * mid
+      if sq <= n:
+        ans = mid
+        low = mid + 1
+      else:
+        high = mid - 1
+    return ans

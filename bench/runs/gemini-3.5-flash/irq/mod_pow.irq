@@ -1,0 +1,20 @@
+mod mod_pow
+
+pub fn mod_pow(base: u64, exp: u64, modulus: u64) -> u64 | err(InvalidModulus)
+  body:
+    if modulus == 0 or modulus > 4294967296:
+      return err(InvalidModulus)
+    if modulus == 1:
+      return ok(0)
+
+    let mut result: u64 = 1
+    let mut b: u64 = base % modulus
+    let mut e: u64 = exp
+
+    while e > 0:
+      if e % 2 == 1:
+        result = (result * b) % modulus
+      b = (b * b) % modulus
+      e = e / 2
+
+    return ok(result)

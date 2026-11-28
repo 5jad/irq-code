@@ -1,0 +1,32 @@
+mod sort_list
+
+pub fn sort_list(xs: list<i32>) -> list<i32>
+  body:
+    let n: u64 = len(xs)
+    if n <= 1:
+      return xs
+    let mid_idx: u64 = n / 2
+    let mut pivot: i32 = 0
+    let mut idx: u64 = 0
+    for x in xs:
+      if idx == mid_idx:
+        pivot = x
+      idx = idx + 1
+    let mut less: list<i32> = []
+    let mut equal: list<i32> = []
+    let mut greater: list<i32> = []
+    for x in xs:
+      if x < pivot:
+        less = push(less, x)
+      else if x == pivot:
+        equal = push(equal, x)
+      else:
+        greater = push(greater, x)
+    let sorted_less: list<i32> = sort_list(less)
+    let sorted_greater: list<i32> = sort_list(greater)
+    let mut res: list<i32> = sorted_less
+    for x in equal:
+      res = push(res, x)
+    for x in sorted_greater:
+      res = push(res, x)
+    return res

@@ -1,0 +1,18 @@
+mod power
+
+pub fn power(base: i64, exp: i64) -> i64 | err(NegativeExponent, Overflow)
+  body:
+    if exp < 0:
+      return err(NegativeExponent)
+    if exp == 0:
+      return ok(1)
+    let mut b: i64 = base
+    let mut e: i64 = exp
+    let mut res: i64 = 1
+    while e > 0:
+      if e % 2 != 0:
+        res = try checked_mul(res, b)
+      e = e / 2
+      if e > 0:
+        b = try checked_mul(b, b)
+    return ok(res)
