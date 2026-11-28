@@ -3,6 +3,15 @@
 Versions before 1.0 may change the language; each entry links the normative change.
 The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
+## Unreleased
+
+- Documentation: a complete language guide for programmers and AI models
+  (`docs/guide.md`), a rewritten English `README.md` and an Arabic `README.ar.md`.
+  Every complete IRQ program in them is compiled by the test suite.
+- `irq check` / `irq check-project` report the checks that really run (effects,
+  capabilities, bounds proofs, control flow); the old output listed effects, `for`
+  and `break` as unchecked.
+
 ## 0.8.0 — 2026-11-27
 
 - `irq verify`: SMT-based contract verification (proven / refuted with a

@@ -1610,7 +1610,7 @@ fn infer(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, Strin
                         Ok(l)
                     } else {
                         Err(format!(
-                            "arithmetic operands must have the same integer type, found `{l}` and `{r}"
+                            "arithmetic operands must have the same integer type, found `{l}` and `{r}`"
                         ))
                     }
                 }

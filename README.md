@@ -1,105 +1,255 @@
+<div align="center">
+
 # IRQ
 
-لغة برمجة موجّهة للكود الذي تولّده نماذج الذكاء الاصطناعي، مع فحص صريح للأنواع والأخطاء والآثار الجانبية.
+**A small, strict programming language built so that AI-written code is easy to check and
+hard to get silently wrong.**
 
-## القرار المعماري
+[![CI](https://github.com/5jad/irq-code/actions/workflows/ci.yml/badge.svg)](https://github.com/5jad/irq-code/actions/workflows/ci.yml)
+![version](https://img.shields.io/badge/version-0.8.0-blue)
+![rust](https://img.shields.io/badge/rust-1.88%2B-orange)
+![unsafe](https://img.shields.io/badge/unsafe-forbidden-success)
+![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-lightgrey)
 
-- تنفيذ المترجم والأدوات بلغة Rust.
-- تبقى دلالة IRQ مستقلة عن Rust؛ لا تعتبر IRQ مجرد صياغة بديلة له.
-- في المرحلة الأولى، يمكن توليد Rust كـ backend مؤقت للاستفادة من النظام البيئي والتحسينات.
-- تثبت واجهات AST وHIR وIR قبل إضافة backend أصلي مثل Cranelift أو LLVM.
+[**Language guide**](docs/guide.md) ·
+[Specification](docs/spec.md) ·
+[Guide for AI models](docs/llm/irq-llm-guide.md) ·
+[Benchmark](bench/README.md) ·
+[العربية](README.ar.md)
 
-## مراحل المترجم
+</div>
 
-`source -> lexer -> parser -> AST -> name/type/result/contract checks -> typed HIR -> Rust backend -> rustc`
-
-الـRust backend يولّد الكود من typed HIR. العقود (`requires`/`ensures`) تُفرض وقت التشغيل، لكنها لا تُثبت ساكناً.
-
-## ما الجديد في IRQ 0.2 إلى 0.7
+---
 
 ```irq
-mod demo
+mod bank
 
-pub fn parse_digit(code: u32) -> u32 | err(NotADigit)
+pub fn withdraw(balance: u64, amount: u64) -> u64 | err(InsufficientFunds)
+  requires: amount > 0
+  ensures: result < balance
   body:
-    if code >= 48 and code <= 57:
-      return ok(code - 48)
-    else:
-      return err(NotADigit)
-
-pub fn clamp(value: i32, low: i32, high: i32) -> i32
-  requires: low <= high
-  ensures: result >= low and result <= high
-  body:
-    if value < low:
-      return low
-    else:
-      if value > high:
-        return high
-      else:
-        return value
+    if amount > balance:
+      return err(InsufficientFunds)
+    return ok(balance - amount)
 ```
 
-- أخطاء صريحة `T | err(...)` مع `ok`، `err`، `try`، و`match` شامل. يرفض المترجم أي نتيجة قابلة للفشل لم تُعالج.
-- أدوات المطور: `irq fmt` يحفظ التعليقات، و`irq lsp` لمحررات VS Code وNeovim وHelix ([`docs/editors.md`](docs/editors.md)).
-- `irq interpret` يشغّل البرامج بمفسّر مرجعي مستقل بلا `rustc`. واختبار تفاضلي يثبت أن الكود المولّد يطابقه على آلاف المدخلات.
-- `irq verify` يثبت العقود رياضياً بـZ3 (`proven`)، أو يعطي مثالاً مضاداً حقيقياً (`refuted`)، أو يقول `unknown` مع السبب. انظر `examples/verified.irq`.
-- ملفات عبر قدرة `Dir` يمنحها المضيف: لا مسارات مطلقة، ولا `..`، ولا روابط رمزية. `reads: fs`/`writes: fs` مفروضة على كل استدعاء. حدود الحماية موثقة في [`docs/threat-model.md`](docs/threat-model.md).
-- مشاريع متعددة الملفات: `use geo` ثم `geo.Point(x: 1, y: 2)` و`math.add(...)`، مع خصوصية `pub` وكشف دورات الاستيراد. `irq run-project examples/project app demo`.
-- parser على tokens يعرض كل الأخطاء المستقلة دفعة واحدة، ويحدد موقع الجملة بالضبط.
-- `struct` بدلالة القيمة (`Point(x: 1, y: 2)`، `p.x = 3`)، و`continue`، وقوائم متداخلة، وإثبات الحدود داخل `while i < len(xs)`.
-- grammar GBNF مختبرة لـconstrained decoding (`docs/llm/irq.gbnf`)، و`irq fix` يطبق الإصلاحات الآلية من التشخيصات.
-- قوائم `list<T>` و`for x in xs:`، ودوال نصوص (`split`, `slice`, `parse_i64`...)، و`+` لدمج النصوص.
-- `else if`، و`else` اختياري، و`break`، وتحويلات صريحة `to_u64(x)` (التي قد تخسر بيانات تحتاج `try`). أخطاء الفاحص تشير إلى سطر الجملة نفسها.
-- `checked_add/sub/mul/div/rem` لاسترداد الفيضان. العمليات العادية تتوقف بـtrap بدل الالتفاف الصامت.
-- عقود تُفرض وقت التشغيل، وأقسام التوقيع اختيارية ما عدا `body:`.
-- `irq run file.irq fn args...` يشغّل الدالة ويطبع JSON. `irq prompt` يطبع دليل كتابة IRQ للنماذج.
-- benchmark في [`bench/`](bench/README.md) لقياس هل تكتب النماذج IRQ أصح من Python وRust. **هذا هو السؤال الذي يقرر مستقبل المشروع.**
+```console
+$ irq run bank.irq withdraw 100 30
+{"status":"ok","value":70}
+$ irq run bank.irq withdraw 100 300
+{"status":"err","error":"InsufficientFunds"}
+$ irq run bank.irq withdraw 100 0
+{"status":"trap","trap":"ContractViolation"}
+$ irq verify bank.irq     # the `ensures` holds for every input, proven by Z3
+{"status":"ok","kind":"verify","solver":true,"functions":[{"function":"withdraw","obligations":1,"verdict":"proven"}]}
+```
 
-## وثائق التصميم والبحث
+## Why IRQ
 
-- **[المواصفة المرجعية الموحدة](docs/spec.md)**، و[CHANGELOG](CHANGELOG.md)، و[الطريق إلى 1.0](docs/release-1.0.md)
-- [خارطة المراحل](TODO.md)
-- [تغييرات IRQ 0.2](docs/irq-0.2-changes.md)، وهي تعدّل [المواصفة المعيارية لـIRQ 0.1](docs/irq-0.1-language-spec.md)
-- [دليل IRQ للنماذج](docs/llm/irq-llm-guide.md)
-- [قواعد EBNF للـsubset المنفذ](docs/implemented-subset.ebnf)
-- [سجل القرارات](docs/decisions.md)
-- [بحث أخطاء الكود المولّد ومخاطره](docs/ai-code-risk-research.md)
-- [عقد كتابة IRQ بواسطة نماذج AI](docs/ai-authoring-contract.md)
-- [المعمارية](docs/architecture.md)، [HIR والملكية](docs/hir-and-ownership.md)، [صيغة المشروع](docs/project-format.md)، [سياسة التبعيات](docs/dependency-policy.md)، [JSON Schema للتشخيصات](docs/diagnostic.schema.json)
+Language models write code fast, but the bugs they write are quiet ones: an unhandled
+`None`, an integer that wraps around, a file path that escapes its folder, an error that
+nobody checked. IRQ is designed so that **these mistakes either do not compile or stop the
+program loudly**, and so that a model can repair its own code by reading the compiler's
+answer.
 
-## بناء المشروع
+| | IRQ |
+| --- | --- |
+| **Errors are part of the type** | `-> u32 \| err(NotADigit)`. A call that can fail cannot be used until it is handled with `try` or `match`. There are no exceptions and no `null`. |
+| **Arithmetic never wraps** | Overflow, division by zero and out-of-bounds stop the program with a trap. `checked_add` and friends turn overflow into an ordinary error when it is expected. |
+| **Contracts that run and can be proven** | `requires` / `ensures` are checked at run time, and `irq verify` proves them for all inputs with Z3, or prints a real counterexample. |
+| **No ambient authority** | Files are reachable only through a `Dir` capability handed in by the host, and `reads: fs` / `writes: fs` are enforced across the call graph. |
+| **Everything is a value** | Lists, strings and structs are copied on assignment: no aliasing, no references, no shared mutable state. |
+| **One way to write it** | Explicit types on every `let`, one loop per purpose, one canonical format (`irq fmt`). |
+| **Built for machines too** | Every command prints JSON with stable error codes, exact byte spans and machine-applicable fixes (`irq fix`). A GBNF grammar enables constrained decoding. |
+
+> IRQ is an experiment with a measurable question: **do models write more correct code in
+> IRQ than in Python or Rust?** The [benchmark](bench/README.md) that answers it (35 tasks,
+> 260 edge-case tests, reference solutions in all three languages) is ready; the first run
+> against real models is the gate for 1.0.
+
+## Quick start
+
+You need [Rust 1.88+](https://rustup.rs). Z3 is optional (only for `irq verify`).
 
 ```sh
-cargo build --workspace
+git clone https://github.com/5jad/irq-code.git
+cd irq-code
+cargo install --locked --path crates/irq-cli     # installs the `irq` command
+```
+
+Write `hello.irq`:
+
+```irq
+mod hello
+
+pub fn greet(name: str) -> str
+  body:
+    return "Hello, " + name + "!"
+```
+
+```sh
+irq check hello.irq                # {"status":"ok",...}
+irq run hello.irq greet World      # {"status":"ok","value":"Hello, World!"}
+irq interpret hello.irq greet IRQ  # same, on the reference interpreter (no rustc)
+```
+
+Then read the **[language guide](docs/guide.md)**: it covers every feature with tested
+examples, the full toolchain, every error code, common mistakes and a cookbook.
+
+## A tour in one file
+
+```irq
+mod tour
+
+pub struct Item
+  name: str
+  price: u64
+
+pub fn total(items: list<Item>) -> u64 | err(Overflow)
+  body:
+    let mut sum: u64 = 0
+    for item in items:
+      sum = try checked_add(sum, item.price)
+    return ok(sum)
+
+pub fn parse_price(text: str) -> u64 | err(InvalidNumber, Overflow)
+  body:
+    let n: i64 = try parse_i64(text)
+    return ok(try to_u64(n))
+
+pub fn cheapest(items: list<Item>) -> str | err(NotFound)
+  body:
+    match get(items, 0):
+      ok(first):
+        let mut best: Item = first
+        for item in items:
+          if item.price < best.price:
+            best = item
+        return ok(best.name)
+      err(empty):
+        return err(NotFound)
+
+pub fn demo() -> u64 | err(Overflow)
+  body:
+    let mut cart: list<Item> = []
+    cart = push(cart, Item(name: "tea", price: 3))
+    cart = push(cart, Item(name: "book", price: 12))
+    return ok(try total(cart))
+```
+
+- `try` passes an error up to the caller; `match` handles each outcome.
+- `get` can fail with `OutOfBounds`, so it needs `try` or `match`. Inside
+  `while i < len(xs):` the compiler proves the index is valid and neither is needed.
+- `to_u64` from a signed number can lose data, so it is fallible too.
+
+## Toolchain
+
+| Command | Purpose |
+| --- | --- |
+| `irq check file.irq` | Type-check one module, JSON diagnostics |
+| `irq check-project dir` | Check a multi-module project (`irq.toml`) |
+| `irq run file.irq fn args...` | Compile through Rust and run a function |
+| `irq interpret file.irq fn args...` | Run on the reference interpreter |
+| `irq run-project dir module fn args...` | Run a function of a project |
+| `irq verify file.irq` | Prove contracts with Z3: `proven` / `refuted` + counterexample / `unknown` |
+| `irq fmt file.irq` | Canonical formatting (keeps comments) |
+| `irq fix file.irq` | Apply the machine fixes from the diagnostics |
+| `irq lsp` | Language server: diagnostics, formatting, go to definition, hover |
+| `irq prompt` | Print the compact guide to put in a model's prompt |
+| `irq emit-rust file.irq`, `irq build file.irq out.rlib` | Inspect or build the generated Rust |
+
+Results are one JSON line, with exit codes `0` ok, `1` declared error or compile error,
+`2` usage error, `3` trap, `4` timeout. Details in the
+[guide, §19](docs/guide.md#19-toolchain-reference). Editor setup for Helix, Neovim and VS
+Code: [`docs/editors.md`](docs/editors.md).
+
+## For AI agents
+
+- Put the output of `irq prompt` ([`docs/llm/irq-llm-guide.md`](docs/llm/irq-llm-guide.md))
+  in the system prompt. It describes the whole language in about 200 lines.
+- Constrain decoding with [`docs/llm/irq.gbnf`](docs/llm/irq.gbnf) (llama.cpp format; tested
+  to accept every program the compiler accepts).
+- Loop: generate → `irq check` → read `diagnostics` (or run `irq fix`) → repeat → `irq run`
+  / `irq verify`.
+- The checklist of rules is in [the guide, §23](docs/guide.md#23-rules-for-ai-code-generators).
+
+## How it works
+
+```text
+source → lexer → parser → AST → checker (types, errors, effects, contracts) → typed HIR
+                                                                               ├→ Rust backend → rustc → native
+                                                                               ├→ reference interpreter
+                                                                               └→ SMT encoding → Z3 (irq verify)
+```
+
+| Crate | Role |
+| --- | --- |
+| `irq-lexer`, `irq-parser` | Tokens with exact spans; error-recovering parser; formatter |
+| `irq-check`, `irq-hir` | Type, error, effect and flow checking; typed HIR |
+| `irq-codegen-rust` | Rust code generation and the runtime (checked arithmetic, `Dir`) |
+| `irq-interp` | Reference interpreter that defines the semantics |
+| `irq-verify` | Contract verification through SMT-LIB 2 |
+| `irq-project`, `irq-diagnostics`, `irq-cli` | Projects, JSON diagnostics, the `irq` command and LSP |
+
+The compiler has no runtime dependencies beyond the Rust standard library (plus
+`serde_json` in the CLI), and every crate is `#![forbid(unsafe_code)]`.
+
+**How it is tested:** 160+ tests, run on Linux, macOS and Windows in CI. They include:
+
+- differential testing of the Rust backend against the interpreter on thousands of random
+  inputs;
+- differential testing of the parser against the previous parser;
+- formatter meaning-preservation and idempotence on mutated programs;
+- verifier counterexamples replayed at run time;
+- grammar fuzzing of the GBNF;
+- a check that every example in the documentation compiles.
+
+## Status
+
+IRQ is **pre-1.0 (0.8)**. The language may still change; changes are recorded in
+[`CHANGELOG.md`](CHANGELOG.md).
+
+- **Works today:** everything described in the [guide](docs/guide.md): integers, `bool`,
+  `str`, lists, structs, modules, explicit errors, contracts, file capabilities, static
+  verification of loop-free code, formatter, LSP.
+- **Not yet:** floating point, maps, enums, generics, closures, standard input/output,
+  network, loop invariants in `irq verify`. See the [roadmap](TODO.md) and
+  [the road to 1.0](docs/release-1.0.md).
+- **Security model:** file access is confined at the language level, not by an OS sandbox.
+  Read [`docs/threat-model.md`](docs/threat-model.md) and [`SECURITY.md`](SECURITY.md).
+
+## Documentation
+
+| Document | Contents |
+| --- | --- |
+| [Language guide](docs/guide.md) | Learn and use IRQ: every feature, the tools, errors, cookbook |
+| [Specification](docs/spec.md) | Condensed normative reference (Arabic) |
+| [Guide for AI models](docs/llm/irq-llm-guide.md) | Compact prompt (`irq prompt`) |
+| [Grammar (EBNF)](docs/implemented-subset.ebnf) · [GBNF](docs/llm/irq.gbnf) | Formal syntax |
+| [Diagnostics schema](docs/diagnostic.schema.json) | JSON Schema of compiler output |
+| [Project format](docs/project-format.md) | `irq.toml` |
+| [Threat model](docs/threat-model.md) | What the file capability does and does not guarantee |
+| [Design decisions](docs/decisions.md) · [Architecture](docs/architecture.md) | Why things are the way they are |
+| [Research](docs/ai-code-risk-research.md) | The AI-code failure modes IRQ targets |
+
+## Contributing
+
+```sh
+cargo fmt --all -- --check
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
-cargo run -p irq -- check examples/hello.irq
-cargo run -p irq -- check-project ./my-project
-cargo run -p irq -- check examples/if_mixed_return.irq
-cargo run -p irq -- check examples/integer_boundaries.irq
-cargo run -p irq -- check examples/strings.irq
-cargo run -p irq -- check examples/results.irq
-cargo run -p irq -- run examples/results.irq safe_mul 18446744073709551615 2
-cargo run -p irq -- prompt
-python3 bench/run.py --lang irq --solutions bench/reference/irq
-cargo run -p irq -- check examples/while_count.irq
-cargo run -p irq -- fmt examples/hello.irq > /tmp/hello.formatted.irq
-cargo run -p irq -- emit-rust examples/checked_arithmetic.irq > /tmp/checked_arithmetic.rs
-rustc --crate-type lib /tmp/checked_arithmetic.rs -o /tmp/libchecked_arithmetic.rlib
-cargo run -p irq -- emit-rust examples/strings.irq > /tmp/strings.rs
-rustc --crate-type lib /tmp/strings.rs -o /tmp/libstrings.rlib
-cargo run -p irq -- build examples/checked_arithmetic.irq /tmp/libchecked_arithmetic.rlib
+python3 bench/run.py --lang irq --solutions bench/reference/irq   # after cargo build --release
 ```
 
-## الحالة الحالية
+A language change needs, in the same pull request:
 
-- المترجم ينفذ IRQ 0.7 كما في `docs/implemented-subset.ebnf`. لا توجد بعد: enums، maps، IO، أو إثبات ساكن للعقود.
-- الحد الأدنى لإصدار Rust هو 1.88.0. لا توجد تبعيات وقت تشغيل للمترجم.
-- إعداد CI موجود، لكن نجاح runners البعيدة لم يُثبت بعد.
-- **لا يثبت المترجم صحة العقود.** العقود فحوص وقت تشغيل فقط. آثار الملفات مفروضة، والوصول محصور بالمجلد الممنوح، لكن هذا ليس sandbox على مستوى نظام التشغيل (انظر threat-model).
+- the specification updated;
+- tests for both the accepted and the rejected forms;
+- agreement between the interpreter and the Rust backend.
 
-```sh
-cargo run -p irq -- run examples/results.irq two_digits 52 55
-# {"status":"ok","value":47}
-```
+The roadmap is [`TODO.md`](TODO.md).
+
+## License
+
+Licensed under either the MIT license or the Apache License 2.0, at your option, as declared
+in [`Cargo.toml`](Cargo.toml).
