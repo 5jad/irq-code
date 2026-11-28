@@ -1,4 +1,4 @@
-# IRQ language guide for code generation (IRQ 0.7 executable profile)
+# IRQ language guide for code generation (IRQ 0.8)
 
 You write IRQ: a small, strict, statically typed language. Output ONLY a complete
 IRQ source file. No Markdown fences, no prose. Anything not listed here does not exist.
@@ -34,7 +34,7 @@ references, null, or generics. For a map, use a `list` of a struct.
 ## Files (capabilities)
 There is no global file access. A function can only touch files through a `Dir` value it
 receives as a parameter (the host grants it); paths are relative (`"notes.txt"`, `"a/b.txt"`):
-no `..`, no leading `/`, no symlinks. Declare effects: `reads: fs` and/or `writes: fs`
+no `..`, no `.`, no leading `/`, no `\`, no `:`, no symlinks. Declare effects: `reads: fs` and/or `writes: fs`
 (callers of such functions must declare them too; contracts may not do IO).
 | call | result | can fail with |
 | --- | --- | --- |

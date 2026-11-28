@@ -47,7 +47,7 @@ fn main() -> ExitCode {
             Ok((project, _)) => {
                 let imports: usize = project.modules.iter().map(|m| m.module.uses.len()).sum();
                 println!(
-                    "{{\"status\":\"ok\",\"kind\":\"project_check\",\"phase\":\"project\",\"package\":{:?},\"modules\":{},\"imports\":{imports},\"checks\":[\"imports\",\"import_cycles\",\"privacy\",\"cross_module_types\"],\"not_checked\":[\"contract_proofs\",\"effects\"]}}",
+                    "{{\"status\":\"ok\",\"kind\":\"project_check\",\"phase\":\"project\",\"package\":{:?},\"modules\":{},\"imports\":{imports},\"checks\":[\"imports\",\"import_cycles\",\"privacy\",\"cross_module_types\",\"effects\"],\"not_checked\":[\"contract_proofs (run irq verify)\",\"termination\"]}}",
                     project.manifest.name,
                     project.modules.len()
                 );
@@ -231,7 +231,7 @@ fn main() -> ExitCode {
         "run" => run_function(&hir, &args[3], &args[4..], &sources),
         _ => {
             println!(
-                "{{\"status\":\"ok\",\"phase\":\"mvp_subset\",\"checks\":[\"syntax_subset\",\"scalar_types\",\"immutability\",\"return_types\",\"if_else_flow\",\"while_subset\",\"constant_zero_division\",\"constant_integer_range\",\"explicit_results\",\"exhaustive_match\",\"error_propagation\",\"contract_typing\",\"typed_hir_lowering\"],\"not_checked\":[\"contract_proofs\",\"effects\",\"for_loops\",\"break\",\"loop_invariants\",\"general_dataflow\",\"ownership_and_borrowing\",\"multi_module_resolution\"],\"backend\":\"rust_subset_available_via_emit-rust_and_build\",\"generated_runtime_guards\":[\"integer_overflow\",\"division_by_zero\",\"requires\",\"ensures\"],\"module\":{:?},\"functions\":{}}}",
+                "{{\"status\":\"ok\",\"phase\":\"module\",\"checks\":[\"syntax\",\"types\",\"immutability\",\"return_paths\",\"control_flow\",\"constant_zero_division\",\"constant_integer_range\",\"explicit_results\",\"exhaustive_match\",\"error_propagation\",\"contract_typing\",\"effects\",\"capabilities\",\"bounds_proofs\",\"typed_hir_lowering\"],\"not_checked\":[\"contract_proofs (run irq verify)\",\"termination\",\"multi_module_resolution (run irq check-project)\"],\"backend\":\"rust\",\"generated_runtime_guards\":[\"integer_overflow\",\"division_by_zero\",\"out_of_bounds\",\"requires\",\"ensures\"],\"module\":{:?},\"functions\":{}}}",
                 module.name,
                 module.functions.len()
             );
