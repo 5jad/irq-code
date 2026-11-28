@@ -333,8 +333,29 @@ impl Parser {
 // ------------------------------------------------------------------ decoding
 
 /// Decodes `text` as a value of `ty`; `None` means `InvalidData`.
-pub fn decode(text: &str, ty: &Type, module: &Module) -> Option<Value> {
-    from_json(&parse(text)?, ty, module)
+pub fn decode(text: &str, ty: &Type, module: &Module, modules: &[Module]) -> Option<Value> {
+    from_json(&parse(text)?, ty, &Scope { module, modules })
+}
+
+/// Where type names resolve: the current module, then qualified names among all.
+#[derive(Clone, Copy)]
+struct Scope<'m> {
+    module: &'m Module,
+    modules: &'m [Module],
+}
+
+impl<'m> Scope<'m> {
+    /// The module that declares `name`, as a scope, and the name inside it.
+    fn of<'n>(self, name: &'n str) -> Option<(Scope<'m>, &'n str)> {
+        let (module, local) = crate::resolve(self.modules, self.module, name)?;
+        Some((
+            Scope {
+                module,
+                modules: self.modules,
+            },
+            local,
+        ))
+    }
 }
 
 fn integer(text: &str, ty: &Type) -> Option<Value> {
@@ -366,7 +387,7 @@ fn fields_of(name: &str, module: &Module) -> Option<Vec<(String, Type)>> {
         .clone()
 }
 
-fn from_json(json: &Json, ty: &Type, module: &Module) -> Option<Value> {
+fn from_json(json: &Json, ty: &Type, scope: &Scope) -> Option<Value> {
     match (ty, json) {
         (Type::I32 | Type::I64 | Type::U32 | Type::U64, Json::Int(text)) => integer(text, ty),
         (Type::Bool, Json::Bool(b)) => Some(Value::Bool(*b)),
@@ -374,12 +395,12 @@ fn from_json(json: &Json, ty: &Type, module: &Module) -> Option<Value> {
         (Type::List(elem), Json::Arr(items)) => Some(Value::List(
             items
                 .iter()
-                .map(|item| from_json(item, elem, module))
+                .map(|item| from_json(item, elem, scope))
                 .collect::<Option<_>>()?,
         )),
         (Type::Opt(_), Json::Null) => Some(Value::Opt(None)),
         (Type::Opt(inner), other) => {
-            Some(Value::Opt(Some(Box::new(from_json(other, inner, module)?))))
+            Some(Value::Opt(Some(Box::new(from_json(other, inner, scope)?))))
         }
         (Type::Map(key, value), Json::Obj(entries)) => {
             let mut map: Vec<(Value, Value)> = Vec::new();
@@ -396,13 +417,15 @@ fn from_json(json: &Json, ty: &Type, module: &Module) -> Option<Value> {
                         integer(k, int)?
                     }
                 };
-                let value = from_json(v, value, module)?;
+                let value = from_json(v, value, scope)?;
                 crate::map_put(&mut map, key, value);
             }
             Some(Value::Map(map))
         }
         (Type::Struct(name), Json::Obj(entries)) => {
-            let fields = fields_of(name, module)?;
+            let (scope, local) = scope.of(name)?;
+            let scope = &scope;
+            let fields = fields_of(local, scope.module)?;
             if entries
                 .iter()
                 .any(|(k, _)| !fields.iter().any(|(f, _)| f == k))
@@ -413,7 +436,7 @@ fn from_json(json: &Json, ty: &Type, module: &Module) -> Option<Value> {
                 .iter()
                 .map(|(field, field_ty)| {
                     let value = match entries.iter().find(|(k, _)| k == field) {
-                        Some((_, v)) => from_json(v, field_ty, module)?,
+                        Some((_, v)) => from_json(v, field_ty, scope)?,
                         None if matches!(field_ty, Type::Opt(_)) => Value::Opt(None),
                         None => return None,
                     };
@@ -423,7 +446,9 @@ fn from_json(json: &Json, ty: &Type, module: &Module) -> Option<Value> {
             Some(Value::Struct(values))
         }
         (Type::Enum(name), json) => {
-            let def = module.enums.iter().find(|e| &e.name == name)?;
+            let (scope, local) = scope.of(name)?;
+            let scope = &scope;
+            let def = scope.module.enums.iter().find(|e| e.name == local)?;
             match json {
                 Json::Str(variant) => def
                     .variants
@@ -440,8 +465,8 @@ fn from_json(json: &Json, ty: &Type, module: &Module) -> Option<Value> {
                         .find(|(v, fields)| v == variant && fields.is_some())?;
                     let payload = from_json(
                         inner,
-                        &Type::Struct(irq_ast::payload_type(name, variant)),
-                        module,
+                        &Type::Struct(irq_ast::payload_type(local, variant)),
+                        scope,
                     )?;
                     Some(Value::Enum {
                         variant: variant.clone(),

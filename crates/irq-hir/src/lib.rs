@@ -1200,6 +1200,109 @@ fn expression_type(
     }
 }
 
+/// The user functions a function calls directly (contracts included), in first-
+/// call order, each once. Names are as written: `helper` or `products.find`.
+pub fn callees(function: &Function) -> Vec<String> {
+    fn expr(e: &Expression, out: &mut Vec<String>) {
+        match &e.kind {
+            ExpressionKind::Unit
+            | ExpressionKind::Integer(_)
+            | ExpressionKind::Boolean(_)
+            | ExpressionKind::String(_)
+            | ExpressionKind::Local(_)
+            | ExpressionKind::None => {}
+            ExpressionKind::Call {
+                callee, arguments, ..
+            } => {
+                if !out.contains(callee) {
+                    out.push(callee.clone());
+                }
+                arguments.iter().for_each(|a| expr(a, out));
+            }
+            ExpressionKind::Builtin { left, right, .. }
+            | ExpressionKind::Binary { left, right, .. } => {
+                expr(left, out);
+                expr(right, out);
+            }
+            ExpressionKind::Try(value)
+            | ExpressionKind::Some(value)
+            | ExpressionKind::Field { value, .. }
+            | ExpressionKind::Convert { value, .. }
+            | ExpressionKind::Unary { value, .. } => expr(value, out),
+            ExpressionKind::List(items) | ExpressionKind::Intrinsic { args: items, .. } => {
+                items.iter().for_each(|i| expr(i, out));
+            }
+            ExpressionKind::Map(entries) => {
+                for (k, v) in entries {
+                    expr(k, out);
+                    expr(v, out);
+                }
+            }
+            ExpressionKind::Variant { fields, .. } => {
+                for (_, v) in fields.iter().flatten() {
+                    expr(v, out);
+                }
+            }
+            ExpressionKind::Construct { fields, .. } => {
+                fields.iter().for_each(|(_, v)| expr(v, out));
+            }
+        }
+    }
+    fn block(body: &[Statement], out: &mut Vec<String>) {
+        for s in body {
+            match s {
+                Statement::Let { value, .. }
+                | Statement::Assign { value, .. }
+                | Statement::SetField { value, .. }
+                | Statement::Return(value)
+                | Statement::ReturnOk(value)
+                | Statement::Expr(value) => expr(value, out),
+                Statement::ReturnErr(_) | Statement::Break | Statement::Continue => {}
+                Statement::Match {
+                    scrutinee,
+                    ok_body,
+                    err_body,
+                    ..
+                } => {
+                    expr(scrutinee, out);
+                    block(ok_body, out);
+                    block(err_body, out);
+                }
+                Statement::MatchEnum { scrutinee, arms } => {
+                    expr(scrutinee, out);
+                    arms.iter().for_each(|a| block(&a.body, out));
+                }
+                Statement::If {
+                    condition,
+                    then_body,
+                    else_body,
+                } => {
+                    expr(condition, out);
+                    block(then_body, out);
+                    block(else_body, out);
+                }
+                Statement::While { condition, body } => {
+                    expr(condition, out);
+                    block(body, out);
+                }
+                Statement::For { iterable, body, .. } => {
+                    expr(iterable, out);
+                    block(body, out);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for contract in [&function.requires, &function.ensures]
+        .into_iter()
+        .flatten()
+    {
+        expr(contract, &mut out);
+    }
+    block(&function.body, &mut out);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

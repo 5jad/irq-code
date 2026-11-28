@@ -969,7 +969,7 @@ fn web_command(args: &[String]) -> ExitCode {
             &[Diagnostic::error(
                 codes::INVALID_USAGE,
                 "usage_error",
-                "usage: irq web check <app> | irq web routes <app> | irq web build <app> <output> | irq web serve <app> [--port N] [--host ADDRESS]",
+                "usage: irq web check <app> | irq web routes <app> | irq web build <app> <output> | irq web serve <app> [--port N] [--host ADDRESS] | irq web dev <app> [--port N] [--host ADDRESS] | irq web map <app> [feature] | irq web explain <app> <METHOD> <url>",
             )],
             &SourceMap::default(),
         );
@@ -982,12 +982,18 @@ fn web_command(args: &[String]) -> ExitCode {
         "check" | "routes" => args.len() == 4,
         "build" => args.len() == 5,
         "serve" => args.len() >= 4,
+        "dev" => args.len() >= 4,
+        "map" => args.len() == 4 || args.len() == 5,
+        "explain" => args.len() == 6,
         _ => false,
     };
     if !valid {
         return usage();
     }
     let root = Path::new(root);
+    if sub == "dev" {
+        return web_dev(root, &args[4..]).unwrap_or_else(|()| usage());
+    }
     let app = match irq_web::load(root) {
         Ok(app) => app,
         Err(problems) => {
@@ -1008,6 +1014,32 @@ fn web_command(args: &[String]) -> ExitCode {
         "routes" => {
             println!("{}", irq_web::routes_json(&app));
             ExitCode::SUCCESS
+        }
+        "map" | "explain" => {
+            let answer = irq_web::lower(&app).and_then(|modules| {
+                if sub == "map" {
+                    irq_web::map_json(&app, &modules, args.get(4).map(String::as_str))
+                } else {
+                    irq_web::explain_json(&app, &modules, &args[4], &args[5])
+                }
+            });
+            match answer {
+                Ok(json) => {
+                    println!("{json}");
+                    ExitCode::SUCCESS
+                }
+                Err(message) => {
+                    emit_error(
+                        &[Diagnostic::error(
+                            codes::INVALID_USAGE,
+                            "web_error",
+                            message,
+                        )],
+                        &SourceMap::default(),
+                    );
+                    ExitCode::FAILURE
+                }
+            }
         }
         "build" => match web_build(&app, Path::new(&args[4])) {
             Ok(()) => {
@@ -1032,6 +1064,38 @@ fn web_command(args: &[String]) -> ExitCode {
                 Ok(s) if s.success() => ExitCode::SUCCESS,
                 _ => ExitCode::FAILURE,
             }
+        }
+    }
+}
+
+/// `irq web dev`: the interpreter serves the app and reloads it when files change.
+/// Diagnostics go to stdout as JSON (like `irq web check`); the request log and
+/// `listening on ...` go to stderr, as with the built server.
+fn web_dev(root: &Path, options: &[String]) -> Result<ExitCode, ()> {
+    let mut port = None;
+    let mut host = String::from("127.0.0.1");
+    let mut i = 0;
+    while i < options.len() {
+        match (options[i].as_str(), options.get(i + 1)) {
+            ("--port", Some(p)) => port = Some(p.parse().map_err(|_| ())?),
+            ("--host", Some(h)) => host = h.clone(),
+            _ => return Err(()),
+        }
+        i += 2;
+    }
+    let report_root = root.to_owned();
+    let report = move |problems: &[irq_web::WebDiagnostic]| {
+        if problems.is_empty() {
+            eprintln!("{{\"level\":\"info\",\"event\":\"loaded\",\"mode\":\"interpreter\"}}");
+        } else {
+            web_diagnostics(&report_root, problems);
+        }
+    };
+    match irq_web::dev::serve(root, &host, port, report) {
+        Ok(()) => Ok(ExitCode::SUCCESS),
+        Err(problems) => {
+            web_diagnostics(root, &problems);
+            Ok(ExitCode::FAILURE)
         }
     }
 }

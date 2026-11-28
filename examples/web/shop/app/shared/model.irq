@@ -1,0 +1,8 @@
+# Pure rules that any feature may use: no capabilities, no effects, no `use`.
+pub fn within(value: u64, limit: opt<u64>) -> bool
+  body:
+    match limit:
+      some(max):
+        return value <= max
+      none:
+        return true

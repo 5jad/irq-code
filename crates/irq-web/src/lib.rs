@@ -17,6 +17,11 @@
 
 #![forbid(unsafe_code)]
 
+pub mod dev;
+mod map;
+pub use map::{explain_json, map_json};
+#[allow(non_camel_case_types, dead_code, clippy::all)]
+mod http_runtime;
 mod server;
 
 use irq_ast::{EnumDef, Module, Variant};
@@ -28,6 +33,8 @@ pub use server::emit_server;
 
 pub const METHODS: &[&str] = &["get", "post", "put", "patch", "delete"];
 const MAX_FILES: usize = 1024;
+/// The folder of pure types and rules every feature may use.
+const SHARED: &str = "shared";
 const MAX_FILE_BYTES: u64 = 1_048_576;
 
 /// A problem in a web app: a file (relative to the app root), an optional line
@@ -62,9 +69,9 @@ pub enum Input {
     Path(Vec<(String, String)>),
     /// `query: Query` — fields filled from the query string.
     Query(Vec<(String, String)>),
-    /// `payload: Payload` — the request body, decoded as JSON. (`body` is a
-    /// reserved word: the `body:` section.)
-    Payload,
+    /// `payload: Payload` — the request body, decoded as JSON; its fields.
+    /// (`body` is a reserved word: the `body:` section.)
+    Payload(Vec<(String, String)>),
     /// A capability granted by the runtime (`Clock`, `Env`).
     Capability(String),
 }
@@ -345,14 +352,6 @@ pub fn load(root: &Path) -> Result<WebApp, Vec<WebDiagnostic>> {
             ));
             continue;
         }
-        if feature == "shared" {
-            problems.push(WebDiagnostic::web(
-                Some(dir.clone()),
-                None,
-                "`app/shared/` is not supported yet (phase W2.2); keep shared types in a feature for now".into(),
-            ));
-            continue;
-        }
         match build_feature(root, feature, &dir) {
             Ok((f, mut r)) => {
                 features.push(f);
@@ -367,6 +366,16 @@ pub fn load(root: &Path) -> Result<WebApp, Vec<WebDiagnostic>> {
         if let Ok(entries) = std::fs::read_dir(root.join(&dir)) {
             for entry in entries.filter_map(Result::ok) {
                 let file = entry.file_name().to_string_lossy().into_owned();
+                if feature.name == SHARED {
+                    if file != "model.irq" {
+                        problems.push(WebDiagnostic::web(
+                            Some(dir.join(&file)),
+                            None,
+                            "app/shared/ holds only model.irq: pure types and rules that features share".into(),
+                        ));
+                    }
+                    continue;
+                }
                 let allowed = matches!(
                     file.as_str(),
                     "model.irq" | "service.irq" | "errors.irq" | "routes" | "tests.http.toml"
@@ -381,6 +390,7 @@ pub fn load(root: &Path) -> Result<WebApp, Vec<WebDiagnostic>> {
             }
         }
     }
+    check_shared_and_root(&features, &mut problems);
     if !problems.is_empty() {
         return Err(problems);
     }
@@ -419,6 +429,51 @@ pub fn load(root: &Path) -> Result<WebApp, Vec<WebDiagnostic>> {
         })
     } else {
         Err(problems)
+    }
+}
+
+/// `app/shared/` is pure and stands alone; `app/root/` is used by no one.
+fn check_shared_and_root(features: &[Feature], problems: &mut Vec<WebDiagnostic>) {
+    for f in features {
+        for u in &f.module.uses {
+            if u.module == "root" {
+                problems.push(WebDiagnostic::web(
+                    Some(Path::new("app").join(&f.name)),
+                    Some(u.line),
+                    "`root` holds the app's own routes; no feature can use it".into(),
+                ));
+            }
+        }
+        if f.name != SHARED {
+            continue;
+        }
+        let file = Path::new("app").join(SHARED).join("model.irq");
+        for u in &f.module.uses {
+            problems.push(WebDiagnostic::web(
+                Some(file.clone()),
+                Some(u.line),
+                format!(
+                    "`use {}`: shared code uses no feature (features use shared, not the other way)",
+                    u.module
+                ),
+            ));
+        }
+        for function in &f.module.functions {
+            let capability = function
+                .parameters
+                .iter()
+                .find(|p| irq_ast::is_capability(&p.ty));
+            if !function.reads.is_empty() || !function.writes.is_empty() || capability.is_some() {
+                problems.push(WebDiagnostic::web(
+                    Some(file.clone()),
+                    Some(function.line),
+                    format!(
+                        "`fn {}`: shared code is pure: no capabilities and `reads: none`, `writes: none`",
+                        function.name
+                    ),
+                ));
+            }
+        }
     }
 }
 
@@ -587,7 +642,8 @@ fn build_feature(
         }
         let path_struct = module.structs.iter().find(|s| s.name == "Path").cloned();
         let query_struct = module.structs.iter().find(|s| s.name == "Query").cloned();
-        let has_payload = module.structs.iter().any(|s| s.name == "Payload");
+        let payload_struct = module.structs.iter().find(|s| s.name == "Payload").cloned();
+        let has_payload = payload_struct.is_some();
         let path = {
             let mut p = String::new();
             for s in &segments {
@@ -699,7 +755,20 @@ fn build_feature(
                                 .unwrap_or_default(),
                         ),
                     ),
-                    "payload" => ("Payload", Input::Payload),
+                    "payload" => (
+                        "Payload",
+                        Input::Payload(
+                            payload_struct
+                                .as_ref()
+                                .map(|s| {
+                                    s.fields
+                                        .iter()
+                                        .map(|x| (x.name.clone(), x.ty.clone()))
+                                        .collect()
+                                })
+                                .unwrap_or_default(),
+                        ),
+                    ),
                     "clock" => ("Clock", Input::Capability("Clock".into())),
                     "env" => ("Env", Input::Capability("Env".into())),
                     other => {
@@ -973,7 +1042,7 @@ pub fn routes_json(app: &WebApp) -> String {
                             .map(|(n, t)| format!("{n}: {t}"))
                             .collect::<Vec<_>>()
                             .join(", "),
-                        Input::Payload => "Payload".into(),
+                        Input::Payload(_) => "Payload".into(),
                         Input::Capability(c) => c.clone(),
                     };
                     format!("{name:?}:{detail:?}")

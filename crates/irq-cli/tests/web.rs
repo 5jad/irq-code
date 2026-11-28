@@ -37,15 +37,40 @@ impl Drop for Server {
 }
 
 fn start(binary: &Path) -> Server {
-    let mut child = Command::new(binary)
-        .args(["--port", "0"])
+    let mut command = Command::new(binary);
+    command.args(["--port", "0"]);
+    launch(command)
+}
+
+/// `irq web dev <app> --port 0`: the interpreter serves the app.
+fn start_dev(app: &Path) -> Server {
+    let mut command = irq();
+    command.args(["web", "dev"]).arg(app).args(["--port", "0"]);
+    launch(command)
+}
+
+fn launch(mut command: Command) -> Server {
+    let mut child = command
+        .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
+    let mut reader = BufReader::new(child.stderr.take().unwrap());
     let mut first = String::new();
-    BufReader::new(child.stderr.as_mut().unwrap())
-        .read_line(&mut first)
-        .unwrap();
+    loop {
+        first.clear();
+        assert!(reader.read_line(&mut first).unwrap() > 0, "server exited");
+        if first.starts_with("listening on ") {
+            break;
+        }
+    }
+    // Keep draining stderr (the request log) so the server never blocks on it.
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        while reader.read_line(&mut line).is_ok_and(|n| n > 0) {
+            line.clear();
+        }
+    });
     let port = first
         .trim()
         .rsplit(':')
@@ -127,8 +152,91 @@ fn shop_server_answers_http() {
         String::from_utf8_lossy(&built.stdout)
     );
     let server = start(&binary);
-    let p = server.port;
+    shop_answers(server.port);
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
 
+#[test]
+fn dev_server_answers_like_the_built_server() {
+    let dir = temp_dir("dev");
+    let binary = dir.join(format!("shop{}", std::env::consts::EXE_SUFFIX));
+    let built = irq()
+        .args(["web", "build"])
+        .arg(shop())
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(built.status.success());
+    let built = start(&binary);
+    let dev = start_dev(&shop());
+    shop_answers(dev.port);
+    // Byte-for-byte the same responses (status line, headers and body).
+    let requests: [&[u8]; 12] = [
+        b"GET /health HTTP/1.1\r\n\r\n",
+        b"GET /products HTTP/1.1\r\n\r\n",
+        b"GET /products?max_price=3 HTTP/1.1\r\n\r\n",
+        b"GET /products?max_price=%2B3 HTTP/1.1\r\n\r\n",
+        b"GET /products?max_price=1&max_price=2 HTTP/1.1\r\n\r\n",
+        b"GET /products/3 HTTP/1.1\r\n\r\n",
+        b"GET /products/99999999999999999999 HTTP/1.1\r\n\r\n",
+        b"PUT /products/1 HTTP/1.1\r\n\r\n",
+        b"POST /orders/quote HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}",
+        b"POST /orders/quote HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n{\"items\":[]}",
+        b"POST /orders/quote HTTP/1.1\r\nContent-Length: 11\r\n\r\n{\"items\":[]}",
+        b"GET /orders/quote HTTP/1.1\r\n\r\n",
+    ];
+    for request in requests {
+        assert_eq!(
+            raw(dev.port, request),
+            raw(built.port, request),
+            "{}",
+            String::from_utf8_lossy(request)
+        );
+    }
+    drop((built, dev));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn dev_server_reloads_when_files_change() {
+    let app = temp_dir("reload");
+    copy_tree(&shop(), &app);
+    let dev = start_dev(&app);
+    let health = app.join("app/root/routes/health.irq");
+    let original = std::fs::read_to_string(&health).unwrap();
+    assert_eq!(request(dev.port, "GET", "/health", None).1["status"], "ok");
+    std::fs::write(&health, original.replace("\"ok\"", "\"fine, thanks\"")).unwrap();
+    assert_eq!(
+        request(dev.port, "GET", "/health", None).1["status"],
+        "fine, thanks"
+    );
+    std::fs::write(&health, original.replace("return", "retrun")).unwrap();
+    assert_eq!(
+        request(dev.port, "GET", "/health", None),
+        (500, serde_json::json!({"error": "AppHasErrors"}))
+    );
+    std::fs::write(&health, &original).unwrap();
+    assert_eq!(request(dev.port, "GET", "/health", None).0, 200);
+    drop(dev);
+    let _ = std::fs::remove_dir_all(&app);
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+/// What the shop answers, whichever server runs it.
+fn shop_answers(p: u16) {
     assert_eq!(
         request(p, "GET", "/health", None),
         (200, serde_json::json!({"status": "ok"}))
@@ -212,8 +320,6 @@ fn shop_server_answers_http() {
     assert_eq!(raw(p, huge.as_bytes()).0, 413);
     let (_, head, _) = raw(p, b"GET /health HTTP/1.1\r\n\r\n");
     assert!(head.contains("X-Content-Type-Options: nosniff"), "{head}");
-    drop(server);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Writes an app from `(path, contents)` pairs and returns its diagnostics.
@@ -369,4 +475,133 @@ fn features_are_folders_with_a_fixed_shape_and_no_cycles() {
         "{found:?}"
     );
     assert!(!found.iter().any(|m| m.contains("__r")), "{found:?}");
+}
+
+#[test]
+fn shared_is_pure_and_root_is_used_by_no_one() {
+    let pure = "pub fn double(n: i64) -> i64\n  body:\n    return n * 2\n";
+    let user = "use shared\n\npub fn get() -> i64\n  body:\n    return shared.double(2)\n";
+    assert!(
+        check(&[
+            ("app/shared/model.irq", pure),
+            ("app/items/routes/index.irq", user)
+        ])
+        .is_empty()
+    );
+    assert_rejects(
+        &[
+            ("app/shared/model.irq", pure),
+            ("app/shared/service.irq", pure),
+        ],
+        "app/shared/ holds only model.irq",
+    );
+    assert_rejects(
+        &[
+            (
+                "app/shared/model.irq",
+                "use items\n\npub fn f() -> i64\n  body:\n    return 1\n",
+            ),
+            ("app/items/model.irq", pure),
+        ],
+        "shared code uses no feature",
+    );
+    assert_rejects(
+        &[(
+            "app/shared/model.irq",
+            "pub fn now(clock: Clock) -> i64\n  reads: clock\n  body:\n    return now_ms(clock)\n",
+        )],
+        "shared code is pure",
+    );
+    assert_rejects(
+        &[
+            ("app/root/model.irq", pure),
+            (
+                "app/items/model.irq",
+                "use root\n\npub fn f() -> i64\n  body:\n    return root.double(1)\n",
+            ),
+        ],
+        "no feature can use it",
+    );
+}
+
+fn json_of(args: &[&str]) -> (bool, Value) {
+    let output = irq().args(args).output().unwrap();
+    (
+        output.status.success(),
+        serde_json::from_slice(&output.stdout).unwrap(),
+    )
+}
+
+#[test]
+fn map_shows_features_interfaces_and_routes_with_real_statuses() {
+    let shop = shop();
+    let shop = shop.to_str().unwrap();
+    let (ok, map) = json_of(&["web", "map", shop]);
+    assert!(ok, "{map}");
+    let names: Vec<&str> = map["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["orders", "products", "root", "shared"]);
+    let orders = &map["features"][0];
+    assert_eq!(orders["url"], "/orders");
+    assert_eq!(orders["uses"], serde_json::json!(["products"]));
+    let route = &orders["routes"][0];
+    assert_eq!(
+        route["errors"],
+        serde_json::json!({"NotFound": 404, "OutOfStock": 409, "InvalidQuantity": 400})
+    );
+    assert_eq!(
+        route["inputs"]["payload"],
+        "Payload{items: list<OrderItem>}"
+    );
+    assert!(
+        route["calls"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("products.find_product"))
+    );
+    // Internal names never leak.
+    assert!(!map.to_string().contains("__r"), "{map}");
+    let (ok, one) = json_of(&["web", "map", shop, "shared"]);
+    assert!(ok);
+    assert_eq!(
+        one["features"][0]["used_by"],
+        serde_json::json!(["products"])
+    );
+    assert_eq!(one["features"][0]["url"], Value::Null);
+    let (ok, missing) = json_of(&["web", "map", shop, "nope"]);
+    assert!(!ok);
+    assert!(
+        missing
+            .to_string()
+            .contains("orders, products, root, shared")
+    );
+}
+
+#[test]
+fn explain_answers_which_file_and_every_response() {
+    let shop = shop();
+    let shop = shop.to_str().unwrap();
+    let (ok, plan) = json_of(&["web", "explain", shop, "GET", "/products/abc"]);
+    assert!(ok, "{plan}");
+    assert_eq!(plan["route"]["file"], "app/products/routes/[id].irq");
+    assert_eq!(plan["path_values"]["id"], "abc");
+    assert!(
+        plan["responses"]["404"][0]
+            .as_str()
+            .unwrap()
+            .contains("`abc` is not a valid i64")
+    );
+    let (_, plan) = json_of(&["web", "explain", shop, "post", "/orders/quote"]);
+    assert_eq!(
+        plan["responses"]["409"],
+        serde_json::json!(["err(OutOfStock)"])
+    );
+    assert!(plan["responses"]["415"].is_array());
+    let (ok, wrong) = json_of(&["web", "explain", shop, "DELETE", "/products"]);
+    assert!(!ok);
+    assert!(wrong.to_string().contains("answers only GET"));
 }

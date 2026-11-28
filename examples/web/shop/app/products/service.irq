@@ -1,3 +1,5 @@
+use shared
+
 # The catalog is fixed until the database arrives (phase W3).
 pub fn catalog() -> list<Product>
   body:
@@ -12,12 +14,8 @@ pub fn find_product(id: ProductId) -> Product | err(NotFound)
 
 pub fn cheaper_than(limit: opt<u64>) -> list<Product>
   body:
-    match limit:
-      some(max):
-        let mut out: list<Product> = []
-        for p in catalog():
-          if p.price <= max:
-            out = push(out, p)
-        return out
-      none:
-        return catalog()
+    let mut out: list<Product> = []
+    for p in catalog():
+      if shared.within(p.price, limit):
+        out = push(out, p)
+    return out

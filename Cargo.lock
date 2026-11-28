@@ -115,6 +115,7 @@ dependencies = [
  "irq-check",
  "irq-codegen-rust",
  "irq-hir",
+ "irq-interp",
  "irq-lexer",
  "irq-parser",
 ]

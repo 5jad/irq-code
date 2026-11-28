@@ -6,9 +6,10 @@
 //! input. Differential tests in `tests/` compare the two. It also lets programs
 //! run without `rustc` (`irq interpret`).
 //!
-//! Limits: one module at a time (no qualified calls), no file IO (a `Dir`
-//! operation is reported as `Unsupported`), and a step budget so non-terminating
-//! programs end with `Trap::StepLimit` instead of hanging.
+//! Limits: no file IO (a `Dir` operation is reported as `Unsupported`), and a
+//! step budget so non-terminating programs end with `Trap::StepLimit` instead of
+//! hanging. Several modules run together with [`call_in`]: qualified calls and
+//! types (`products.find_product`, `products.Product`) resolve among them.
 
 #![forbid(unsafe_code)]
 
@@ -65,8 +66,20 @@ pub enum Outcome {
 
 /// Calls `function` in `module` with `args` (already of the right types).
 pub fn call(module: &Module, function: &str, args: Vec<Value>, steps: u64) -> Outcome {
+    call_in(std::slice::from_ref(module), 0, function, args, steps)
+}
+
+/// Calls `function` in `modules[index]`; qualified names reach the other modules.
+pub fn call_in(
+    modules: &[Module],
+    index: usize,
+    function: &str,
+    args: Vec<Value>,
+    steps: u64,
+) -> Outcome {
     let mut machine = Machine {
-        module,
+        module: &modules[index],
+        modules,
         steps_left: steps,
         depth: 0,
     };
@@ -75,6 +88,17 @@ pub fn call(module: &Module, function: &str, args: Vec<Value>, steps: u64) -> Ou
         Ok(Err(tag)) => Outcome::Err(tag),
         Err(trap) => Outcome::Trap(trap),
     }
+}
+
+/// A value as JSON, exactly as `encode_json` (and the Rust backend) writes it.
+pub fn encode_json(value: &Value) -> String {
+    json::encode(value)
+}
+
+/// Decodes JSON as a value of `ty`, a type as seen from `modules[index]`;
+/// `None` is what `decode_json` reports as `InvalidData`.
+pub fn decode_json(text: &str, ty: &Type, modules: &[Module], index: usize) -> Option<Value> {
+    json::decode(text, ty, &modules[index], modules)
 }
 
 /// How evaluation leaves an expression early.
@@ -100,12 +124,30 @@ enum Flow {
 type Env = HashMap<String, Value>;
 
 struct Machine<'m> {
+    /// The module whose code is running: unqualified names resolve here.
     module: &'m Module,
+    modules: &'m [Module],
     steps_left: u64,
     depth: usize,
 }
 
 const MAX_DEPTH: usize = 2_000;
+
+/// Splits a possibly qualified name (`products.Product`) into the module that
+/// declares it and its local name; unqualified names belong to `current`.
+pub(crate) fn resolve<'m, 'n>(
+    modules: &'m [Module],
+    current: &'m Module,
+    name: &'n str,
+) -> Option<(&'m Module, &'n str)> {
+    match name.split_once('.') {
+        None => Some((current, name)),
+        Some((module, local)) => modules
+            .iter()
+            .find(|m| m.name == module)
+            .map(|m| (m, local)),
+    }
+}
 
 fn range(ty: &Type) -> Option<(i128, i128)> {
     match ty {
@@ -218,7 +260,16 @@ impl<'m> Machine<'m> {
     }
 
     /// Runs a function with contract checks; `Ok(Err(tag))` is a declared error.
+    /// A qualified name (`products.find_product`) runs in that module.
     fn call(&mut self, name: &str, args: Vec<Value>) -> Result<Result<Value, String>, Trap> {
+        let (module, local) = resolve(self.modules, self.module, name)
+            .ok_or_else(|| Trap::Unsupported(format!("call to `{name}`: module not loaded")))?;
+        if !std::ptr::eq(module, self.module) {
+            let caller = std::mem::replace(&mut self.module, module);
+            let result = self.call(local, args);
+            self.module = caller;
+            return result;
+        }
         let module_fn = self.function(name)?;
         if self.depth >= MAX_DEPTH {
             return Err(Trap::StepLimit);
@@ -582,11 +633,8 @@ impl<'m> Machine<'m> {
                         let Type::Enum(enum_name) = &expr.ty else {
                             unreachable!("checked: variant of an enum")
                         };
-                        let declared = self
-                            .module
-                            .enums
-                            .iter()
-                            .find(|e| &e.name == enum_name)
+                        let declared = resolve(self.modules, self.module, enum_name)
+                            .and_then(|(m, local)| m.enums.iter().find(|e| e.name == local))
                             .and_then(|e| e.variants.iter().find(|(v, _)| v == variant))
                             .and_then(|(_, f)| f.as_ref())
                             .ok_or_else(|| {
@@ -610,11 +658,8 @@ impl<'m> Machine<'m> {
                 }
             }
             ExpressionKind::Construct { name, fields } => {
-                let declared = self
-                    .module
-                    .structs
-                    .iter()
-                    .find(|s| &s.name == name)
+                let declared = resolve(self.modules, self.module, name)
+                    .and_then(|(m, local)| m.structs.iter().find(|s| s.name == local))
                     .ok_or_else(|| {
                         Trap::Unsupported(format!("struct `{name}` from another module"))
                     })?;
@@ -813,7 +858,7 @@ impl<'m> Machine<'m> {
                 let Value::Str(text) = &values[0] else {
                     unreachable!("checked str")
                 };
-                match json::decode(text, ty, self.module) {
+                match json::decode(text, ty, self.module, self.modules) {
                     Some(value) => value,
                     None => return Ok(Err("InvalidData".into())),
                 }

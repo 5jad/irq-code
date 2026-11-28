@@ -1,0 +1,270 @@
+//! `irq web dev`: serves the app with the reference interpreter, without `rustc`.
+//!
+//! The HTTP layer is the same code the built server uses
+//! (`http_runtime.rs`), and the request-to-call steps below mirror the
+//! handlers that `server.rs` generates, in the same order with the same
+//! responses. `tests/web.rs` sends the same requests to both servers and
+//! compares the answers.
+//!
+//! Before each request the app's files are fingerprinted. When anything
+//! changed, the app is loaded and checked again. If it has errors, they are
+//! reported once and every request gets `500 {"error":"AppHasErrors"}` until
+//! they are fixed.
+
+use crate::http_runtime::{__RtResponse, __RtRouter, __rt_listen, __rt_match, __rt_trap};
+use crate::{Input, Route, WebApp, WebDiagnostic};
+use irq_hir::{Module, Type};
+use irq_interp::{Outcome, Value};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+/// Interpreter steps one request may take before it traps.
+const STEP_BUDGET: u64 = 50_000_000;
+
+struct Loaded {
+    app: WebApp,
+    modules: Vec<Module>,
+}
+
+struct State {
+    fingerprint: u64,
+    loaded: Result<Arc<Loaded>, ()>,
+}
+
+/// A cheap fingerprint of `irq.toml` and everything under `app/`: paths,
+/// sizes and modification times.
+fn fingerprint(root: &Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    fn walk(dir: &Path, out: &mut Vec<(PathBuf, u64, Option<std::time::SystemTime>)>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.filter_map(Result::ok) {
+            let path = entry.path();
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_dir() {
+                walk(&path, out);
+            } else {
+                out.push((path, meta.len(), meta.modified().ok()));
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(&root.join("app"), &mut files);
+    if let Ok(meta) = std::fs::metadata(root.join("irq.toml")) {
+        files.push((root.join("irq.toml"), meta.len(), meta.modified().ok()));
+    }
+    files.sort();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    files.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn load(root: &Path) -> Result<Loaded, Vec<WebDiagnostic>> {
+    let app = crate::load(root)?;
+    let modules = crate::lower(&app).map_err(|m| vec![WebDiagnostic::web(None, None, m)])?;
+    Ok(Loaded { app, modules })
+}
+
+/// Serves `root` on `host:port` until the process ends. `report` is called
+/// with the diagnostics each time a reload finds errors, and with an empty
+/// slice when the app loads cleanly.
+pub fn serve(
+    root: &Path,
+    host: &str,
+    port: Option<u16>,
+    report: impl Fn(&[WebDiagnostic]) + Send + Sync + 'static,
+) -> Result<(), Vec<WebDiagnostic>> {
+    let first = load(root)?;
+    let port = port.unwrap_or(first.app.port);
+    report(&[]);
+    let state = Mutex::new(State {
+        fingerprint: fingerprint(root),
+        loaded: Ok(Arc::new(first)),
+    });
+    let root = root.to_owned();
+    let router: Arc<__RtRouter> = Arc::new(move |method, segs, query, body, json_body| {
+        let current = {
+            let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
+            let now = fingerprint(&root);
+            if now != state.fingerprint {
+                state.fingerprint = now;
+                state.loaded = match load(&root) {
+                    Ok(loaded) => {
+                        report(&[]);
+                        Ok(Arc::new(loaded))
+                    }
+                    Err(problems) => {
+                        report(&problems);
+                        Err(())
+                    }
+                };
+            }
+            state.loaded.clone()
+        };
+        match current {
+            Ok(loaded) => route(&loaded, method, segs, query, body, json_body),
+            Err(()) => __RtResponse::error(500, "AppHasErrors", None),
+        }
+    });
+    __rt_listen(host, port, router);
+    Ok(())
+}
+
+/// The route table: the first route whose pattern matches answers; a URL that
+/// matches only with other methods gets 405 with `Allow`.
+fn route(
+    loaded: &Loaded,
+    method: &str,
+    segs: &[String],
+    query: &[(String, String)],
+    body: &str,
+    json_body: bool,
+) -> __RtResponse {
+    let mut allowed: Vec<String> = Vec::new();
+    for r in &loaded.app.routes {
+        let pattern: Vec<Option<&str>> = r
+            .segments
+            .iter()
+            .map(|s| s.as_ref().ok().map(String::as_str))
+            .collect();
+        if let Some(params) = __rt_match(segs, &pattern) {
+            let upper = r.method.to_uppercase();
+            if method == upper {
+                return handle(loaded, r, &params, query, body, json_body);
+            }
+            allowed.push(upper);
+        }
+    }
+    if allowed.is_empty() {
+        __RtResponse::error(404, "NotFound", None)
+    } else {
+        let mut r = __RtResponse::error(405, "MethodNotAllowed", None);
+        r.allow = Some(allowed.join(", "));
+        r
+    }
+}
+
+/// A path or query value of a scalar type, parsed exactly as the built server
+/// parses it (Rust's `parse` for that integer type).
+fn scalar(raw: &str, ty: &str) -> Option<Value> {
+    Some(match ty {
+        "str" => Value::Str(raw.to_owned()),
+        "bool" => match raw {
+            "true" => Value::Bool(true),
+            "false" => Value::Bool(false),
+            _ => return None,
+        },
+        "i32" => Value::Int(raw.parse::<i32>().ok()?.into()),
+        "i64" => Value::Int(raw.parse::<i64>().ok()?.into()),
+        "u32" => Value::Int(raw.parse::<u32>().ok()?.into()),
+        "u64" => Value::Int(raw.parse::<u64>().ok()?.into()),
+        _ => return None,
+    })
+}
+
+fn handle(
+    loaded: &Loaded,
+    route: &Route,
+    params: &[String],
+    query: &[(String, String)],
+    body: &str,
+    json_body: bool,
+) -> __RtResponse {
+    let index = loaded
+        .app
+        .features
+        .iter()
+        .position(|f| f.name == route.feature)
+        .expect("a route belongs to a loaded feature");
+    let prefix = route
+        .function
+        .rsplit_once('_')
+        .map(|(p, _)| p.to_owned())
+        .unwrap_or_default();
+    let names: Vec<&str> = route
+        .segments
+        .iter()
+        .filter_map(|s| s.as_ref().err().map(String::as_str))
+        .collect();
+    let mut args = Vec::new();
+    for (_, input) in &route.inputs {
+        match input {
+            Input::Path(fields) => {
+                let mut values = Vec::new();
+                for (field, ty) in fields {
+                    let at = names.iter().position(|p| p == field).unwrap_or(0);
+                    let Some(value) = scalar(&params[at], ty) else {
+                        return __RtResponse::error(404, "NotFound", None);
+                    };
+                    values.push((field.clone(), value));
+                }
+                args.push(Value::Struct(values));
+            }
+            Input::Query(fields) => {
+                for (k, _) in query {
+                    if !fields.iter().any(|(n, _)| n == k) {
+                        return __RtResponse::error(400, "InvalidData", Some(k));
+                    }
+                }
+                let mut values = Vec::new();
+                for (field, ty) in fields {
+                    let bad = || __RtResponse::error(400, "InvalidData", Some(field));
+                    let mut found = query.iter().filter(|(k, _)| k == field);
+                    let first = found.next();
+                    if found.next().is_some() {
+                        return bad();
+                    }
+                    let value = match (irq_ast::opt_element(ty), first) {
+                        (Some(inner), Some((_, raw))) => match scalar(raw, inner) {
+                            Some(v) => Value::Opt(Some(Box::new(v))),
+                            None => return bad(),
+                        },
+                        (Some(_), None) => Value::Opt(None),
+                        (None, Some((_, raw))) => match scalar(raw, ty) {
+                            Some(v) => v,
+                            None => return bad(),
+                        },
+                        (None, None) => return bad(),
+                    };
+                    values.push((field.clone(), value));
+                }
+                args.push(Value::Struct(values));
+            }
+            Input::Payload(_) => {
+                if !json_body {
+                    return __RtResponse::error(415, "UnsupportedMediaType", None);
+                }
+                let ty = Type::Struct(format!("{prefix}_Payload"));
+                match irq_interp::decode_json(body, &ty, &loaded.modules, index) {
+                    Some(v) => args.push(v),
+                    None => return __RtResponse::error(400, "InvalidData", None),
+                }
+            }
+            Input::Capability(cap) => args.push(Value::Cap(cap.clone())),
+        }
+    }
+    let label = format!("{} {}", route.method.to_uppercase(), route.path);
+    match irq_interp::call_in(&loaded.modules, index, &route.function, args, STEP_BUDGET) {
+        Outcome::Ok(_) if route.output == "()" => __RtResponse::no_content(),
+        Outcome::Ok(v) => __RtResponse::json(200, irq_interp::encode_json(&v)),
+        Outcome::Err(name) => {
+            let error = Value::Enum {
+                variant: name.clone(),
+                payload: None,
+            };
+            let status = match irq_interp::call_in(
+                &loaded.modules,
+                index,
+                "status",
+                vec![error],
+                STEP_BUDGET,
+            ) {
+                Outcome::Ok(Value::Int(code)) if (400..=599).contains(&code) => code as u16,
+                _ => 500,
+            };
+            __RtResponse::error(status, &name, None)
+        }
+        Outcome::Trap(trap) => __rt_trap(&format!("{trap:?}"), &label),
+    }
+}
