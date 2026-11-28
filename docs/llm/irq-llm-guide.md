@@ -21,9 +21,9 @@ mod <name>
 - Identifiers: ASCII `[A-Za-z_][A-Za-z0-9_]*`.
 
 ## Types
-`i32` `i64` `u32` `u64` `bool` `str` `()`, your structs and enums, and `list<T>` where T is
-any of those except `()` (lists may nest: `list<list<i64>>`). Nothing else: no floats, maps,
-references, null, or generics. For a map, use a `list` of a struct.
+`i32` `i64` `u32` `u64` `bool` `str` `()`, your structs and enums, `list<T>` where T is any of
+those except `()` (lists may nest: `list<list<i64>>`), and `opt<T>` (below). Nothing else: no
+floats, maps, references, null, or generics. For a map, use a `list` of a struct.
 - Integer literals take the type their context expects. Two operands must have the same type.
 - Convert integers explicitly with `to_i32(x)`, `to_i64(x)`, `to_u32(x)`, `to_u64(x)`.
   Lossless conversions (`u32`->`u64`, `i32`->`i64`, `u32`->`i64`) are plain calls. Every other
@@ -71,6 +71,19 @@ p.x = p.x + 1                          # needs `let mut p`; nested: s.end.y = 0
 ```
 A struct may contain another struct and lists (also lists of itself), but not itself directly.
 `==`/`!=` compare structs field by field.
+
+## Optional values: `opt<T>`
+A value that may be missing is `opt<T>`: `some(v)` or `none` (never null, never a `-1`
+sentinel). It cannot be used as a `T`; read it only with this `match` (both arms, this order):
+```
+let phone: opt<str> = none           # `none` takes its type from context, like []
+match phone:
+  some(p):
+    return p
+  none:
+    return "no phone"
+```
+`x == none` tests for a missing value. `T` is not `()`, `Dir` or another `opt`.
 
 ## Enums
 ```

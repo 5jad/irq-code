@@ -598,7 +598,7 @@ impl<'t> Parser<'_, 't> {
                 (matches!(close.kind, TokenKind::RParen) && self.adjacent(tok, close))
                     .then(|| ("()".to_owned(), i + 2))
             }
-            TokenKind::Ident(name) if name == "list" => {
+            TokenKind::Ident(name) if name == "list" || name == "opt" => {
                 let open = tokens.get(i + 1)?;
                 if !matches!(open.kind, TokenKind::Lt) || !self.adjacent(tok, open) {
                     return Some((name.clone(), i + 1));
@@ -609,7 +609,7 @@ impl<'t> Parser<'_, 't> {
                 let (inner, next) = self.parse_type(tokens, i + 2)?;
                 let close = tokens.get(next)?;
                 (matches!(close.kind, TokenKind::Gt) && self.adjacent(&tokens[next - 1], close))
-                    .then(|| (format!("list<{inner}>"), next + 1))
+                    .then(|| (format!("{name}<{inner}>"), next + 1))
             }
             TokenKind::Ident(name) => {
                 // `module.Type`

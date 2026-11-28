@@ -41,7 +41,7 @@
 | المخرجات | شرط الإنهاء |
 | --- | --- |
 | ✅ `enum` + `match` شامل (L1) **منفذ** | كل قاعدة بمثال مقبول ومرفوض (`crates/irq-check/tests/enums.rs`)، ومطابقة المفسّر والـRust تفاضلياً (`examples/enums.irq`) |
-| `opt<T>` (L3)، و`map<K,V>` (L2)، و`bytes` (L4) | نفس الشيء |
+| ✅ `opt<T>` (L3) **منفذ** (`crates/irq-check/tests/options.rs`، `examples/options.irq`)، و`map<K,V>` (L2)، و`bytes` (L4) | نفس الشيء |
 | `encode_json` / `decode_json` (L5) | ذهاب وإياب لكل نوع ينتج نفس القيمة (اختبار خاصية) |
 | تحديث المواصفة، ودليل النماذج، وGBNF، والدليل الشامل | `tests/docs.rs` و`test_grammar.py` ناجحان |
 

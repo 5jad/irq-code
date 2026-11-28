@@ -1,0 +1,63 @@
+mod options
+
+# `opt<T>` holds a value (`some(v)`) or nothing (`none`). There is no null:
+# the only way to read it is a `match` with both arms.
+
+pub struct Contact
+  name: str
+  phone: opt<str>
+
+pub fn find(xs: list<i64>, target: i64) -> opt<i64>
+  body:
+    let mut i: i64 = 0
+    for x in xs:
+      if x == target:
+        return some(i)
+      i = i + 1
+    return none
+
+pub fn index_or(target: i32, fallback: i64) -> i64
+  body:
+    match find([3, 1, 4, 1, 5, 9, 2, 6], to_i64(target % 10)):
+      some(i):
+        return i
+      none:
+        return fallback
+
+pub fn first_even(seed: i32) -> opt<i32>
+  body:
+    let mut n: i32 = seed % 1000
+    let mut steps: i32 = 0
+    while steps < 3:
+      if n % 2 == 0:
+        return some(n)
+      n = n + 1
+      steps = steps + 1
+    return none
+
+pub fn even_or_zero(seed: i32) -> i32
+  body:
+    match first_even(seed):
+      some(v):
+        return v
+      none:
+        return 0
+
+pub fn has_phone(with_phone: bool) -> bool
+  body:
+    let mut c: Contact = Contact(name: "Ada", phone: none)
+    if with_phone:
+      c.phone = some("0770")
+    return c.phone != none
+
+pub fn count_present(a: i32, b: i32) -> i32
+  body:
+    let values: list<opt<i32>> = [first_even(a), none, some(b)]
+    let mut n: i32 = 0
+    for v in values:
+      match v:
+        some(x):
+          n = n + 1
+        none:
+          n = n + 0
+    return n

@@ -51,6 +51,8 @@ fn to_json(value: &Value) -> Json {
                 .collect(),
         ),
         Value::Error(tag) => json!(tag),
+        Value::Opt(Some(value)) => to_json(value),
+        Value::Opt(None) => Json::Null,
         Value::Enum {
             variant,
             payload: None,
@@ -193,7 +195,7 @@ fn rust_type(ty: &Type) -> String {
 
 fn printable(ty: &Type) -> bool {
     match ty {
-        Type::List(e) => printable(e),
+        Type::List(e) | Type::Opt(e) => printable(e),
         Type::Struct(_) | Type::Enum(_) | Type::Dir | Type::Error => false,
         _ => true,
     }
@@ -224,6 +226,7 @@ impl Out for String {
         s.push('"'); s
     }
 }
+impl<T: Out> Out for Option<T> { fn out(&self) -> String { match self { Some(v) => v.out(), None => "null".into() } } }
 impl<T: Out> Out for Vec<T> { fn out(&self) -> String { format!("[{}]", self.iter().map(|v| v.out()).collect::<Vec<_>>().join(",")) } }
 fn ok<T: Out>(v: T) { println!("{{\"ok\":{}}}", v.out()); }
 fn err(e: IrqError) { println!("{{\"err\":\"{:?}\"}}", e); }

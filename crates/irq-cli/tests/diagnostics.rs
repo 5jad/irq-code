@@ -905,15 +905,15 @@ mod lsp_session {
     }
 }
 
-/// Enum results print as `"Variant"` or `{"Variant":{fields}}`, the same from the
-/// Rust backend and the reference interpreter.
+/// Enum results print as `"Variant"` or `{"Variant":{fields}}`, and `opt<T>` as the
+/// value or `null`, the same from the Rust backend and the reference interpreter.
 #[test]
-fn enum_values_print_the_same_from_run_and_interpret() {
+fn enum_and_opt_values_print_the_same_from_run_and_interpret() {
     let root = temp_project();
     let file = root.join("light.irq");
     std::fs::write(
         &file,
-        "mod light\n\npub enum Signal\n  Off\n  On(level: u32, label: str)\n\npub struct Lamp\n  id: i64\n  signal: Signal\n\npub fn signal(level: u32) -> Signal\n  body:\n    if level == 0:\n      return Off\n    return On(level: level, label: \"lit\")\n\npub fn lamps() -> list<Lamp>\n  body:\n    return [Lamp(id: 1, signal: Off), Lamp(id: 2, signal: signal(7))]\n",
+        "mod light\n\npub enum Signal\n  Off\n  On(level: u32, label: str)\n\npub struct Lamp\n  id: i64\n  signal: Signal\n\npub fn signal(level: u32) -> Signal\n  body:\n    if level == 0:\n      return Off\n    return On(level: level, label: \"lit\")\n\npub fn lamps() -> list<Lamp>\n  body:\n    return [Lamp(id: 1, signal: Off), Lamp(id: 2, signal: signal(7))]\n\npub fn brightest(level: u32) -> opt<u32>\n  body:\n    if level == 0:\n      return none\n    return some(level * 10)\n",
     )
     .unwrap();
     for (args, expected) in [
@@ -926,6 +926,8 @@ fn enum_values_print_the_same_from_run_and_interpret() {
             vec!["lamps"],
             serde_json::json!([{"id": 1, "signal": "Off"}, {"id": 2, "signal": {"On": {"level": 7, "label": "lit"}}}]),
         ),
+        (vec!["brightest", "0"], serde_json::Value::Null),
+        (vec!["brightest", "4"], serde_json::json!(40)),
     ] {
         for command in ["run", "interpret"] {
             let output = Command::new(env!("CARGO_BIN_EXE_irq"))

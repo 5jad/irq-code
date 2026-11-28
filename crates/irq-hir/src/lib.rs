@@ -27,6 +27,8 @@ pub enum Type {
     Struct(String),
     /// A user enum, by name.
     Enum(String),
+    /// `opt<T>`: a value or nothing.
+    Opt(Box<Type>),
 }
 
 impl Type {
@@ -40,6 +42,9 @@ impl Type {
             "bool" => Ok(Self::Bool),
             "str" => Ok(Self::Str),
             "Dir" => Ok(Self::Dir),
+            other if irq_ast::opt_element(other).is_some() => Ok(Self::Opt(Box::new(Self::parse(
+                irq_ast::opt_element(other).unwrap_or_default(),
+            )?))),
             other => match irq_ast::list_element(other) {
                 Some(elem) => Ok(Self::List(Box::new(Self::parse(elem)?))),
                 // The checker has already validated every type name.
@@ -237,6 +242,10 @@ pub enum ExpressionKind {
         /// `None` for a variant without fields; otherwise its fields in source order.
         fields: Option<Vec<(String, Expression)>>,
     },
+    /// `some(value)`; the optional type is `Expression::ty`.
+    Some(Box<Expression>),
+    /// `none`; the optional type is `Expression::ty`.
+    None,
     /// A struct value; fields in source order.
     Construct {
         name: String,
@@ -604,21 +613,24 @@ fn lower_block(
             }
             ast::Statement::MatchEnum { scrutinee, arms } => {
                 let scrutinee = lower_expr(scrutinee, None, locals, signatures)?;
-                let Type::Enum(enum_name) = &scrutinee.ty else {
-                    return Err(LowerError("`match` on a non-enum value".into()));
+                let enum_name = match &scrutinee.ty {
+                    Type::Enum(name) => Some(name.clone()),
+                    Type::Opt(_) => None,
+                    _ => return Err(LowerError("`match` on a non-enum value".into())),
                 };
                 let arms = arms
                     .iter()
                     .map(|arm| {
                         let mut arm_locals = locals.clone();
                         if let Some(binding) = &arm.binding {
-                            arm_locals.insert(
-                                binding.clone(),
-                                (
-                                    Type::Struct(irq_ast::payload_type(enum_name, &arm.variant)),
-                                    false,
-                                ),
-                            );
+                            let bound = match (&enum_name, &scrutinee.ty) {
+                                (Some(enum_name), _) => {
+                                    Type::Struct(irq_ast::payload_type(enum_name, &arm.variant))
+                                }
+                                (None, Type::Opt(inner)) => (**inner).clone(),
+                                _ => unreachable!("checked above"),
+                            };
+                            arm_locals.insert(binding.clone(), (bound, false));
                         }
                         Ok(EnumArm {
                             variant: arm.variant.clone(),
@@ -703,6 +715,21 @@ fn lower_expr(
                 .clone(),
             ExpressionKind::Local(name.clone()),
         ),
+        E::Some(inner) => {
+            let inner_hint = match hint {
+                Some(Type::Opt(t)) => Some((**t).clone()),
+                _ => None,
+            };
+            let inner = lower_expr(inner, inner_hint.as_ref(), locals, signatures)?;
+            (
+                Type::Opt(Box::new(inner.ty.clone())),
+                ExpressionKind::Some(Box::new(inner)),
+            )
+        }
+        E::None => match hint {
+            Some(ty @ Type::Opt(_)) => (ty.clone(), ExpressionKind::None),
+            _ => return Err(LowerError("`none` without an optional type".into())),
+        },
         E::Ok(_) | E::Err(_) => {
             return Err(LowerError(
                 "`ok`/`err` are only valid directly after `return`".into(),
@@ -900,7 +927,9 @@ fn lower_expr(
                     | BinaryOp::GreaterEqual
             );
             let logical = matches!(op, BinaryOp::And | BinaryOp::Or);
-            let left_is_literal = is_const_expr(left) || matches!(**left, E::List(_));
+            let left_is_literal = (is_const_expr(left)
+                || matches!(**left, E::List(_) | E::None | E::Some(_)))
+                && !matches!(**right, E::None);
             let inferred_hint = if logical {
                 Some(Type::Bool)
             } else if comparison {
@@ -957,6 +986,7 @@ fn type_name(ty: &Type) -> &'static str {
         Type::List(_) => "list",
         Type::Struct(_) => "struct",
         Type::Enum(_) => "enum",
+        Type::Opt(_) => "opt",
         Type::Dir => "Dir",
     }
 }
@@ -1049,6 +1079,10 @@ fn expression_type(
             .map(|(_, result, _)| result.clone())
             .ok_or_else(|| LowerError(format!("unknown function `{callee}`"))),
         ast::Expression::Try(inner) => expression_type(inner, locals, signatures),
+        ast::Expression::Some(inner) => Ok(Type::Opt(Box::new(expression_type(
+            inner, locals, signatures,
+        )?))),
+        ast::Expression::None => Err(LowerError("untyped `none`".into())),
         ast::Expression::Ok(inner) => expression_type(inner, locals, signatures),
         ast::Expression::Err(_) => Ok(Type::Error),
         ast::Expression::Unary { op, value } => {

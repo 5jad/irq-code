@@ -87,6 +87,7 @@
 - [x] `continue`، وقوائم متداخلة `list<list<T>>`، و`list<Struct>` (IRQ 0.5).
 - [x] `struct` بدلالة القيمة: بناء بأسماء الحقول، قراءة وكتابة متداخلة، مساواة، رفض الاحتواء الذاتي المباشر (IRQ 0.5).
 - [x] `enum` بقيم مرفقة مع `match` شامل بترتيب التعريف وبلا `_` (W0-L1، [`docs/spec.md` §13](docs/spec.md)).
+- [x] `opt<T>` بـ`some(v)`/`none` يُقرأ بـ`match` فقط (W0-L3، [`docs/spec.md` §14](docs/spec.md)).
 - [ ] `map<K,V>`. مؤجل: `list` من struct تكفي حالياً.
 - [ ] `Result<T,E>` كنوع محلي، إذا أثبت الـbenchmark الحاجة إليه.
 

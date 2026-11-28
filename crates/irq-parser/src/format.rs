@@ -138,7 +138,7 @@ fn type_tokens(tokens: &[Token]) -> Vec<bool> {
     let mut marks = vec![false; tokens.len()];
     let mut i = 0;
     while i < tokens.len() {
-        let starts_type = ident(&tokens[i]) == Some("list")
+        let starts_type = matches!(ident(&tokens[i]), Some("list" | "opt"))
             && matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokenKind::Lt))
             && matches!(
                 tokens.get(i + 2).map(|t| &t.kind),

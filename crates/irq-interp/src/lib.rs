@@ -25,6 +25,8 @@ pub enum Value {
     List(Vec<Value>),
     /// Fields in declaration order.
     Struct(Vec<(String, Value)>),
+    /// An `opt<T>` value.
+    Opt(Option<Box<Value>>),
     /// An enum value: the variant and, if it has fields, its payload (a `Struct`).
     Enum {
         variant: String,
@@ -363,8 +365,11 @@ impl<'m> Machine<'m> {
                 return Ok(flow);
             }
             Statement::MatchEnum { scrutinee, arms } => {
-                let Value::Enum { variant, payload } = eval!(scrutinee) else {
-                    unreachable!("checked: match on an enum value")
+                let (variant, payload) = match eval!(scrutinee) {
+                    Value::Enum { variant, payload } => (variant, payload),
+                    Value::Opt(Some(value)) => ("some".to_owned(), Some(value)),
+                    Value::Opt(None) => ("none".to_owned(), None),
+                    other => unreachable!("checked: match on {other:?}"),
                 };
                 let arm = arms
                     .iter()
@@ -515,6 +520,8 @@ impl<'m> Machine<'m> {
                     .map(|i| self.expr(i, env))
                     .collect::<Result<_, _>>()?,
             ),
+            ExpressionKind::Some(value) => Value::Opt(Some(Box::new(self.expr(value, env)?))),
+            ExpressionKind::None => Value::Opt(None),
             ExpressionKind::Variant { variant, fields } => {
                 let payload = match fields {
                     None => None,

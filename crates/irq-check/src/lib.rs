@@ -472,6 +472,13 @@ fn supported_type(ty: &str, ctx: &Ctx) -> bool {
         || ty == "Dir"
         || nameable_struct(ty, ctx)
         || list_element(ty).is_some_and(|elem| element_type(elem, ctx))
+        || optional_type(ty, ctx)
+}
+
+/// `opt<T>` where `T` could be a list element and is not itself optional.
+fn optional_type(ty: &str, ctx: &Ctx) -> bool {
+    irq_ast::opt_element(ty)
+        .is_some_and(|inner| element_type(inner, ctx) && irq_ast::opt_element(inner).is_none())
 }
 
 /// Types a list may hold: non-unit scalars, structs and (nested) lists.
@@ -479,6 +486,7 @@ fn element_type(ty: &str, ctx: &Ctx) -> bool {
     (scalar_type(ty) && ty != "()")
         || nameable_struct(ty, ctx)
         || list_element(ty).is_some_and(|inner| element_type(inner, ctx))
+        || optional_type(ty, ctx)
 }
 
 /// A struct or enum the source may name: local, or `m.S` with `use m`. Variant
@@ -526,7 +534,7 @@ fn unsupported_type(position: &str, ty: &str, ctx: &Ctx) -> String {
     }
     if position == "return" {
         format!(
-            "unsupported return type `{ty}`; use one of i32, i64, u32, u64, bool, str, (), list<T>, a struct or an enum"
+            "unsupported return type `{ty}`; use one of i32, i64, u32, u64, bool, str, (), list<T>, opt<T>, a struct or an enum"
         )
     } else {
         format!("unsupported {position} type `{ty}`")
@@ -1195,7 +1203,18 @@ fn check_match_enum(
             return false;
         }
     };
-    let Some(variants) = ctx.enums.get(&ty) else {
+    let optional;
+    let variants = if let Some(inner) = irq_ast::opt_element(&ty) {
+        optional = vec![
+            ("some".to_owned(), Some(inner.to_owned())),
+            ("none".to_owned(), None),
+        ];
+        Some(&optional)
+    } else {
+        ctx.enums.get(&ty)
+    };
+    let is_opt = irq_ast::opt_element(&ty).is_some();
+    let Some(variants) = variants else {
         // A qualified type that is not a known enum was already reported where it
         // was named (private or unknown). Its arms cannot be checked without the
         // enum, and the program is already rejected, so report nothing more.
@@ -1241,10 +1260,16 @@ fn check_match_enum(
         errors.push(err(
             codes::TYPE_EXPRESSION,
             f,
-            format!(
-                "match on `{ty}` must have one arm per variant, in declaration order: {}; {detail}",
-                expected.join(", ")
-            ),
+            if is_opt {
+                format!(
+                    "match on `{ty}` needs exactly two arms, in this order: `some(name):` then `none:`; {detail}"
+                )
+            } else {
+                format!(
+                    "match on `{ty}` must have one arm per variant, in declaration order: {}; {detail}",
+                    expected.join(", ")
+                )
+            },
         ));
     }
     // Arms that do not name a variant are still checked (without a binding), and a
@@ -1277,10 +1302,14 @@ fn check_match_enum(
             (Some(_), None) => errors.push(err(
                 codes::TYPE_EXPRESSION,
                 f,
-                format!(
-                    "variant `{}` has fields; write `{}(name):` to bind them",
-                    arm.variant, arm.variant
-                ),
+                if is_opt {
+                    "the `some` arm binds the value: write `some(name):`".into()
+                } else {
+                    format!(
+                        "variant `{}` has fields; write `{}(name):` to bind them",
+                        arm.variant, arm.variant
+                    )
+                },
             )),
             (None, Some(_)) => errors.push(err(
                 codes::TYPE_EXPRESSION,
@@ -1873,6 +1902,19 @@ fn infer(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, Strin
             }
             Ok(format!("list<{elem}>"))
         }
+        Expression::Some(inner) => {
+            let ty = infer(inner, env, ctx)?;
+            if irq_ast::opt_element(&ty).is_some() {
+                return Err(format!("`some(...)` cannot hold another optional (`{ty}`)"));
+            }
+            if !element_type(&ty, ctx) {
+                return Err(format!("`some(...)` cannot hold a `{ty}`"));
+            }
+            Ok(format!("opt<{ty}>"))
+        }
+        Expression::None => {
+            Err("`none` needs its type from context, e.g. `let x: opt<i64> = none`".into())
+        }
         Expression::Ok(_) | Expression::Err(_) => Err(
             "`ok(...)`/`err(...)` may only appear directly after `return` in a fallible function"
                 .into(),
@@ -2024,6 +2066,13 @@ fn infer(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, Strin
                             }
                         }
                         Ok(l)
+                    } else if let Some(t) = [&l, &r]
+                        .into_iter()
+                        .find(|t| irq_ast::opt_element(t).is_some())
+                    {
+                        Err(format!(
+                            "`{t}` may be `none`; read it with `match x:` and the arms `some(v):` / `none:`"
+                        ))
                     } else {
                         Err(format!(
                             "arithmetic operands must have the same integer type, found `{l}` and `{r}`"
@@ -2092,17 +2141,24 @@ fn infer_numeric_pair(
     env: &Env,
     signatures: &Ctx,
 ) -> Result<(String, String), String> {
-    // A list literal takes its element type from the other operand.
-    if matches!(right, Expression::List(_)) {
+    // A list literal, `none` or `some(...)` takes its type from the other operand.
+    let contextual = |e: &Expression| {
+        matches!(
+            e,
+            Expression::List(_) | Expression::None | Expression::Some(_)
+        )
+    };
+    let typed_by_context = |t: &str| list_element(t).is_some() || irq_ast::opt_element(t).is_some();
+    if contextual(right) && !matches!(left, Expression::None) {
         let l = infer(left, env, signatures)?;
-        if list_element(&l).is_some() {
+        if typed_by_context(&l) {
             let r = infer_expected(right, &l, env, signatures)?;
             return Ok((l, r));
         }
     }
-    if matches!(left, Expression::List(_)) {
+    if contextual(left) {
         let r = infer(right, env, signatures)?;
-        if list_element(&r).is_some() {
+        if typed_by_context(&r) {
             let l = infer_expected(left, &r, env, signatures)?;
             return Ok((l, r));
         }
@@ -2173,6 +2229,24 @@ fn infer_expected(
             }
         }
         return Ok(expected.to_owned());
+    }
+    if matches!(expr, Expression::None) && irq_ast::opt_element(expected).is_none() {
+        return Err(format!(
+            "`none` is a value of an `opt<T>` type, but `{expected}` is expected here"
+        ));
+    }
+    if let Some(inner) = irq_ast::opt_element(expected) {
+        match expr {
+            Expression::None => return Ok(expected.to_owned()),
+            Expression::Some(value) => {
+                let found = infer_expected(value, inner, env, signatures)?;
+                if found != inner {
+                    return Err(format!("`some(...)` holds `{found}`, expected `{inner}`"));
+                }
+                return Ok(expected.to_owned());
+            }
+            _ => {}
+        }
     }
     if integer_type(expected) && is_const_integer(expr) {
         if has_const_zero_divisor(expr) {

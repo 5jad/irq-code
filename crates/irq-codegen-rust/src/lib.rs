@@ -419,7 +419,7 @@ fn runner(
             Type::Dir => format!(
                 "IrqDir::grant(&args[{index}]).unwrap_or_else(|m| __rt_usage(&format!(\"argument `{name}`: {{m}}\")))"
             ),
-            Type::Error | Type::List(_) | Type::Struct(_) | Type::Enum(_) => {
+            Type::Error | Type::List(_) | Type::Struct(_) | Type::Enum(_) | Type::Opt(_) => {
                 return Err(CodegenError(format!(
                     "`irq run` cannot pass a `{}` argument; call this function from another IRQ function",
                     irq_type(ty)
@@ -489,6 +489,9 @@ impl __RtJson for u32 { fn json(&self) -> String { self.to_string() } }
 impl __RtJson for u64 { fn json(&self) -> String { self.to_string() } }
 impl __RtJson for bool { fn json(&self) -> String { self.to_string() } }
 impl __RtJson for () { fn json(&self) -> String { "null".to_string() } }
+impl<T: __RtJson> __RtJson for Option<T> {
+    fn json(&self) -> String { match self { Some(v) => v.json(), None => "null".to_string() } }
+}
 impl<T: __RtJson> __RtJson for Vec<T> {
     fn json(&self) -> String { format!("[{}]", self.iter().map(|v| v.json()).collect::<Vec<_>>().join(",")) }
 }
@@ -676,6 +679,19 @@ fn emit_block(body: &[Statement], depth: usize, out: &mut String) -> Result<(), 
                 emit_block(body, depth + 1, out)?;
                 writeln!(out, "{pad}}}").unwrap();
             }
+            Statement::MatchEnum { scrutinee, arms } if matches!(scrutinee.ty, Type::Opt(_)) => {
+                writeln!(out, "{pad}match {} {{", emit_expr(scrutinee)?).unwrap();
+                for arm in arms {
+                    match &arm.binding {
+                        Some(binding) => writeln!(out, "{pad}    Some(__irq_{binding}) => {{"),
+                        None => writeln!(out, "{pad}    None => {{"),
+                    }
+                    .unwrap();
+                    emit_block(&arm.body, depth + 2, out)?;
+                    writeln!(out, "{pad}    }}").unwrap();
+                }
+                writeln!(out, "{pad}}}").unwrap();
+            }
             Statement::MatchEnum { scrutinee, arms } => {
                 let Type::Enum(enum_name) = &scrutinee.ty else {
                     return Err(CodegenError("`match` on a non-enum value".into()));
@@ -780,6 +796,14 @@ fn emit_expr(expr: &Expression) -> Result<String, CodegenError> {
         ExpressionKind::Integer(n) => Ok(format!("{n}{}", rust_type(&expr.ty))),
         ExpressionKind::Boolean(v) => Ok(v.to_string()),
         ExpressionKind::String(v) => Ok(format!("String::from({v:?})")),
+        ExpressionKind::Some(value) => Ok(format!("Some({})", emit_expr(value)?)),
+        ExpressionKind::None => Ok(format!(
+            "None::<{}>",
+            match &expr.ty {
+                Type::Opt(inner) => rust_type(inner),
+                _ => return Err(CodegenError("`none` of a non-optional type".into())),
+            }
+        )),
         ExpressionKind::Variant { variant, fields } => {
             let Type::Enum(enum_name) = &expr.ty else {
                 return Err(CodegenError("variant of a non-enum type".into()));
@@ -942,6 +966,7 @@ fn irq_type(ty: &Type) -> String {
     match ty {
         Type::List(elem) => format!("list<{}>", irq_type(elem)),
         Type::Struct(name) | Type::Enum(name) => name.clone(),
+        Type::Opt(inner) => format!("opt<{}>", irq_type(inner)),
         Type::Dir => "Dir".into(),
         Type::Str => "str".into(),
         Type::Error => "error".into(),
@@ -962,6 +987,7 @@ fn rust_type(ty: &Type) -> String {
         Type::List(elem) => format!("Vec<{}>", rust_type(elem)),
         Type::Struct(name) => struct_path(name),
         Type::Enum(name) => enum_path(name),
+        Type::Opt(inner) => format!("Option<{}>", rust_type(inner)),
         Type::Dir => "IrqDir".into(),
     }
 }

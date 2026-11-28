@@ -45,10 +45,10 @@ def generate() -> str:
     add('params ::= param ("," sp param)*')
     add('param ::= ident ":" sp type')
     add('return-type ::= type (sp "|" sp "err(" ws ident ws ("," sp ident ws)* ")")?')
-    add('type ::= scalar | "list<" element ">" | qname')
+    add('type ::= scalar | "list<" element ">" | "opt<" element ">" | qname')
     add('qname ::= ident ("." ident)?')
     add('scalar ::= "i32" | "i64" | "u32" | "u64" | "bool" | "str" | "()"')
-    add('element ::= "i32" | "i64" | "u32" | "u64" | "bool" | "str" | "list<" element ">" | qname')
+    add('element ::= "i32" | "i64" | "u32" | "u64" | "bool" | "str" | "list<" element ">" | "opt<" element ">" | qname')
     add('sections ::= (gap "  reads:" ws ("none" | "fs") eol)? (gap "  writes:" ws ("none" | "fs") eol)? (gap "  requires:" ws expr eol)? (gap "  ensures:" ws expr eol)?')
     add('simple ::= "let" sp ("mut" sp)? ident ws ":" ws type ws "=" ws expr | ident ws "=" ws expr | ident ws ("." ws ident ws)+ "=" ws expr | "return" sp expr | "break" | "continue" | ("try" sp)? call')
 

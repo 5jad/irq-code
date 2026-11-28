@@ -5,6 +5,10 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **Language: `opt<T>`** (W0-L3). A value that may be missing is `some(v)` or `none`; there is
+  no null. It cannot be used as a `T`: it is read only through `match` with `some(v):` then
+  `none:`. `none` takes its type from context. Optionals work in fields, in lists and with
+  `==`. `irq run` prints `null` for `none`. `some` is now a reserved word.
 - **Language: `enum`** (framework phase W0-L1). Variants with or without named fields,
   built as `Pending` or `Paid(amount: 5, receipt: "R")`. An exhaustive `match` has one arm
   per variant in declaration order, and no catch-all `_`. `Variant(p):` binds the fields as

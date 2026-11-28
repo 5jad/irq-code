@@ -16,9 +16,9 @@ function      = [ "pub", SP ], "fn", SP, identifier, "(", [ parameters ], ")", S
                 [ indent(2), "ensures:", SP, expression, NL ],
                 indent(2), "body:", NL, block(4) ;
 return_type   = value_type, [ SP, "|", SP, "err(", error_name, { ",", SP, error_name }, ")" ] ;
-value_type    = scalar_type | "list<", element_type, ">" | struct_name | "Dir" ;
+value_type    = scalar_type | "list<", element_type, ">" | "opt<", element_type, ">" | struct_name | "Dir" ;
 scalar_type   = "i32" | "i64" | "u32" | "u64" | "bool" | "str" | "()" ;
-element_type  = "i32" | "i64" | "u32" | "u64" | "bool" | "str" | "list<", element_type, ">" | struct_name ;
+element_type  = "i32" | "i64" | "u32" | "u64" | "bool" | "str" | "list<", element_type, ">" | "opt<", element_type, ">" | struct_name ;
 struct_name   = [ identifier, "." ], identifier ;   (* a struct or enum, local or `module.Name` *)
 parameters    = parameter, { ",", SP, parameter } ;
 parameter     = identifier, ":", SP, value_type ;
@@ -41,7 +41,7 @@ match_stmt(n) = "match", SP, call, ":", NL,
                 indent(n + 2), "err(", identifier, "):", NL, block(n + 4)
               | "match", SP, expression, ":", NL, enum_arm(n + 2), { NL, enum_arm(n + 2) } ;
 enum_arm(n)   = indent(n), identifier, [ "(", identifier, ")" ], ":", NL, block(n + 2) ;
-                (* one arm per variant, in declaration order; checked by the type checker *)
+                (* one arm per variant, in declaration order; on opt<T>: `some(v):` then `none:` *)
 expression    = logical_or ;
 logical_or    = logical_and, { SP, "or", SP, logical_and } ;
 logical_and   = comparison, { SP, "and", SP, comparison } ;
@@ -53,7 +53,7 @@ postfix       = ( call | primary ), { ".", identifier } ;
 call          = identifier, "(", [ arguments | named_args ], ")" ;
 arguments     = expression, { ",", SP, expression } ;
 named_args    = identifier, ":", SP, expression, { ",", SP, identifier, ":", SP, expression } ;
-primary       = integer | string | "true" | "false" | identifier | "()" | "(", expression, ")"
+primary       = integer | string | "true" | "false" | "none" | "some(", expression, ")" | identifier | "()" | "(", expression, ")"
               | "[", [ expression, { ",", SP, expression } ], "]" ;
 string        = '"', { character | escape }, '"' ;
 escape        = "\\n" | "\\t" | "\\r" | "\\\"" | "\\\\" ;
@@ -73,4 +73,4 @@ identifier    = ( ASCII_ALPHA | "_" ), { ASCII_ALNUM | "_" } ;   (* excluding re
 
 ## غير مدعوم
 
-`Result<T,E>` كنوع محلي، و`map`، و`opt<T>`، و`bytes`، والأعداد العشرية، والـgenerics التي يكتبها المستخدم، وclosures، والإدخال والإخراج القياسي والشبكة. (structs والـenums والوحدات والملفات عبر `Dir` والإثبات الساكن بـ`irq verify` مدعومة.)
+`Result<T,E>` كنوع محلي، و`map`، و`bytes`، والأعداد العشرية، والـgenerics التي يكتبها المستخدم، وclosures، والإدخال والإخراج القياسي والشبكة. (structs والـenums والوحدات والملفات عبر `Dir` والإثبات الساكن بـ`irq verify` مدعومة.)

@@ -170,7 +170,7 @@ use <other_module>             # zero or more, right after `mod`
   names are `PascalCase`.
 - **Reserved words** cannot be names: `mod pub fn use struct reads writes requires ensures
   body none let mut if else while for break return match try ok err and or not true false
-  i32 i64 u32 u64 bool str Result const enum errdef test old null opt`. Also avoid naming
+  i32 i64 u32 u64 bool str Result const enum errdef test old null opt some`. Also avoid naming
   things `continue`, `in`, `list`, `Dir`, `result`, `fs`, or a built-in function name.
 - **Required spaces:** after every comma, after `:` in parameters and fields, around `and` /
   `or`, around `->` and `|` in signatures. `irq fmt` produces the canonical spacing.
@@ -192,10 +192,10 @@ use <other_module>             # zero or more, right after `mod`
 | `list<T>` | `[a, b, c]` | `T` is any type except `()` and `Dir`; lists nest: `list<list<i64>>` |
 | `S` / `m.S` | `S(field: value, ...)` | a struct you define, or one exported by module `m` |
 | `E` / `m.E` | `Variant`, `Variant(field: value, ...)` | an enum you define: one of several variants ([§14](#14-structs-and-enums)) |
+| `opt<T>` | `some(value)`, `none` | a value that may be missing; read it with `match` ([below](#optional-values-optt)) |
 | `Dir` | — | a directory capability; only the host can create one ([§16](#16-files-and-capabilities)) |
 
-There are **no** floats, chars, maps, tuples, generics, references, `null` or optional
-types. Use the patterns in [§22](#22-cookbook) instead.
+There are **no** floats, chars, maps, tuples, generics, references or `null`. Use the patterns in [§22](#22-cookbook) instead.
 
 ### Value semantics
 
@@ -257,6 +257,53 @@ return to_i64(n)     # n: u64 → error E0204: `to_i64` can lose data here and f
 ```
 
 `to_str(x)` turns an integer, `bool` or `str` into text.
+
+### Optional values: `opt<T>`
+
+A value that may be missing has type `opt<T>`: it is either `some(value)` or `none`. There is
+no `null`, and an `opt<T>` cannot be used as a `T`. The only way to read it is a `match` with
+two arms, `some(name):` first and then `none:`, so the missing case cannot be forgotten.
+
+```irq
+mod contacts
+
+pub struct Contact
+  name: str
+  phone: opt<str>
+
+pub fn find(names: list<str>, wanted: str) -> opt<u64>
+  body:
+    let mut i: u64 = 0
+    for n in names:
+      if n == wanted:
+        return some(i)
+      i = i + 1
+    return none
+
+pub fn describe(c: Contact) -> str
+  body:
+    match c.phone:
+      some(p):
+        return c.name + ": " + p
+      none:
+        return c.name + ": no phone"
+
+pub fn demo() -> str
+  body:
+    let mut c: Contact = Contact(name: "Ada", phone: none)
+    if find(["Ada", "Bob"], "Ada") != none:
+      c.phone = some("0770")
+    return describe(c)
+```
+
+`irq run contacts.irq demo` → `{"status":"ok","value":"Ada: 0770"}`.
+
+- `T` is any type a list can hold (not `()`, `Dir` or another `opt`).
+- `none` takes its type from context (`let x: opt<i64> = none`), like `[]`.
+- `==` / `!=` compare optionals: `x == none` tests for a missing value.
+- `irq run` prints `some(v)` as `v` and `none` as `null`.
+- Use `opt<T>` when "no value" is normal. Use a declared error (`err(NotFound)`) when the
+  caller should know why there is no value.
 
 ---
 
@@ -427,9 +474,10 @@ pub fn index_of(xs: list<i64>, target: i64) -> i64
 
 ### `match`
 
-`match` has two forms: on the outcome of a call that can fail (arms `ok(v):` and `err(e):`,
-[§10](#10-errors-declared-explicit-never-silent)), and on an enum value (one arm per variant,
-[§14](#14-structs-and-enums)).
+`match` has three forms: on the outcome of a call that can fail (arms `ok(v):` and `err(e):`,
+[§10](#10-errors-declared-explicit-never-silent)), on an enum value (one arm per variant,
+[§14](#14-structs-and-enums)), and on an `opt<T>` (arms `some(v):` and `none:`,
+[§4](#optional-values-optt)).
 
 ---
 
@@ -1046,13 +1094,13 @@ What it means precisely:
 | `str` | any text (quote it in your shell: `"Ada Lovelace"`) |
 | `()` | `()` |
 | `Dir` | a directory path (`irq run` only) |
-| `list<T>`, structs, enums | not accepted; write a small wrapper function that builds them |
+| `list<T>`, `opt<T>`, structs, enums | not accepted; write a small wrapper function that builds them |
 
 ### Results and exit codes
 
 | JSON | Exit code | Meaning |
 | --- | --- | --- |
-| `{"status":"ok","value":...}` | 0 | success; the value as JSON (`()` is `null`, structs are objects, lists are arrays, enums are `"Variant"` or `{"Variant":{...}}`) |
+| `{"status":"ok","value":...}` | 0 | success; the value as JSON (`()` is `null`, structs are objects, lists are arrays, enums are `"Variant"` or `{"Variant":{...}}`, `opt` is the value or `null`) |
 | `{"status":"err","error":"Name"}` | 1 | the function returned a declared error |
 | `{"status":"error","diagnostics":[...]}` | 1 | the program did not compile ([§20](#20-diagnostics)) |
 | `{"status":"usage_error","message":"..."}` | 2 | wrong command, argument count or argument format |
@@ -1146,7 +1194,8 @@ languages, with what the compiler says.
 | `x = 1  # note` | the comment on its own line | `E0002 comments must occupy a line by themselves` |
 | `cond ? a : b` / `a if c else b` | an `if` statement | `E0002` / `E0101` |
 | `3.5`, `0x10`, `1_000` | integers only, decimal, no separators | `E0101` |
-| `null`, `None` | a declared error, or a flag field | `E0101 reserved word` |
+| `null`, `None` | `opt<T>` with `some(v)` / `none` | `E0101 reserved word` |
+| `x + 1` where `x: opt<i64>` | `match x:` then `some(v):` / `none:` | `E0204 ... may be none; read it with match` |
 | `a + b` with `i64` and `u64` | convert: `a + try to_i64(b)` | `E0204 arithmetic operands must have the same integer type` |
 | `"n=" + n` | `"n=" + to_str(n)` | `E0204` |
 | `get(xs, i)` (outside the proven loop) | `try get(xs, i)` or `match` | `E0204 ... handle it with try get(...)` + fix |
@@ -1206,10 +1255,10 @@ pub fn demo() -> i64 | err(NotFound)
     return ok(try lookup(stock, "apple"))
 ```
 
-### An optional value without `null`
+### A missing value
 
-Return a declared error (`err(NotFound)`) and let the caller `match`, as in `lookup` above.
-For a struct field, pair a `bool` flag with the value: `has_owner: bool`, `owner: str`.
+Use `opt<T>` ([§4](#optional-values-optt)) for "maybe no value": `owner: opt<str>`. Use a
+declared error (`err(NotFound)`, as in `lookup` above) when the caller should know why.
 
 ### Safe accumulation
 
@@ -1296,10 +1345,12 @@ constrained decoding that accepts every valid program.
 10. Comments only on their own lines. Operators are `and`, `or`, `not`.
 11. Prefer `for x in xs:`; when indexing, loop with `while i < len(xs):` so `get`/`set` need
     no `try`.
-12. For a fixed set of shapes use an `enum`, and `match` it with one arm per variant in
+12. For a value that may be missing use `opt<T>` (`some(v)` / `none`), never a sentinel like
+    `-1`, and read it with `match` (`some(v):` then `none:`).
+13. For a fixed set of shapes use an `enum`, and `match` it with one arm per variant in
     declaration order (no `_`).
-13. Declare `reads: fs` / `writes: fs` when the function (or anything it calls) touches files.
-14. Write precise contracts when they are easy to state; they become runtime checks and can be
+14. Declare `reads: fs` / `writes: fs` when the function (or anything it calls) touches files.
+15. Write precise contracts when they are easy to state; they become runtime checks and can be
     proven by `irq verify`.
 
 **The loop that works:** generate → `irq check` → read `diagnostics` (apply `fixes`, or
@@ -1311,7 +1362,7 @@ syntax that is not in this guide: anything not described here does not exist.
 ## 24. Limits and what does not exist
 
 **Not in the language (yet):** floating point, `char`, maps/dictionaries, tuples,
-generics, closures, traits/interfaces, references, `null`/optionals, exceptions, global
+generics, closures, traits/interfaces, references, `null`, exceptions, global
 variables, constants, string ordering, hexadecimal literals, multi-line strings, standard
 input/output, network, time, randomness, processes, and an entry point other than "run this
 function".
@@ -1348,8 +1399,9 @@ if c:  / else if c: / else:                 while c:     for x in xs:
 break  continue  return e                   (last statement of their block)
 match f(...):  ok(v):  err(e):              try f(...)   ok(v)   err(Name)
 [pub] enum E  /  Variant  /  Variant(f: T)   match e:  Variant:  Variant(v):  (every variant, in order)
+opt<T>  /  some(v)  /  none                  match o:  some(v):  none:
 
-types     i32 i64 u32 u64 bool str () list<T> S m.S E m.E Dir
+types     i32 i64 u32 u64 bool str () list<T> opt<T> S m.S E m.E Dir
 ops       or | and | == != < <= > >= | + - | * / % | not -x try | f() x.f
 lists     len push get* set* for         strings   len + split char_at code_at slice to_str parse_i64
 ints      to_i32 to_i64 to_u32 to_u64 checked_add/sub/mul/div/rem

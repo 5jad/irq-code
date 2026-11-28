@@ -242,6 +242,7 @@ fn sort(ty: &Type) -> Result<&'static str, Unsupported> {
         Type::List(_) => unsupported("uses lists; only integer and bool code is verified"),
         Type::Struct(_) => unsupported("uses structs; only integer and bool code is verified"),
         Type::Enum(_) => unsupported("uses enums; only integer and bool code is verified"),
+        Type::Opt(_) => unsupported("uses `opt`; only integer and bool code is verified"),
         Type::Dir => unsupported("uses files; only integer and bool code is verified"),
         Type::Unit | Type::Error => unsupported("uses `()`/error values"),
     }
@@ -484,6 +485,9 @@ impl Cx<'_> {
             ExpressionKind::Construct { .. }
             | ExpressionKind::Field { .. }
             | ExpressionKind::Variant { .. } => unsupported("uses structs or enums"),
+            ExpressionKind::Some(_) | ExpressionKind::None => {
+                unsupported("uses `opt`; only integer and bool code is verified")
+            }
         }
     }
 

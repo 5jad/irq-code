@@ -309,6 +309,10 @@ pub enum Expression {
     Err(String),
     /// `try call(...)`: unwraps a fallible call or propagates its error.
     Try(Box<Expression>),
+    /// `some(value)`: an `opt<T>` that holds a value.
+    Some(Box<Expression>),
+    /// `none`: an `opt<T>` without a value; `T` comes from context.
+    None,
     /// `[a, b, c]`: a list literal. `[]` needs its type from context.
     List(Vec<Expression>),
     /// `Point(x: 1, y: 2)`: a struct value with every field named exactly once.
@@ -425,6 +429,12 @@ pub fn intrinsic_effects(name: &str) -> (bool, bool) {
         "write_text" => (false, true),
         _ => (false, false),
     }
+}
+
+/// The value type of `opt<T>`, if `ty` is an optional type.
+pub fn opt_element(ty: &str) -> Option<&str> {
+    ty.strip_prefix("opt<")
+        .and_then(|rest| rest.strip_suffix('>'))
 }
 
 /// The element type of `list<T>`, if `ty` is a list type.

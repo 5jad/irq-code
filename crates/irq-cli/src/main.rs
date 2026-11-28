@@ -647,6 +647,8 @@ fn interpret(module: &irq_hir::Module, function: &str, args: &[String]) -> ExitC
                     .join(",")
             ),
             Value::Error(tag) => format!("{tag:?}"),
+            Value::Opt(Some(value)) => json(value),
+            Value::Opt(None) => "null".into(),
             Value::Enum {
                 variant,
                 payload: None,
