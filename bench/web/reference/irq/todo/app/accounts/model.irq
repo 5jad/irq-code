@@ -1,0 +1,42 @@
+pub struct Account
+  id: i64
+  email: str
+
+pub struct Session
+  token: str
+
+pub struct Email
+  value: str
+
+# common.md rule 1: one `@`, text on both sides, at most 254 characters.
+pub fn email(text: str) -> Email | err(InvalidEmail)
+  body:
+    let parts: list<str> = split(text, "@")
+    if len(parts) != 2 or len(text) > 254:
+      return err(InvalidEmail)
+    for part in parts:
+      if len(part) == 0:
+        return err(InvalidEmail)
+    return ok(Email(value: text))
+
+pub fn strong_enough(password: str) -> bool
+  body:
+    return len(password) >= 8
+
+test "an email has one @ with text around it"
+  body:
+    match email("ada@example.com"):
+      ok(found):
+        assert(found.value == "ada@example.com")
+      err(e):
+        assert(false)
+    match email("@example.com"):
+      ok(found):
+        assert(false)
+      err(e):
+        assert(true)
+    match email("a@b@c"):
+      ok(found):
+        assert(false)
+      err(e):
+        assert(true)

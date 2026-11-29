@@ -1,0 +1,8 @@
+{
+  "name": "irq-bench-web-express",
+  "private": true,
+  "description": "Express for the framework benchmark's Express apps (bench/web/run.py sets NODE_PATH here).",
+  "dependencies": {
+    "express": "5.1.0"
+  }
+}

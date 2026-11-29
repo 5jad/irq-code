@@ -1,0 +1,19 @@
+pub struct Payload
+  title: str
+
+# GET /tasks: the caller's tasks.
+pub fn get(user: CurrentUser, db: Db) -> list<Task> | err(DbError)
+  auth: user
+  reads: db
+  body:
+    let tasks: list<Task> = try mine(db, user_id(user))
+    return ok(tasks)
+
+# POST /tasks
+pub fn post(payload: Payload, user: CurrentUser, db: Db) -> Task | err(InvalidTitle, DbError)
+  auth: user
+  writes: db
+  body:
+    let t: Title = try title(payload.title)
+    let task: Task = try create(db, user_id(user), t)
+    return ok(task)
