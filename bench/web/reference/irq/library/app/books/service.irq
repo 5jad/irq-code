@@ -1,0 +1,92 @@
+# A book's holder is an account id, or 0 when the book is on the shelf.
+
+struct Row
+  id: i64
+  title: str
+  holder: i64
+
+struct Count
+  n: i64
+
+pub fn all(db: Db) -> list<Book> | err(DbError)
+  reads: db
+  body:
+    let rows: list<Row> = try query(db, "SELECT id, title, holder FROM books ORDER BY id", [])
+    let mut out: list<Book> = []
+    for r in rows:
+      out = push(out, Book(id: r.id, title: r.title, available: r.holder == 0))
+    return ok(out)
+
+pub fn add(db: Db, title: str) -> Book | err(DbError)
+  writes: db
+  body:
+    let id: i64 = try insert(db, "INSERT INTO books (title) VALUES (?)", [title])
+    return ok(Book(id: id, title: title, available: true))
+
+fn find(db: Db, id: i64) -> Row | err(NotFound, DbError)
+  reads: db
+  body:
+    let found: Row = try query_one(db, "SELECT id, title, holder FROM books WHERE id = ?", [id])
+    return ok(found)
+
+# Checks, in order: the book exists, nobody holds it, the caller holds fewer than 3.
+pub fn borrow(db: Db, caller: i64, id: i64) -> Book | err(NotFound, Unavailable, LimitReached, DbError)
+  reads: db
+  writes: db
+  body:
+    let book: Row = try find(db, id)
+    if book.holder != 0:
+      return err(Unavailable)
+    let held: Count = try query_one(db, "SELECT COUNT(*) AS n FROM books WHERE holder = ?", [caller])
+    if held.n >= 3:
+      return err(LimitReached)
+    let changed: u64 = try execute(db, "UPDATE books SET holder = ? WHERE id = ? AND holder = 0", [caller, id])
+    return ok(Book(id: book.id, title: book.title, available: false))
+
+# Only the holder returns a book.
+pub fn give_back(db: Db, caller: i64, id: i64) -> Book | err(NotFound, NotBorrowed, DbError)
+  reads: db
+  writes: db
+  body:
+    let book: Row = try find(db, id)
+    if book.holder != caller:
+      return err(NotBorrowed)
+    let changed: u64 = try execute(db, "UPDATE books SET holder = 0 WHERE id = ?", [id])
+    return ok(Book(id: book.id, title: book.title, available: true))
+
+pub fn loans(db: Db, caller: i64) -> list<Loan> | err(DbError)
+  reads: db
+  body:
+    let found: list<Loan> = try query(db, "SELECT id, title FROM books WHERE holder = ? ORDER BY id", [caller])
+    return ok(found)
+
+test "a user holds at most three books"
+  db: fresh
+  body:
+    let mut i: i64 = 0
+    while i < 4:
+      match add(db, "book"):
+        ok(b):
+          i = i + 1
+        err(e):
+          assert(false)
+    match borrow(db, 7, 1):
+      ok(b):
+        assert(not b.available)
+      err(e):
+        assert(false)
+    match borrow(db, 7, 2):
+      ok(b):
+        assert(true)
+      err(e):
+        assert(false)
+    match borrow(db, 7, 3):
+      ok(b):
+        assert(true)
+      err(e):
+        assert(false)
+    match borrow(db, 7, 4):
+      ok(b):
+        assert(false)
+      err(e):
+        assert(true)

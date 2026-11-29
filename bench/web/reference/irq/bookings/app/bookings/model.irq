@@ -1,0 +1,39 @@
+pub struct Room
+  id: i64
+  name: str
+
+pub struct Booking
+  id: i64
+  room: i64
+  start: i64
+  end: i64
+
+pub struct Span
+  start: i64
+  end: i64
+
+pub fn room_name(name: str) -> str | err(InvalidName)
+  body:
+    if len(name) == 0 or len(name) > 100:
+      return err(InvalidName)
+    return ok(name)
+
+# Hours of one year: 0 <= start < end <= 8760.
+pub fn span(start: i64, end: i64) -> Span | err(InvalidTime)
+  body:
+    if start < 0 or start >= end or end > 8760:
+      return err(InvalidTime)
+    return ok(Span(start: start, end: end))
+
+test "a span is inside the year and not empty"
+  body:
+    match span(10, 10):
+      ok(s):
+        assert(false)
+      err(e):
+        assert(true)
+    match span(8759, 8760):
+      ok(s):
+        assert(s.end == 8760)
+      err(e):
+        assert(false)

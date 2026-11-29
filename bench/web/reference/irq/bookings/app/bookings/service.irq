@@ -1,0 +1,77 @@
+struct Found
+  id: i64
+
+pub fn rooms(db: Db) -> list<Room> | err(DbError)
+  reads: db
+  body:
+    let found: list<Room> = try query(db, "SELECT id, name FROM rooms ORDER BY id", [])
+    return ok(found)
+
+pub fn add_room(db: Db, name: str) -> Room | err(DbError)
+  writes: db
+  body:
+    let id: i64 = try insert(db, "INSERT INTO rooms (name) VALUES (?)", [name])
+    return ok(Room(id: id, name: name))
+
+pub fn find_room(db: Db, id: i64) -> Room | err(NotFound, DbError)
+  reads: db
+  body:
+    let found: Room = try query_one(db, "SELECT id, name FROM rooms WHERE id = ?", [id])
+    return ok(found)
+
+# A room's booked spans, without who booked them.
+pub fn spans(db: Db, room: i64) -> list<Span> | err(NotFound, DbError)
+  reads: db
+  body:
+    let r: Room = try find_room(db, room)
+    let found: list<Span> = try query(db, "SELECT start, end FROM bookings WHERE room = ? ORDER BY start", [r.id])
+    return ok(found)
+
+pub fn mine(db: Db, owner: i64) -> list<Booking> | err(DbError)
+  reads: db
+  body:
+    let found: list<Booking> = try query(db, "SELECT id, room, start, end FROM bookings WHERE owner = ? ORDER BY id", [owner])
+    return ok(found)
+
+# Two spans overlap when each starts before the other ends. The check and the insert
+# run in the request's one transaction.
+pub fn book(db: Db, owner: i64, room: i64, s: Span) -> Booking | err(NotFound, Overlap, DbError)
+  reads: db
+  writes: db
+  body:
+    let r: Room = try find_room(db, room)
+    let clash: opt<Found> = try query_opt(db, "SELECT id FROM bookings WHERE room = ? AND start < ? AND ? < end LIMIT 1", [r.id, s.end, s.start])
+    if clash != none:
+      return err(Overlap)
+    let id: i64 = try insert(db, "INSERT INTO bookings (owner, room, start, end) VALUES (?, ?, ?, ?)", [owner, r.id, s.start, s.end])
+    return ok(Booking(id: id, room: r.id, start: s.start, end: s.end))
+
+pub fn cancel(db: Db, owner: i64, id: i64) -> () | err(NotFound, DbError)
+  writes: db
+  body:
+    let changed: u64 = try execute(db, "DELETE FROM bookings WHERE id = ? AND owner = ?", [id, owner])
+    if changed == 0:
+      return err(NotFound)
+    return ok(())
+
+test "bookings of one room never overlap"
+  db: fresh
+  body:
+    match add_room(db, "Blue"):
+      ok(r):
+        match span(10, 12):
+          ok(s):
+            match book(db, 1, r.id, s):
+              ok(b):
+                assert(b.room == r.id)
+              err(e):
+                assert(false)
+            match book(db, 2, r.id, s):
+              ok(b):
+                assert(false)
+              err(e):
+                assert(true)
+          err(e):
+            assert(false)
+      err(e):
+        assert(false)

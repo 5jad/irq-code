@@ -1,0 +1,9 @@
+use books
+
+# GET /loans: the books the caller holds.
+pub fn get(user: CurrentUser, db: Db) -> list<books.Loan> | err(DbError)
+  auth: user
+  reads: db
+  body:
+    let found: list<books.Loan> = try books.loans(db, user_id(user))
+    return ok(found)

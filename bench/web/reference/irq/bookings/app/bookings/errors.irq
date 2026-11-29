@@ -1,0 +1,11 @@
+pub fn status(error: Error) -> u32
+  body:
+    match error:
+      DbError:
+        return 500
+      InvalidTime:
+        return 400
+      NotFound:
+        return 404
+      Overlap:
+        return 409

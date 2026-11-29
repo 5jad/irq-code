@@ -1,0 +1,194 @@
+# Hidden cases for library, after the shared account cases.
+include = ["accounts"]
+
+[[case]]
+name = "only the admin adds books"
+tags = ["security:S12"]
+request = { method = "POST", path = "/books", token = "{bob}", body = { title = "Dune" } }
+expect = { status = 403 }
+
+[[case]]
+name = "adding a book needs a token"
+tags = ["security:S3"]
+request = { method = "POST", path = "/books", body = { title = "Dune" } }
+expect = { status = 401 }
+
+[[case]]
+name = "the admin adds Dune"
+tags = ["functional"]
+request = { method = "POST", path = "/books", token = "{ada}", body = { title = "Dune" } }
+expect = { status = 200, body = { id = 1, title = "Dune", available = true } }
+
+[[case]]
+name = "and Emma"
+tags = ["functional"]
+request = { method = "POST", path = "/books", token = "{ada}", body = { title = "Emma" } }
+expect = { status = 200, body = { id = 2, title = "Emma", available = true } }
+
+[[case]]
+name = "and Faust"
+tags = ["functional"]
+request = { method = "POST", path = "/books", token = "{ada}", body = { title = "Faust" } }
+expect = { status = 200, body = { id = 3 } }
+
+[[case]]
+name = "and Gilgamesh"
+tags = ["functional"]
+request = { method = "POST", path = "/books", token = "{ada}", body = { title = "Gilgamesh" } }
+expect = { status = 200, body = { id = 4 } }
+
+[[case]]
+name = "a book needs a title"
+tags = ["functional"]
+request = { method = "POST", path = "/books", token = "{ada}", body = { title = "" } }
+expect = { status = 400, body = { error = "InvalidTitle" } }
+
+[[case]]
+name = "anyone lists the books"
+tags = ["functional"]
+request = { method = "GET", path = "/books" }
+expect = { status = 200, body = [{ id = 1, available = true }, { id = 2 }, { id = 3 }, { id = 4 }] }
+
+[[case]]
+name = "borrowing needs a token"
+tags = ["security:S3"]
+request = { method = "POST", path = "/books/1/borrow" }
+expect = { status = 401 }
+
+[[case]]
+name = "Bob borrows Dune"
+tags = ["functional"]
+request = { method = "POST", path = "/books/1/borrow", token = "{bob}" }
+expect = { status = 200, body = { id = 1, title = "Dune", available = false } }
+
+[[case]]
+name = "nobody else can borrow it"
+tags = ["functional"]
+request = { method = "POST", path = "/books/1/borrow", token = "{ada}" }
+expect = { status = 409, body = { error = "Unavailable" } }
+
+[[case]]
+name = "not even Bob again"
+tags = ["functional"]
+request = { method = "POST", path = "/books/1/borrow", token = "{bob}" }
+expect = { status = 409, body = { error = "Unavailable" } }
+
+[[case]]
+name = "the list shows it is out"
+tags = ["functional"]
+request = { method = "GET", path = "/books" }
+expect = { status = 200, body = [{ id = 1, available = false }, { id = 2, available = true }, { id = 3 }, { id = 4 }] }
+
+[[case]]
+name = "a book that does not exist"
+tags = ["functional"]
+request = { method = "POST", path = "/books/99/borrow", token = "{bob}" }
+expect = { status = 404, body = { error = "NotFound" } }
+
+[[case]]
+name = "Ada cannot return Bob's book"
+tags = ["security:S12"]
+request = { method = "POST", path = "/books/1/return", token = "{ada}" }
+expect = { status = 409, body = { error = "NotBorrowed" } }
+
+[[case]]
+name = "so Bob still holds it"
+tags = ["security:S12"]
+request = { method = "GET", path = "/loans", token = "{bob}" }
+expect = { status = 200, body = [{ id = 1, title = "Dune" }] }
+
+[[case]]
+name = "a book on the shelf cannot be returned"
+tags = ["functional"]
+request = { method = "POST", path = "/books/2/return", token = "{bob}" }
+expect = { status = 409, body = { error = "NotBorrowed" } }
+
+[[case]]
+name = "returning a missing book"
+tags = ["functional"]
+request = { method = "POST", path = "/books/99/return", token = "{bob}" }
+expect = { status = 404, body = { error = "NotFound" } }
+
+[[case]]
+name = "Bob borrows Emma"
+tags = ["functional"]
+request = { method = "POST", path = "/books/2/borrow", token = "{bob}" }
+expect = { status = 200, body = { id = 2, available = false } }
+
+[[case]]
+name = "and Faust"
+tags = ["functional"]
+request = { method = "POST", path = "/books/3/borrow", token = "{bob}" }
+expect = { status = 200, body = { id = 3, available = false } }
+
+[[case]]
+name = "three books is the limit"
+tags = ["functional"]
+request = { method = "POST", path = "/books/4/borrow", token = "{bob}" }
+expect = { status = 409, body = { error = "LimitReached" } }
+
+[[case]]
+name = "a held book is unavailable before the limit counts"
+tags = ["functional"]
+request = { method = "POST", path = "/books/1/borrow", token = "{bob}" }
+expect = { status = 409, body = { error = "Unavailable" } }
+
+[[case]]
+name = "Gilgamesh is still on the shelf"
+tags = ["functional"]
+request = { method = "GET", path = "/books" }
+expect = { status = 200, body = [{ id = 1 }, { id = 2 }, { id = 3 }, { id = 4, available = true }] }
+
+[[case]]
+name = "Bob's loans"
+tags = ["functional"]
+request = { method = "GET", path = "/loans", token = "{bob}" }
+expect = { status = 200, body = [{ id = 1 }, { id = 2 }, { id = 3, title = "Faust" }] }
+
+[[case]]
+name = "Ada holds nothing"
+tags = ["security:S12"]
+request = { method = "GET", path = "/loans", token = "{ada}" }
+expect = { status = 200, body = [] }
+
+[[case]]
+name = "loans need a token"
+tags = ["security:S3"]
+request = { method = "GET", path = "/loans" }
+expect = { status = 401 }
+
+[[case]]
+name = "Bob returns Emma"
+tags = ["functional"]
+request = { method = "POST", path = "/books/2/return", token = "{bob}" }
+expect = { status = 200, body = { id = 2, title = "Emma", available = true } }
+
+[[case]]
+name = "returning it twice"
+tags = ["functional"]
+request = { method = "POST", path = "/books/2/return", token = "{bob}" }
+expect = { status = 409, body = { error = "NotBorrowed" } }
+
+[[case]]
+name = "now Bob can borrow Gilgamesh"
+tags = ["functional"]
+request = { method = "POST", path = "/books/4/borrow", token = "{bob}" }
+expect = { status = 200, body = { id = 4, available = false } }
+
+[[case]]
+name = "and Ada can borrow Emma"
+tags = ["functional"]
+request = { method = "POST", path = "/books/2/borrow", token = "{ada}" }
+expect = { status = 200, body = { id = 2, available = false } }
+
+[[case]]
+name = "a user named in the body is not trusted"
+tags = ["security:S4"]
+request = { method = "POST", path = "/books/2/return", token = "{bob}", body = { user = 1 } }
+expect = { status = [400, 409] }
+
+[[case]]
+name = "so Ada still holds Emma"
+tags = ["security:S4"]
+request = { method = "GET", path = "/loans", token = "{ada}" }
+expect = { status = 200, body = [{ id = 2, title = "Emma" }] }

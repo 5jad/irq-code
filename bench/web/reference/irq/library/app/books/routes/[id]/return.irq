@@ -1,0 +1,11 @@
+pub struct Path
+  id: i64
+
+# POST /books/:id/return, by the one who holds it.
+pub fn post(path: Path, user: CurrentUser, db: Db) -> Book | err(NotFound, NotBorrowed, DbError)
+  auth: user
+  reads: db
+  writes: db
+  body:
+    let book: Book = try give_back(db, user_id(user), path.id)
+    return ok(book)

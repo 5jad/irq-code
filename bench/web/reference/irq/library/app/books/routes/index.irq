@@ -1,0 +1,19 @@
+pub struct Payload
+  title: str
+
+# GET /books
+pub fn get(db: Db) -> list<Book> | err(DbError)
+  auth: none
+  reads: db
+  body:
+    let found: list<Book> = try all(db)
+    return ok(found)
+
+# POST /books, for the admin.
+pub fn post(payload: Payload, db: Db) -> Book | err(InvalidTitle, DbError)
+  auth: role(admin)
+  writes: db
+  body:
+    let title: str = try book_title(payload.title)
+    let created: Book = try add(db, title)
+    return ok(created)
