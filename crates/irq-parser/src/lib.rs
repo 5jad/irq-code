@@ -393,7 +393,7 @@ mod format;
 mod legacy;
 mod structure;
 
-pub use format::format_source;
+pub use format::{format_source, format_unit};
 
 /// Parses a module and returns every independent syntax error (in source order).
 pub fn parse_all(source: &str) -> Result<Module, Vec<ParseError>> {

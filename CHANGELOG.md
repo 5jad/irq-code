@@ -5,6 +5,10 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **LSP for irq-web apps (W4.3):** files under `app/` are checked as part of the whole app,
+  with unsaved buffers through `irq_web::load_with`. Hover on a route method shows its
+  map entry. Hover and go to definition work across features. Formatting works on feature
+  files (`irq_parser::format_unit`).
 - **Outgoing HTTP (W4.2d, language item L8):**
   - **In the language:** the `Http` capability, the `net` effect resource, and
     `http_get` / `http_post`, which return the reply body or fail with `HttpError`.

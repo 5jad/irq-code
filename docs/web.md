@@ -424,6 +424,21 @@ pub fn post(payload: Payload, http: Http) -> str | err(HttpError)
   carry a secret in its query.
 - `irq web audit` lists every route that calls out, with the hosts it calls.
 
+## In the editor
+
+`irq lsp` recognises a file under `app/` of a folder with `irq.toml`:
+
+- **Diagnostics** come from checking the whole app, as `irq web check` does, with the
+  editor's unsaved buffers in place of the files on disk. A change in one file updates the
+  diagnostics of every open file of the app.
+- **Hover on a route's method** (`pub fn post`) shows what the request does: its
+  path, `auth`, inputs, output, errors with their statuses, effects and calls. This is
+  the route's entry in `irq web map`.
+- **Hover and go to definition** work across features: on `products.find_product`, they
+  show the signature and open `app/products/service.irq` at the function. Unqualified
+  names resolve in the file's own feature.
+- **Formatting** works on feature files, which have no `mod` line.
+
 ## Security review: `irq web audit`
 
 Most rules hold by construction: SQL is literal, every route has `auth:`, and a user

@@ -367,7 +367,25 @@ fn parse_manifest(text: &str) -> Result<Manifest, String> {
 
 // ----------------------------------------------------------------- discovery
 
+thread_local! {
+    /// Editor buffers that replace files on disk (`load_with`).
+    static OVERLAY: std::cell::RefCell<BTreeMap<PathBuf, String>> =
+        const { std::cell::RefCell::new(BTreeMap::new()) };
+}
+
+/// Like [`load`], but the given files (relative to the app) are read from the
+/// given texts instead of the disk: an editor's unsaved buffers.
+pub fn load_with(root: &Path, buffers: &[(PathBuf, String)]) -> Result<WebApp, Vec<WebDiagnostic>> {
+    OVERLAY.with(|o| *o.borrow_mut() = buffers.iter().cloned().collect());
+    let result = load(root);
+    OVERLAY.with(|o| o.borrow_mut().clear());
+    result
+}
+
 fn read(root: &Path, relative: &Path) -> Result<String, WebDiagnostic> {
+    if let Some(text) = OVERLAY.with(|o| o.borrow().get(relative).cloned()) {
+        return Ok(text.replace("\r\n", "\n"));
+    }
     let full = root.join(relative);
     let meta = std::fs::symlink_metadata(&full).map_err(|e| {
         WebDiagnostic::web(Some(relative.to_owned()), None, format!("cannot read: {e}"))

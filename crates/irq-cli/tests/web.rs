@@ -1429,3 +1429,171 @@ fn http_reaches_only_listed_hosts() {
     }
     let _ = std::fs::remove_dir_all(&app);
 }
+
+mod lsp {
+    use super::*;
+    use serde_json::json;
+
+    fn frame(message: &Value) -> Vec<u8> {
+        let body = message.to_string();
+        format!("Content-Length: {}\r\n\r\n{body}", body.len()).into_bytes()
+    }
+
+    fn read(reader: &mut impl BufRead) -> Value {
+        let mut length = 0;
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let line = line.trim_end();
+            if line.is_empty() {
+                break;
+            }
+            if let Some(v) = line.strip_prefix("Content-Length:") {
+                length = v.trim().parse().unwrap();
+            }
+        }
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).unwrap();
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    fn uri(path: &Path) -> String {
+        let text = path.to_string_lossy().replace('\\', "/");
+        if text.starts_with('/') {
+            format!("file://{text}")
+        } else {
+            format!("file:///{text}")
+        }
+    }
+
+    /// Reads `n` diagnostics notifications; returns uri -> diagnostics.
+    fn published(reader: &mut impl BufRead, n: usize) -> std::collections::BTreeMap<String, Value> {
+        (0..n)
+            .map(|_| {
+                let m = read(reader);
+                assert_eq!(m["method"], "textDocument/publishDiagnostics", "{m}");
+                (
+                    m["params"]["uri"].as_str().unwrap().to_owned(),
+                    m["params"]["diagnostics"].clone(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn lsp_checks_app_files_as_part_of_the_app() {
+        let app = temp_dir("lsp");
+        copy_tree(&shop(), &app);
+        let service = app.join("app/orders/service.irq");
+        let route = app.join("app/orders/routes/quote.irq");
+        let model = app.join("app/orders/model.irq");
+        let (service_uri, route_uri, model_uri) = (uri(&service), uri(&route), uri(&model));
+        let service_text = std::fs::read_to_string(&service).unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_irq"))
+            .arg("lsp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut send = |m: Value| stdin.write_all(&frame(&m)).unwrap();
+        send(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}));
+        read(&mut stdout);
+
+        // An unsaved type error is reported in its file, at its line.
+        let broken = service_text.replace("total: total", "total: \"x\"");
+        send(
+            json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":service_uri,"languageId":"irq","version":1,"text":broken}}}),
+        );
+        let diagnostics = &published(&mut stdout, 1)[&service_uri];
+        assert_eq!(diagnostics.as_array().unwrap().len(), 1, "{diagnostics}");
+        let line = service_text
+            .lines()
+            .position(|l| l.contains("total: total"))
+            .unwrap();
+        assert_eq!(diagnostics[0]["range"]["start"]["line"], line);
+        // Fixed: no diagnostics.
+        send(
+            json!({"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":service_uri,"version":2},"contentChanges":[{"text":service_text}]}}),
+        );
+        assert_eq!(published(&mut stdout, 1)[&service_uri], json!([]));
+
+        // Hover and definition across features: `products.find_product`.
+        let (l, c) = service_text
+            .lines()
+            .enumerate()
+            .find_map(|(i, l)| l.find("find_product").map(|c| (i, c + 2)))
+            .unwrap();
+        send(
+            json!({"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":service_uri},"position":{"line":l,"character":c}}}),
+        );
+        let hover = read(&mut stdout);
+        assert!(
+            hover["result"]["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .contains("# products (app/products/service.irq)\npub fn find_product(id: ProductId) -> Product | err(NotFound)"),
+            "{hover}"
+        );
+        send(
+            json!({"jsonrpc":"2.0","id":3,"method":"textDocument/definition","params":{"textDocument":{"uri":service_uri},"position":{"line":l,"character":c}}}),
+        );
+        let definition = read(&mut stdout);
+        assert!(
+            definition["result"]["uri"]
+                .as_str()
+                .unwrap()
+                .ends_with("app/products/service.irq"),
+            "{definition}"
+        );
+
+        // Hover on a route method shows what the request does.
+        let route_text = std::fs::read_to_string(&route).unwrap();
+        send(
+            json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":route_uri,"languageId":"irq","version":1,"text":route_text}}}),
+        );
+        published(&mut stdout, 2);
+        let l = route_text
+            .lines()
+            .position(|l| l.starts_with("pub fn post("))
+            .unwrap();
+        send(
+            json!({"jsonrpc":"2.0","id":4,"method":"textDocument/hover","params":{"textDocument":{"uri":route_uri},"position":{"line":l,"character":8}}}),
+        );
+        let hover = read(&mut stdout);
+        let text = hover["result"]["contents"]["value"].as_str().unwrap();
+        assert!(
+            text.contains("POST /orders/quote")
+                && text.contains("auth: none")
+                && text.contains("OutOfStock"),
+            "{text}"
+        );
+
+        // Formatting works on files without a `mod` line.
+        let messy = std::fs::read_to_string(&model)
+            .unwrap()
+            .replace("price * to_u64(q.value)", "price*to_u64(q.value)");
+        send(
+            json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":model_uri,"languageId":"irq","version":1,"text":messy}}}),
+        );
+        published(&mut stdout, 3);
+        send(
+            json!({"jsonrpc":"2.0","id":5,"method":"textDocument/formatting","params":{"textDocument":{"uri":model_uri},"options":{}}}),
+        );
+        let formatting = read(&mut stdout);
+        assert!(
+            formatting["result"][0]["newText"]
+                .as_str()
+                .unwrap()
+                .contains("price * to_u64(q.value)"),
+            "{formatting}"
+        );
+
+        send(json!({"jsonrpc":"2.0","id":6,"method":"shutdown"}));
+        read(&mut stdout);
+        send(json!({"jsonrpc":"2.0","method":"exit"}));
+        assert!(child.wait().unwrap().success());
+        let _ = std::fs::remove_dir_all(&app);
+    }
+}

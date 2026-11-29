@@ -1363,7 +1363,8 @@ What it means precisely:
 ### Editors
 
 `irq lsp` works with any LSP client. Setup for Helix, Neovim and VS Code is in
-[`editors.md`](editors.md).
+[`editors.md`](editors.md). In an irq-web app it checks each file as part of the whole app
+([web.md](web.md#in-the-editor)).
 
 ---
 

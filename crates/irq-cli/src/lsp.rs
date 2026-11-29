@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
 
 // ------------------------------------------------------------------ JSON
 
@@ -333,6 +334,11 @@ fn word_at(text: &str, at: usize) -> Option<String> {
 /// `(line, header text)` of the function, struct, enum or enum variant named `name`.
 fn definition(text: &str, name: &str) -> Option<(usize, String)> {
     let module = irq_parser::parse(text).ok()?;
+    definition_in(&module, name)
+}
+
+/// Like [`definition`], in a parsed module.
+fn definition_in(module: &irq_ast::Module, name: &str) -> Option<(usize, String)> {
     if let Some(f) = module.functions.iter().find(|f| f.name == name) {
         return Some((f.line, f.signature.clone()));
     }
@@ -375,6 +381,183 @@ fn definition(text: &str, name: &str) -> Option<(usize, String)> {
                 .map_or(e.line, |v| v.line);
             Some((line, format!("enum {}\n{}", e.name, variants.join("\n"))))
         })
+}
+
+// ------------------------------------------------------------- web apps
+//
+// A file under `app/` of a folder with `irq.toml` belongs to an irq-web app. It
+// has no `mod` line, and its meaning depends on the other files of its
+// feature and on the features it uses, so it is checked as part of the whole
+// app (with the editor's unsaved buffers), not alone.
+
+/// A `file://` URI as a path (percent escapes decoded).
+fn uri_path(uri: &str) -> Option<PathBuf> {
+    let raw = uri.strip_prefix("file://")?;
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    let text = String::from_utf8(out).ok()?;
+    // `file:///C:/x` on Windows.
+    let text = match text.strip_prefix('/') {
+        Some(rest) if rest.get(1..2) == Some(":") => rest.to_owned(),
+        _ => text,
+    };
+    Some(PathBuf::from(text))
+}
+
+/// `(app root, path relative to it)` when `uri` is a file of an irq-web app.
+fn app_of(uri: &str) -> Option<(PathBuf, PathBuf)> {
+    let path = uri_path(uri)?;
+    let mut dir = path.parent()?;
+    loop {
+        if dir.join("irq.toml").is_file() && dir.join("app").is_dir() {
+            let relative = path.strip_prefix(dir).ok()?.to_owned();
+            return relative
+                .starts_with("app")
+                .then(|| (dir.to_owned(), relative));
+        }
+        dir = dir.parent()?;
+    }
+}
+
+fn file_uri(path: &Path) -> String {
+    let text = path.to_string_lossy().replace('\\', "/");
+    if text.starts_with('/') {
+        format!("file://{text}")
+    } else {
+        format!("file:///{text}")
+    }
+}
+
+/// The open buffers of the app at `root`, relative to it.
+fn buffers(documents: &HashMap<String, String>, root: &Path) -> Vec<(PathBuf, String)> {
+    documents
+        .iter()
+        .filter_map(|(uri, text)| {
+            let (r, relative) = app_of(uri)?;
+            (r == root).then(|| (relative, text.clone()))
+        })
+        .collect()
+}
+
+/// The diagnostics of one app file, from checking the whole app.
+fn app_diagnostics(text: &str, relative: &Path, problems: &[irq_web::WebDiagnostic]) -> Json {
+    let mut out = Vec::new();
+    for p in problems {
+        if p.file.as_deref() != Some(relative) {
+            continue;
+        }
+        let (start, end) = p
+            .span
+            .unwrap_or_else(|| line_range(text, p.line.unwrap_or(1).max(1)));
+        out.push(obj(vec![
+            ("range", range(text, start, end)),
+            ("severity", Json::Num(1.0)),
+            ("code", Json::Str(p.code.to_owned())),
+            ("source", Json::Str("irq web".into())),
+            ("message", Json::Str(p.message.clone())),
+        ]));
+    }
+    Json::Arr(out)
+}
+
+/// The identifier under the cursor and the module it is qualified with
+/// (`products` in `products.find_product`).
+fn qualified_at(text: &str, at: usize) -> Option<(Option<String>, String)> {
+    let tokens = irq_lexer::lex(text).ok()?;
+    let index = tokens.iter().position(|t| {
+        matches!(t.kind, irq_lexer::TokenKind::Ident(_)) && t.span.start <= at && at <= t.span.end
+    })?;
+    let irq_lexer::TokenKind::Ident(name) = &tokens[index].kind else {
+        return None;
+    };
+    let qualifier = match (index.checked_sub(2), index.checked_sub(1)) {
+        (Some(q), Some(dot)) if matches!(tokens[dot].kind, irq_lexer::TokenKind::Dot) => {
+            match &tokens[q].kind {
+                irq_lexer::TokenKind::Ident(m) => Some(m.clone()),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    Some((qualifier, name.clone()))
+}
+
+/// What the cursor names in an app file: `(file, line, markdown)`.
+fn app_lookup(
+    app: &irq_web::WebApp,
+    relative: &Path,
+    text: &str,
+    at: usize,
+) -> Option<(PathBuf, usize, String)> {
+    let (qualifier, word) = qualified_at(text, at)?;
+    let feature_name = relative
+        .components()
+        .nth(1)?
+        .as_os_str()
+        .to_string_lossy()
+        .into_owned();
+    // A route method in its own file: what the request does.
+    if qualifier.is_none()
+        && let Some(route) = app
+            .routes
+            .iter()
+            .find(|r| r.file == relative && r.method == word)
+    {
+        let modules = irq_web::lower(app).ok()?;
+        let map = parse_json(&irq_web::map_json(app, &modules, Some(&route.feature)).ok()?)?;
+        let routes = match map.path(&["features"]) {
+            Some(Json::Arr(features)) => match features.first().and_then(|f| f.get("routes")) {
+                Some(Json::Arr(routes)) => routes.clone(),
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        };
+        let entry = routes.iter().find(|r| {
+            r.get("line").and_then(Json::num) == Some(route.line as f64)
+                && r.get("file").and_then(Json::str)
+                    == Some(&route.file.to_string_lossy().replace('\\', "/"))
+        })?;
+        let mut body = String::new();
+        entry.write(&mut body);
+        let markdown = format!(
+            "**{} {}** · `auth: {}`\n\n```json\n{body}\n```",
+            route.method.to_uppercase(),
+            route.path,
+            route.auth
+        );
+        return Some((route.file.clone(), route.line, markdown));
+    }
+    let feature = match &qualifier {
+        Some(q) => app.features.iter().find(|f| &f.name == q)?,
+        None => app.features.iter().find(|f| f.name == feature_name)?,
+    };
+    let (line, header) = definition_in(&feature.module, &word)?;
+    let file = feature.origins.get(&word).cloned().or_else(|| {
+        // A variant: the file of its enum.
+        let e = feature
+            .module
+            .enums
+            .iter()
+            .find(|e| e.variants.iter().any(|v| v.name == word))?;
+        feature.origins.get(&e.name).cloned()
+    })?;
+    let shown = format!(
+        "# {} ({})\n{header}",
+        feature.name,
+        file.to_string_lossy().replace('\\', "/")
+    );
+    Some((file, line, format!("```irq\n{shown}\n```")))
 }
 
 // ------------------------------------------------------------- transport
@@ -490,7 +673,26 @@ pub fn serve(input: &mut impl BufRead, output: &mut impl Write) -> i32 {
                 };
                 if let Some(text) = text {
                     documents.insert(uri.clone(), text.to_owned());
-                    publish(output, &uri, diagnostics(text));
+                    match app_of(&uri) {
+                        // A change can affect every open file of the app.
+                        Some((root, _)) => {
+                            let problems = irq_web::load_with(&root, &buffers(&documents, &root))
+                                .err()
+                                .unwrap_or_default();
+                            for (other, text) in &documents {
+                                if let Some((r, relative)) = app_of(other)
+                                    && r == root
+                                {
+                                    publish(
+                                        output,
+                                        other,
+                                        app_diagnostics(text, &relative, &problems),
+                                    );
+                                }
+                            }
+                        }
+                        None => publish(output, &uri, diagnostics(text)),
+                    }
                 }
             }
             "textDocument/didClose" => {
@@ -501,7 +703,11 @@ pub fn serve(input: &mut impl BufRead, output: &mut impl Write) -> i32 {
                 let edits = documents
                     .get(&uri)
                     .and_then(|text| {
-                        let formatted = irq_parser::format_source(text).ok()?;
+                        let formatted = if app_of(&uri).is_some() {
+                            irq_parser::format_unit(text).ok()?
+                        } else {
+                            irq_parser::format_source(text).ok()?
+                        };
                         (formatted != *text).then(|| {
                             Json::Arr(vec![obj(vec![
                                 ("range", range(text, 0, text.len())),
@@ -518,6 +724,31 @@ pub fn serve(input: &mut impl BufRead, output: &mut impl Write) -> i32 {
                     let character = params
                         .path(&["position", "character"])
                         .and_then(Json::num)? as usize;
+                    if let Some((root, relative)) = app_of(&uri) {
+                        let app = irq_web::load_with(&root, &buffers(&documents, &root)).ok()?;
+                        let (file, def_line, markdown) =
+                            app_lookup(&app, &relative, text, offset(text, line, character))?;
+                        return Some(if method.ends_with("definition") {
+                            let target = root.join(&file);
+                            let target_text = documents
+                                .get(&file_uri(&target))
+                                .cloned()
+                                .or_else(|| std::fs::read_to_string(&target).ok())?;
+                            let (start, end) = line_range(&target_text, def_line);
+                            obj(vec![
+                                ("uri", Json::Str(file_uri(&target))),
+                                ("range", range(&target_text, start, end)),
+                            ])
+                        } else {
+                            obj(vec![(
+                                "contents",
+                                obj(vec![
+                                    ("kind", Json::Str("markdown".into())),
+                                    ("value", Json::Str(markdown)),
+                                ]),
+                            )])
+                        });
+                    }
                     let word = word_at(text, offset(text, line, character))?;
                     let (def_line, header) = definition(text, &word)?;
                     let (start, end) = line_range(text, def_line);

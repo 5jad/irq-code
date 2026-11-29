@@ -8,6 +8,17 @@ use irq_lexer::{Token, TokenKind};
 /// Formats a module. Fails (with the parse error) if the source is not valid IRQ.
 pub fn format_source(source: &str) -> Result<String, ParseError> {
     parse(source)?;
+    format_checked(source)
+}
+
+/// Formats a file of a web feature (no `mod` line). Fails like [`format_source`].
+pub fn format_unit(source: &str) -> Result<String, ParseError> {
+    crate::parse_unit(source, "unit").map_err(|mut e| e.remove(0))?;
+    format_checked(source)
+}
+
+/// Formats source that already parsed.
+fn format_checked(source: &str) -> Result<String, ParseError> {
     let source = source.replace("\r\n", "\n");
     let tokens = irq_lexer::lex(&source).map_err(|e| ParseError {
         code: e.code,
