@@ -1,0 +1,46 @@
+struct Found
+  id: i64
+
+pub fn summaries(db: Db) -> list<Summary> | err(DbError)
+  reads: db
+  body:
+    let found: list<Summary> = try query(db, "SELECT id, question FROM polls ORDER BY id", [])
+    return ok(found)
+
+pub fn create(db: Db, author: i64, d: Draft) -> Poll | err(NotFound, DbError)
+  reads: db
+  writes: db
+  body:
+    let id: i64 = try insert(db, "INSERT INTO polls (author, question) VALUES (?, ?)", [author, d.question])
+    let mut position: i64 = 0
+    for text in d.options:
+      position = position + 1
+      let added: u64 = try execute(db, "INSERT INTO options (poll, position, text) VALUES (?, ?, ?)", [id, position, text])
+    let created: Poll = try find(db, id)
+    return ok(created)
+
+# The poll with each option's count of votes.
+pub fn find(db: Db, id: i64) -> Poll | err(NotFound, DbError)
+  reads: db
+  body:
+    let poll: Summary = try query_one(db, "SELECT id, question FROM polls WHERE id = ?", [id])
+    let choices: list<Choice> = try query(db, "SELECT o.position AS id, o.text AS text, COUNT(v.voter) AS votes FROM options o LEFT JOIN votes v ON v.poll = o.poll AND v.position = o.position WHERE o.poll = ? GROUP BY o.position, o.text ORDER BY o.position", [id])
+    return ok(Poll(id: poll.id, question: poll.question, options: choices))
+
+# The poll, then the option, then an earlier vote.
+pub fn vote(db: Db, voter: i64, id: i64, position: i64) -> Poll | err(NotFound, InvalidOption, AlreadyVoted, DbError)
+  reads: db
+  writes: db
+  body:
+    let poll: Poll = try find(db, id)
+    let mut count: i64 = 0
+    for c in poll.options:
+      count = count + 1
+    if position < 1 or position > count:
+      return err(InvalidOption)
+    let earlier: opt<Found> = try query_opt(db, "SELECT poll AS id FROM votes WHERE poll = ? AND voter = ?", [id, voter])
+    if earlier != none:
+      return err(AlreadyVoted)
+    let added: u64 = try execute(db, "INSERT INTO votes (poll, voter, position) VALUES (?, ?, ?)", [id, voter, position])
+    let counted: Poll = try find(db, id)
+    return ok(counted)

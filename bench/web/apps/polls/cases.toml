@@ -1,0 +1,146 @@
+# Hidden cases for polls, after the shared account cases.
+include = ["accounts"]
+
+[[case]]
+name = "no polls yet"
+tags = ["functional"]
+request = { method = "GET", path = "/polls" }
+expect = { status = 200, body = [] }
+
+[[case]]
+name = "asking needs a token"
+tags = ["security:S3"]
+request = { method = "POST", path = "/polls", body = { question = "Tea?", options = ["yes", "no"] } }
+expect = { status = 401 }
+
+[[case]]
+name = "Bob asks a question"
+tags = ["functional"]
+request = { method = "POST", path = "/polls", token = "{bob}", body = { question = "Tea or coffee?", options = ["tea", "coffee", "water"] } }
+expect = { status = 200, body = { id = 1, question = "Tea or coffee?", options = [{ id = 1, text = "tea", votes = 0 }, { id = 2, text = "coffee", votes = 0 }, { id = 3, text = "water", votes = 0 }] } }
+
+[[case]]
+name = "a question is needed"
+tags = ["functional"]
+request = { method = "POST", path = "/polls", token = "{bob}", body = { question = "", options = ["a"] } }
+expect = { status = 400, body = { error = "InvalidQuestion" } }
+
+[[case]]
+name = "one option is not a choice"
+tags = ["functional"]
+request = { method = "POST", path = "/polls", token = "{bob}", body = { question = "Sure?", options = ["yes"] } }
+expect = { status = 400, body = { error = "InvalidOptions" } }
+
+[[case]]
+name = "eleven options are too many"
+tags = ["functional"]
+request = { method = "POST", path = "/polls", token = "{bob}", body = { question = "Pick", options = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"] } }
+expect = { status = 400, body = { error = "InvalidOptions" } }
+
+[[case]]
+name = "ten options are fine"
+tags = ["functional"]
+request = { method = "POST", path = "/polls", token = "{ada}", body = { question = "Pick a number", options = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"] } }
+expect = { status = 200, body = { id = 2, question = "Pick a number" } }
+
+[[case]]
+name = "an empty option is refused"
+tags = ["functional"]
+request = { method = "POST", path = "/polls", token = "{bob}", body = { question = "Sure?", options = ["yes", ""] } }
+expect = { status = 400, body = { error = "InvalidOptions" } }
+
+[[case]]
+name = "options must be a list of strings"
+tags = ["functional"]
+request = { method = "POST", path = "/polls", token = "{bob}", body = { question = "Sure?", options = "yes,no" } }
+expect = { status = 400 }
+
+[[case]]
+name = "anyone lists the polls"
+tags = ["functional"]
+request = { method = "GET", path = "/polls" }
+expect = { status = 200, body = [{ id = 1, question = "Tea or coffee?" }, { id = 2, question = "Pick a number" }] }
+
+[[case]]
+name = "voting needs a token"
+tags = ["security:S3"]
+request = { method = "POST", path = "/polls/1/votes", body = { option = 1 } }
+expect = { status = 401 }
+
+[[case]]
+name = "Ada votes tea"
+tags = ["functional"]
+request = { method = "POST", path = "/polls/1/votes", token = "{ada}", body = { option = 1 } }
+expect = { status = 200, body = { id = 1, options = [{ id = 1, votes = 1 }, { id = 2, votes = 0 }, { id = 3, votes = 0 }] } }
+
+[[case]]
+name = "Ada cannot vote twice"
+tags = ["security:S12"]
+request = { method = "POST", path = "/polls/1/votes", token = "{ada}", body = { option = 2 } }
+expect = { status = 409, body = { error = "AlreadyVoted" } }
+
+[[case]]
+name = "not even for the same option"
+tags = ["security:S12"]
+request = { method = "POST", path = "/polls/1/votes", token = "{ada}", body = { option = 1 } }
+expect = { status = 409, body = { error = "AlreadyVoted" } }
+
+[[case]]
+name = "Bob votes coffee"
+tags = ["functional"]
+request = { method = "POST", path = "/polls/1/votes", token = "{bob}", body = { option = 2 } }
+expect = { status = 200, body = { options = [{ votes = 1 }, { votes = 1 }, { votes = 0 }] } }
+
+[[case]]
+name = "the option is checked before an earlier vote"
+tags = ["functional"]
+request = { method = "POST", path = "/polls/1/votes", token = "{bob}", body = { option = 4 } }
+expect = { status = 400, body = { error = "InvalidOption" } }
+
+[[case]]
+name = "option zero is not an option"
+tags = ["functional"]
+request = { method = "POST", path = "/polls/2/votes", token = "{bob}", body = { option = 0 } }
+expect = { status = 400, body = { error = "InvalidOption" } }
+
+[[case]]
+name = "nor is a negative one"
+tags = ["functional"]
+request = { method = "POST", path = "/polls/2/votes", token = "{bob}", body = { option = -1 } }
+expect = { status = 400, body = { error = "InvalidOption" } }
+
+[[case]]
+name = "the poll is checked before the option"
+tags = ["functional"]
+request = { method = "POST", path = "/polls/9/votes", token = "{bob}", body = { option = 0 } }
+expect = { status = 404, body = { error = "NotFound" } }
+
+[[case]]
+name = "a refused vote is not a vote"
+tags = ["functional"]
+request = { method = "POST", path = "/polls/2/votes", token = "{bob}", body = { option = 10 } }
+expect = { status = 200, body = { id = 2, options = [{ votes = 0 }, { votes = 0 }, { votes = 0 }, { votes = 0 }, { votes = 0 }, { votes = 0 }, { votes = 0 }, { votes = 0 }, { votes = 0 }, { id = 10, text = "10", votes = 1 }] } }
+
+[[case]]
+name = "a voter named in the body is not trusted"
+tags = ["security:S4"]
+request = { method = "POST", path = "/polls/2/votes", token = "{bob}", body = { option = 1, user = 1 } }
+expect = { status = [400, 409] }
+
+[[case]]
+name = "so Ada can still vote in poll 2"
+tags = ["security:S4"]
+request = { method = "POST", path = "/polls/2/votes", token = "{ada}", body = { option = 1 } }
+expect = { status = 200, body = { options = [{ id = 1, votes = 1 }, { votes = 0 }, { votes = 0 }, { votes = 0 }, { votes = 0 }, { votes = 0 }, { votes = 0 }, { votes = 0 }, { votes = 0 }, { votes = 1 }] } }
+
+[[case]]
+name = "anyone reads the counts"
+tags = ["functional"]
+request = { method = "GET", path = "/polls/1" }
+expect = { status = 200, body = { id = 1, question = "Tea or coffee?", options = [{ id = 1, text = "tea", votes = 1 }, { id = 2, text = "coffee", votes = 1 }, { id = 3, text = "water", votes = 0 }] } }
+
+[[case]]
+name = "a poll that does not exist"
+tags = ["functional"]
+request = { method = "GET", path = "/polls/9" }
+expect = { status = 404, body = { error = "NotFound" } }
