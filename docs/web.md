@@ -50,7 +50,7 @@ The full examples are [`examples/web/shop`](../examples/web/shop) and
 | `irq web audit <app> [--markdown]` | What a person should review for security, with file and line ([below](#security-review-irq-web-audit)) |
 | `irq web openapi <app>` | An OpenAPI 3.1 description, from the routes and types |
 | `irq web test <app> [--cover]` | Run every feature's `test` blocks and `tests.http.toml` cases in the interpreter; `--cover` lists the routes and errors no case reaches |
-| `irq web dev <app> [--port N]` | Serve the app with the interpreter, without `rustc`; reloads when a file changes |
+| `irq web dev <app> [--port N] [--db FILE]` | Serve the app with the interpreter, without `rustc`; reloads when a file changes. `--db` uses another SQLite file, like a built server |
 | `irq web build <app> <out>` | Compile the app into one native server executable |
 | `irq web serve <app> [--port N]` | Build and run it |
 

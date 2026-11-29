@@ -65,11 +65,21 @@ fn fingerprint(root: &Path) -> u64 {
     hasher.finish()
 }
 
-fn load(root: &Path) -> Result<Loaded, Vec<WebDiagnostic>> {
+fn load(root: &Path, db: Option<&Path>) -> Result<Loaded, Vec<WebDiagnostic>> {
     let app = crate::load(root)?;
     let modules = crate::lower(&app).map_err(|m| vec![WebDiagnostic::web(None, None, m)])?;
     let loaded = Loaded { app, modules };
-    let target = database_target(&loaded.app, root)?;
+    let target = match (db, &loaded.app.postgres) {
+        (Some(path), None) => DbTarget::File(path.to_owned()),
+        (Some(_), Some(secret)) => {
+            return Err(vec![WebDiagnostic::web(
+                Some(PathBuf::from("irq.toml")),
+                None,
+                format!("`--db` names a SQLite file; this app uses PostgreSQL from {secret}"),
+            )]);
+        }
+        (None, _) => database_target(&loaded.app, root)?,
+    };
     open_database(&loaded, &target)?;
     Ok(loaded)
 }
@@ -238,16 +248,18 @@ fn log_db_error(e: &str) {
     eprintln!("{line}");
 }
 
-/// Serves `root` on `host:port` until the process ends. `report` is called
+/// Serves `root` on `host:port` until the process ends, with its SQLite file at
+/// `db` when given (as a built server's `--db`). `report` is called
 /// with the diagnostics each time a reload finds errors, and with an empty
 /// slice when the app loads cleanly.
 pub fn serve(
     root: &Path,
     host: &str,
     port: Option<u16>,
+    db: Option<PathBuf>,
     report: impl Fn(&[WebDiagnostic]) + Send + Sync + 'static,
 ) -> Result<(), Vec<WebDiagnostic>> {
-    let first = load(root)?;
+    let first = load(root, db.as_deref())?;
     for name in &first.app.secrets {
         if std::env::var(name).is_err() {
             eprintln!("{{\"level\":\"warn\",\"secret_missing\":{name:?}}}");
@@ -266,7 +278,7 @@ pub fn serve(
             let now = fingerprint(&root);
             if now != state.fingerprint {
                 state.fingerprint = now;
-                state.loaded = match load(&root) {
+                state.loaded = match load(&root, db.as_deref()) {
                     Ok(loaded) => {
                         report(&[]);
                         Ok(Arc::new(loaded))

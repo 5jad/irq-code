@@ -1880,3 +1880,32 @@ fn fresh_database_tests_are_isolated_on_sqlite_and_postgres() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `irq web dev --db FILE` keeps the data in FILE, like a built server's `--db`,
+/// and leaves the app folder untouched.
+#[test]
+fn dev_server_takes_its_database_file_from_db() {
+    let dir = temp_dir("devdb");
+    let app = dir.join("app");
+    copy_tree(&tasks(), &app);
+    let _ = std::fs::remove_dir_all(app.join("data"));
+    let db = dir.join("elsewhere.db");
+    let mut command = irq();
+    command
+        .args(["web", "dev"])
+        .arg(&app)
+        .args(["--port", "0", "--db"])
+        .arg(&db);
+    let dev = launch(command);
+    let (status, body) = request(
+        dev.port,
+        "POST",
+        "/accounts",
+        Some(r#"{"email":"ada@example.com","password":"correct horse"}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    drop(dev);
+    assert!(db.exists());
+    assert!(!app.join("data").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}

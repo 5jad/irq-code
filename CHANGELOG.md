@@ -5,6 +5,9 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **`irq web dev --db FILE`:** the interpreter server keeps its SQLite data in `FILE`,
+  as a built server's `--db` does, instead of `<app>/data/<app>.db`.
+
 - **Fix:** a struct of another module inside `opt<...>` or `map<..., ...>` (for example
   `opt<accounts.Account>` returned by `accounts.by_email`) kept its unqualified name,
   so the caller's correct type annotation was refused. Only `list<...>` was handled.

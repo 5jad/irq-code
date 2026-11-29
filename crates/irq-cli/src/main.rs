@@ -1027,7 +1027,7 @@ fn web_command(args: &[String]) -> ExitCode {
             &[Diagnostic::error(
                 codes::INVALID_USAGE,
                 "usage_error",
-                "usage: irq web check <app> | irq web routes <app> | irq web build <app> <output> | irq web serve <app> [--port N] [--host ADDRESS] | irq web dev <app> [--port N] [--host ADDRESS] | irq web map <app> [feature] | irq web explain <app> <METHOD> <url> | irq web test <app> [--cover] | irq web audit <app> [--markdown] | irq web openapi <app> | irq web new <dir> | irq web add feature <app> <name> | irq web add route <app> <feature/path> [method]",
+                "usage: irq web check <app> | irq web routes <app> | irq web build <app> <output> | irq web serve <app> [--port N] [--host ADDRESS] | irq web dev <app> [--port N] [--host ADDRESS] [--db FILE] | irq web map <app> [feature] | irq web explain <app> <METHOD> <url> | irq web test <app> [--cover] | irq web audit <app> [--markdown] | irq web openapi <app> | irq web new <dir> | irq web add feature <app> <name> | irq web add route <app> <feature/path> [method]",
             )],
             &SourceMap::default(),
         );
@@ -1216,11 +1216,13 @@ fn web_command(args: &[String]) -> ExitCode {
 fn web_dev(root: &Path, options: &[String]) -> Result<ExitCode, ()> {
     let mut port = None;
     let mut host = String::from("127.0.0.1");
+    let mut db = None;
     let mut i = 0;
     while i < options.len() {
         match (options[i].as_str(), options.get(i + 1)) {
             ("--port", Some(p)) => port = Some(p.parse().map_err(|_| ())?),
             ("--host", Some(h)) => host = h.clone(),
+            ("--db", Some(d)) => db = Some(PathBuf::from(d)),
             _ => return Err(()),
         }
         i += 2;
@@ -1233,7 +1235,7 @@ fn web_dev(root: &Path, options: &[String]) -> Result<ExitCode, ()> {
             web_diagnostics(&report_root, problems);
         }
     };
-    match irq_web::dev::serve(root, &host, port, report) {
+    match irq_web::dev::serve(root, &host, port, db, report) {
         Ok(()) => Ok(ExitCode::SUCCESS),
         Err(problems) => {
             web_diagnostics(root, &problems);
