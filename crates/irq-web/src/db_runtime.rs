@@ -342,3 +342,97 @@ pub(crate) fn __rt_authorize(
     }
     Ok(Some(user))
 }
+
+// ---------------------------------------------------------------- outgoing HTTP
+//
+// `http_get` and `http_post` reach only the hosts irq.toml lists in
+// `[http] allow`, exactly. This is what keeps a URL built from user input from
+// reaching an internal address (SSRF). HTTPS only; plain HTTP is accepted for
+// localhost, for local tests. Redirects are not followed (a redirect could leave
+// the allowed hosts), replies are limited to 1 MiB, and a request times out
+// after 10 seconds. Any status other than 2xx is an error.
+
+static __RT_HTTP_ALLOW: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+pub(crate) fn __rt_http_set_allow(hosts: &[String]) {
+    *__RT_HTTP_ALLOW.lock().unwrap_or_else(|e| e.into_inner()) = hosts.to_vec();
+}
+
+/// The authority (`host` or `host:port`, lower case) of an allowed-scheme URL.
+pub(crate) fn __rt_url_authority(url: &str) -> Result<String, String> {
+    let (rest, https) = if let Some(rest) = url.strip_prefix("https://") {
+        (rest, true)
+    } else if let Some(rest) = url.strip_prefix("http://") {
+        (rest, false)
+    } else {
+        return Err("a URL starts with https://".to_string());
+    };
+    let end = rest
+        .find(|c| c == '/' || c == '?' || c == '#')
+        .unwrap_or(rest.len());
+    let authority = rest[..end].to_ascii_lowercase();
+    if authority.is_empty() || authority.contains('@') || authority.contains('\\') {
+        return Err("the URL has no plain host".to_string());
+    }
+    let host = match authority.rsplit_once(':') {
+        Some((host, port)) if port.chars().all(|c| c.is_ascii_digit()) => host,
+        _ => authority.as_str(),
+    };
+    if !https && !(host == "localhost" || host == "127.0.0.1" || host == "[::1]") {
+        return Err("plain http:// is only for localhost; use https://".to_string());
+    }
+    Ok(authority)
+}
+
+/// One request to an allowed host; the reply's body, or why it failed.
+pub(crate) fn __rt_http(method: &str, url: &str, body: Option<&str>) -> Result<String, String> {
+    let authority = __rt_url_authority(url)?;
+    let allowed = __RT_HTTP_ALLOW
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|a| *a == authority);
+    if !allowed {
+        return Err(format!(
+            "{authority} is not in irq.toml [http] allow; requests go only to listed hosts"
+        ));
+    }
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(10)))
+        .max_redirects(0)
+        .max_redirects_will_error(false)
+        .http_status_as_error(false)
+        .build()
+        .new_agent();
+    let reply = match body {
+        None => agent.get(url).call(),
+        Some(json) => agent
+            .post(url)
+            .header("Content-Type", "application/json")
+            .send(json),
+    };
+    // The log gets the host and a kind of failure, never the URL (it may carry
+    // a secret in its query).
+    let failed = |e: &ureq::Error| {
+        let kind = match e {
+            ureq::Error::Timeout(_) => "timed out",
+            ureq::Error::HostNotFound => "host not found",
+            ureq::Error::ConnectionFailed => "connection failed",
+            ureq::Error::BodyExceedsLimit(_) => "reply larger than 1 MiB",
+            ureq::Error::Io(_) => "network error",
+            _ => "request failed",
+        };
+        format!("{method} {authority}: {kind}")
+    };
+    let mut reply = reply.map_err(|e| failed(&e))?;
+    let status = reply.status().as_u16();
+    if !(200..300).contains(&status) {
+        return Err(format!("{method} {authority}: status {status}"));
+    }
+    reply
+        .body_mut()
+        .with_config()
+        .limit(1024 * 1024)
+        .read_to_string()
+        .map_err(|e| failed(&e))
+}

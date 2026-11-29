@@ -583,6 +583,8 @@ pub const INTRINSICS: &[(&str, &[&str])] = &[
     ("start_session", &["DbError"]),
     ("end_session", &["DbError"]),
     ("read_secret", &[]),
+    ("http_get", &["HttpError"]),
+    ("http_post", &["HttpError"]),
 ];
 
 /// Built-ins that need irq-web's native runtime (SQLite, Argon2, sessions).
@@ -596,6 +598,8 @@ pub const NATIVE_INTRINSICS: &[&str] = &[
     "verify_password",
     "start_session",
     "end_session",
+    "http_get",
+    "http_post",
 ];
 
 /// Database built-ins: `(db, "literal SQL", [params])`.
@@ -617,6 +621,7 @@ pub const CAPABILITIES: &[&str] = &[
     "Db",
     "CurrentUser",
     "Secrets",
+    "Http",
 ];
 
 pub fn is_capability(ty: &str) -> bool {
@@ -642,12 +647,13 @@ pub const BUILTIN_ERROR_TAGS: &[&str] = &[
     "InvalidData",
     "IoError",
     "DbError",
+    "HttpError",
 ];
 
 /// Resources a function may declare in `reads:`.
-pub const READ_RESOURCES: &[&str] = &["clock", "db", "env", "fs", "io", "secrets"];
+pub const READ_RESOURCES: &[&str] = &["clock", "db", "env", "fs", "io", "net", "secrets"];
 /// Resources a function may declare in `writes:`.
-pub const WRITE_RESOURCES: &[&str] = &["db", "fs", "io"];
+pub const WRITE_RESOURCES: &[&str] = &["db", "fs", "io", "net"];
 
 /// Effects of an intrinsic: `(reads, writes)` resources.
 pub fn intrinsic_effects(name: &str) -> (&'static [&'static str], &'static [&'static str]) {
@@ -658,6 +664,8 @@ pub fn intrinsic_effects(name: &str) -> (&'static [&'static str], &'static [&'st
         "read_line" | "read_all" => (&["io"], &[]),
         "env_var" => (&["env"], &[]),
         "read_secret" => (&["secrets"], &[]),
+        "http_get" => (&["net"], &[]),
+        "http_post" => (&[], &["net"]),
         "now_ms" => (&["clock"], &[]),
         "query" | "query_one" | "query_opt" => (&["db"], &[]),
         "execute" | "insert" | "start_session" | "end_session" => (&[], &["db"]),

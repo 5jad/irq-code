@@ -76,6 +76,7 @@ pub fn needs_database(modules: &[Module]) -> bool {
 /// `__rt_db_run` come from irq-web's `db_runtime.rs`, appended to the program.
 const DB_RUNTIME: &str = r#"
 #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct IrqDb;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct IrqHttp;
 
 /// Who sent the request: built by the server from the session, never by IRQ code.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,6 +97,14 @@ fn __rt_session_start(user_id: i64, roles: &Vec<String>) -> Result<String, IrqEr
 #[allow(dead_code)]
 fn __rt_session_end(user: &IrqCurrentUser) -> Result<(), IrqError> {
     __rt_end_session(&user.session).map_err(|e| { __rt_db_log(&e); IrqError::DbError })
+}
+#[allow(dead_code)]
+fn __rt_http_get(url: &str) -> Result<String, IrqError> {
+    __rt_http("GET", url, None).map_err(|e| { __rt_db_log(&e); IrqError::HttpError })
+}
+#[allow(dead_code)]
+fn __rt_http_post(url: &str, body: &str) -> Result<String, IrqError> {
+    __rt_http("POST", url, Some(body)).map_err(|e| { __rt_db_log(&e); IrqError::HttpError })
 }
 fn __rt_db_log(e: &str) {
     let mut line = String::from("{\"level\":\"warn\",\"db_error\":");
@@ -738,10 +747,9 @@ type DbIds = Option<BTreeSet<String>>;
 
 fn uses_db(modules: &[&Module]) -> DbIds {
     let native = |f: &irq_hir::Function| {
-        let mut found = f
-            .parameters
-            .iter()
-            .any(|(_, t)| *t == Type::Cap("Db".into()) || *t == Type::Cap("CurrentUser".into()));
+        let mut found = f.parameters.iter().any(
+            |(_, t)| matches!(t, Type::Cap(c) if c == "Db" || c == "CurrentUser" || c == "Http"),
+        );
         irq_hir::visit_expressions(f, &mut |e| {
             if let ExpressionKind::Intrinsic { name, .. } = &e.kind
                 && irq_ast::NATIVE_INTRINSICS.contains(&name.as_str())
@@ -1837,6 +1845,12 @@ fn emit_intrinsic(name: &str, args: &[Expression], ty: &Type) -> Result<String, 
             emit_borrow(&args[2])?
         ),
         "end_session" => format!("__rt_session_end({})", emit_borrow(&args[0])?),
+        "http_get" => format!("__rt_http_get({})", emit_borrow(&args[1])?),
+        "http_post" => format!(
+            "__rt_http_post({}, {})",
+            emit_borrow(&args[1])?,
+            emit_borrow(&args[2])?
+        ),
         // Tests are never built; the checker keeps `assert` out of functions.
         "assert" => format!("assert!({})", index(0)?),
         "encode_json" => format!("__rt_json_encode({})", emit_borrow(&args[0])?),

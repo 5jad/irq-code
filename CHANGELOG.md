@@ -5,6 +5,14 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **Outgoing HTTP (W4.2d, language item L8):**
+  - **In the language:** the `Http` capability, the `net` effect resource, and
+    `http_get` / `http_post`, which return the reply body or fail with `HttpError`.
+  - **Hosts:** only those in `[http] allow`, exactly, checked on every request (SSRF), and
+    statically for URLs that start with a literal.
+  - **Rules:** HTTPS (plain HTTP only for localhost), no redirects, 10 s and 1 MiB
+    limits, and the host-only log.
+  - **Audit:** `irq web audit` lists calls out. The client is ureq with rustls.
 - **Server settings (W4.2c):**
   - **Limits:** `[web] max_body_bytes`, `timeout_ms` and `max_connections`, with safe
     defaults and bounds.

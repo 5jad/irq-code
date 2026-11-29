@@ -1278,3 +1278,154 @@ fn settings_limits_cors_and_security_headers() {
     assert_eq!(kinds, ["cors_origins"]);
     let _ = std::fs::remove_dir_all(&app);
 }
+
+/// A tiny upstream service: answers every request with `{"echo":<body>}` (or
+/// `{"rate":3}` without a body), and 500 for `/broken`.
+fn upstream() -> u16 {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let (head, body) = loop {
+                let n = stream.read(&mut chunk).unwrap_or(0);
+                if n == 0 {
+                    break (String::new(), String::new());
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                let text = String::from_utf8_lossy(&buf).into_owned();
+                if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                    let length: usize = head
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|v| v.trim().parse().unwrap_or(0))
+                        })
+                        .unwrap_or(0);
+                    if body.len() >= length {
+                        break (head.to_owned(), body.to_owned());
+                    }
+                }
+            };
+            let (status, reply) = if head.contains("/broken") {
+                ("500 Internal Server Error", "{}".to_owned())
+            } else if body.is_empty() {
+                ("200 OK", r#"{"rate":3}"#.to_owned())
+            } else {
+                ("200 OK", format!(r#"{{"echo":{body}}}"#))
+            };
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                )
+                .as_bytes(),
+            );
+        }
+    });
+    port
+}
+
+#[test]
+fn http_reaches_only_listed_hosts() {
+    let port = upstream();
+    let app = temp_dir("http");
+    let write = |path: &str, text: &str| {
+        let full = app.join(path);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(full, text).unwrap();
+    };
+    write(
+        "irq.toml",
+        &format!("[package]\nname = \"rates\"\n\n[http]\nallow = [\"127.0.0.1:{port}\"]\n"),
+    );
+    write(
+        "app/rates/errors.irq",
+        "pub fn status(error: Error) -> u32\n  body:\n    match error:\n      HttpError:\n        return 502\n",
+    );
+    let base = format!("http://127.0.0.1:{port}");
+    write(
+        "app/rates/routes/index.irq",
+        &format!(
+            "pub struct Query\n  path: str\n\npub fn get(query: Query, http: Http) -> str | err(HttpError)\n  auth: none\n  reads: net\n  body:\n    let reply: str = try http_get(http, \"{base}/\" + query.path)\n    return ok(reply)\n\npub struct Payload\n  amount: i64\n\npub fn post(payload: Payload, http: Http) -> str | err(HttpError)\n  auth: none\n  writes: net\n  body:\n    let reply: str = try http_post(http, \"{base}/convert\", encode_json(payload.amount))\n    return ok(reply)\n"
+        ),
+    );
+    write(
+        "app/rates/routes/elsewhere.irq",
+        "pub struct Query\n  url: str\n\npub fn get(query: Query, http: Http) -> str | err(HttpError)\n  auth: none\n  reads: net\n  body:\n    let reply: str = try http_get(http, query.url)\n    return ok(reply)\n",
+    );
+    let app_s = app.to_str().unwrap();
+    let (ok, checked) = json_of(&["web", "check", app_s]);
+    assert!(ok, "{checked}");
+    let (_, audit) = json_of(&["web", "audit", app_s]);
+    assert!(audit.to_string().contains("calls_network"), "{audit}");
+
+    let binary = app.join(format!("rates{}", std::env::consts::EXE_SUFFIX));
+    let built = irq()
+        .args(["web", "build", app_s])
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stdout)
+    );
+    let built = start(&binary);
+    let dev = start_dev(&app);
+    let post = br#"{"amount":7}"#;
+    let requests: Vec<Vec<u8>> = vec![
+        b"GET /rates?path=rate HTTP/1.1\r\n\r\n".to_vec(),
+        b"GET /rates?path=broken HTTP/1.1\r\n\r\n".to_vec(),
+        [format!("POST /rates HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n", post.len()).as_bytes(), post].concat(),
+        // A URL from the request may not leave the allowed hosts.
+        b"GET /rates/elsewhere?url=http%3A%2F%2Flocalhost%3A1%2F HTTP/1.1\r\n\r\n".to_vec(),
+        b"GET /rates/elsewhere?url=https%3A%2F%2F169.254.169.254%2Flatest HTTP/1.1\r\n\r\n".to_vec(),
+        format!("GET /rates/elsewhere?url=http%3A%2F%2F127.0.0.1%3A{port}%2Frate HTTP/1.1\r\n\r\n").into_bytes(),
+    ];
+    let expected = [
+        (200, r#""{\"rate\":3}""#),
+        (502, r#"{"error":"HttpError"}"#),
+        (200, r#""{\"echo\":7}""#),
+        (502, r#"{"error":"HttpError"}"#),
+        (502, r#"{"error":"HttpError"}"#),
+        (200, r#""{\"rate\":3}""#),
+    ];
+    for (request, (status, body)) in requests.iter().zip(expected) {
+        let answer = raw(built.port, request);
+        assert_eq!(
+            (answer.0, answer.2.as_str()),
+            (status, body),
+            "{}",
+            String::from_utf8_lossy(request)
+        );
+        assert_eq!(answer, raw(dev.port, request));
+    }
+    drop((built, dev));
+
+    // A literal URL is checked before the app runs.
+    for (url, needle) in [
+        (
+            "https://api.example.com/x",
+            "api.example.com is not in irq.toml",
+        ),
+        (
+            "http://example.com/x",
+            "plain http:// is only for localhost",
+        ),
+    ] {
+        write(
+            "app/rates/routes/elsewhere.irq",
+            &format!(
+                "pub fn get(http: Http) -> str | err(HttpError)\n  auth: none\n  reads: net\n  body:\n    let reply: str = try http_get(http, \"{url}\")\n    return ok(reply)\n"
+            ),
+        );
+        let (ok, report) = json_of(&["web", "check", app_s]);
+        assert!(!ok);
+        assert!(report.to_string().contains(needle), "{needle}: {report}");
+    }
+    let _ = std::fs::remove_dir_all(&app);
+}

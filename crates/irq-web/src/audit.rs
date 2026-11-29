@@ -9,6 +9,7 @@
 //!   are the others meant to be public?);
 //! - **sessions from public routes**: login endpoints; the framework has no
 //!   rate limit, so guessing passwords must be limited elsewhere;
+//! - **network**: routes that call other services (and which hosts);
 //! - **secrets**: routes that read one (the value must not reach a response);
 //! - **unconditional writes**: `UPDATE`/`DELETE` without `WHERE`;
 //! - **settings**: limits raised above the defaults, and CORS origins;
@@ -132,6 +133,7 @@ pub fn audit(app: &WebApp, modules: &[Module]) -> Audit {
         reached.extend(calls(modules, index, &route.function));
         let mut starts_session = false;
         let mut reads_secret: Vec<String> = Vec::new();
+        let mut calls_out: Vec<String> = Vec::new();
         let mut statements = Vec::new();
         for qualified in &reached {
             let Some((f, file)) = function(app, modules, qualified) else {
@@ -141,6 +143,15 @@ pub fn audit(app: &WebApp, modules: &[Module]) -> Audit {
                 if let ExpressionKind::Intrinsic { name, args, .. } = &e.kind {
                     if name == "start_session" {
                         starts_session = true;
+                    }
+                    if name == "http_get" || name == "http_post" {
+                        let host = match crate::literal_authority(&args[1]) {
+                            Some(Ok(host)) => host,
+                            _ => "a host chosen at run time (still only from [http] allow)".into(),
+                        };
+                        if !calls_out.contains(&host) {
+                            calls_out.push(host);
+                        }
                     }
                     if name == "read_secret"
                         && let ExpressionKind::String(secret) = &args[1].kind
@@ -171,6 +182,19 @@ pub fn audit(app: &WebApp, modules: &[Module]) -> Audit {
                 } else {
                     "anyone may call it (`auth: none`) and it changes data: is that meant to be public?".into()
                 },
+            });
+        }
+        if !calls_out.is_empty() {
+            findings.push(Finding {
+                level: "review",
+                kind: "calls_network",
+                route: Some(label.clone()),
+                file: route.file.clone(),
+                line: Some(route.line),
+                message: format!(
+                    "calls {}: check what it sends there, and that a slow reply cannot hold the request (the timeout is 10 s)",
+                    calls_out.join(", ")
+                ),
             });
         }
         if !reads_secret.is_empty() {

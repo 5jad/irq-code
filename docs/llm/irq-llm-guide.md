@@ -105,7 +105,7 @@ Capabilities passed as parameters, like `Dir`; declare the effect:
 newline added); `read_line(input) -> opt<str> | err(IoError, InvalidData)` and
 `read_all(input) -> str | err(IoError, InvalidData)` with `input: Stdin` (`reads: io`);
 `env_var(env, name) -> opt<str>` (`reads: env`); `now_ms(clock) -> i64` (`reads: clock`).
-Effects list resources: `reads: clock, db, env, fs, io, secrets`, `writes: db, fs, io`.
+Effects list resources: `reads: clock, db, env, fs, io, net, secrets`, `writes: db, fs, io, net`.
 A program is `pub fn main(...) -> () | err(...)` whose parameters are only capabilities and an
 optional final `args: list<str>`; build it with `irq build --bin file.irq name`.
 Read all lines: `match try read_line(input):` with `some(line):` / `none:` inside a `while`.
@@ -134,6 +134,9 @@ built by code. Sessions: `try start_session(db, id, roles) -> str` (the token) a
 If unsure, use `auth: user`, not `none`.
 Secrets: list names in irq.toml `[secrets] names = ["API_KEY"]`; read with
 `read_secret(secrets, "API_KEY") -> opt<str>` (`secrets: Secrets`, `reads: secrets`, literal name).
+Other services: list hosts in irq.toml `[http] allow = ["api.example.com"]`; take `http: Http`;
+`try http_get(http, "https://api.example.com/x")` (`reads: net`) or `try http_post(http, url, json)`
+(`writes: net`) give the body `str`; any failure or non-2xx is `HttpError`.
 
 ## JSON
 `encode_json(v) -> str` writes any value. `decode_json(text)` reads the type the context

@@ -284,9 +284,14 @@ pub fn emit_server(app: &WebApp, modules: &[irq_hir::Module]) -> Result<String, 
             .collect();
         writeln!(
             out,
-            "const __DEFAULT_DB: &str = {:?};\nconst __MIGRATIONS: &[(&str, &str)] = &[{}];",
+            "const __DEFAULT_DB: &str = {:?};\nconst __MIGRATIONS: &[(&str, &str)] = &[{}];\nconst __HTTP_ALLOW: &[&str] = &[{}];",
             app.database,
-            migrations.join(", ")
+            migrations.join(", "),
+            app.http
+                .iter()
+                .map(|h| format!("{h:?}"))
+                .collect::<Vec<_>>()
+                .join(", ")
         )
         .unwrap();
         out.push_str(DB_MAIN);
@@ -324,6 +329,7 @@ fn main() {
         }
     }
     __rt_db_set_path(&db);
+    __rt_http_set_allow(&__HTTP_ALLOW.iter().map(|h| h.to_string()).collect::<Vec<_>>());
     let router: std::sync::Arc<__RtRouter> = std::sync::Arc::new(__route);
     __rt_listen(&host, port, router);
 }

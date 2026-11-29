@@ -1272,7 +1272,7 @@ fn web_build(app: &irq_web::WebApp, output: &Path) -> Result<(), ExitCode> {
 }
 
 /// `Cargo.toml` of a server with a database: SQLite comes from rusqlite.
-const SERVER_MANIFEST: &str = "[package]\nname = \"irq_server\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\n\n[dependencies]\nrusqlite = { version = \"=0.39.0\", features = [\"bundled\"] }\nargon2 = \"=0.6.0\"\nsha2 = \"=0.11.2\"\ngetrandom = \"=0.4.3\"\n\n[profile.release]\nopt-level = 2\n\n[workspace]\n";
+const SERVER_MANIFEST: &str = "[package]\nname = \"irq_server\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\n\n[dependencies]\nrusqlite = { version = \"=0.39.0\", features = [\"bundled\"] }\nargon2 = \"=0.6.0\"\nsha2 = \"=0.11.2\"\ngetrandom = \"=0.4.3\"\nureq = { version = \"=3.5.2\", default-features = false, features = [\"rustls\"] }\n\n[profile.release]\nopt-level = 2\n\n[workspace]\n";
 
 /// The exact dependency versions of that build (they compile with this
 /// project's minimum Rust). `--locked` makes cargo use them.

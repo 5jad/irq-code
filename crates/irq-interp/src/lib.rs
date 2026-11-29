@@ -836,6 +836,11 @@ impl<'m, 'h> Machine<'m, 'h> {
                     .map(|s| text(&s))
                     .unwrap_or_default(),
             )],
+            "http_get" => vec![DbValue::Text(text(&values[1]))],
+            "http_post" => vec![
+                DbValue::Text(text(&values[1])),
+                DbValue::Text(text(&values[2])),
+            ],
             _ => return None,
         };
         let Some(host) = self.db.as_deref_mut() else {
@@ -843,12 +848,16 @@ impl<'m, 'h> Machine<'m, 'h> {
                 "`{name}` needs irq-web (run the app with `irq web dev` or `irq web test`)"
             ))));
         };
-        let fallible = matches!(name, "start_session" | "end_session");
+        let error = match name {
+            "start_session" | "end_session" => Some("DbError"),
+            "http_get" | "http_post" => Some("HttpError"),
+            _ => None,
+        };
         Some(match host.native(name, &args) {
             Ok(DbValue::Text(s)) => Ok(Ok(Value::Str(s))),
             Ok(DbValue::Int(n)) => Ok(Ok(Value::Bool(n != 0))),
             Ok(DbValue::Null) => Ok(Ok(Value::Unit)),
-            Err(_) if fallible => Ok(Err("DbError".into())),
+            Err(_) if error.is_some() => Ok(Err(error.unwrap_or_default().into())),
             Err(e) => Err(Trap::Unsupported(e)),
         })
     }

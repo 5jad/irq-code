@@ -138,6 +138,8 @@ pub struct WebApp {
     pub secrets: Vec<String>,
     /// The other `[web]` settings.
     pub web: WebSettings,
+    /// `[http] allow`: the only hosts `http_get`/`http_post` may reach.
+    pub http: Vec<String>,
 }
 
 /// One file of `db/migrations/`: `NNNN_<feature>_<what>.sql`. The feature owns
@@ -160,6 +162,7 @@ struct Manifest {
     database: Option<String>,
     secrets: Vec<String>,
     web: WebSettings,
+    http: Vec<String>,
 }
 
 /// `[web]` settings past the port. The defaults are the safe ones; `irq web
@@ -224,6 +227,7 @@ fn parse_manifest(text: &str) -> Result<Manifest, String> {
     let mut database = None;
     let mut secrets: Vec<String> = Vec::new();
     let mut web = WebSettings::default();
+    let mut http: Vec<String> = Vec::new();
     let number = |value: &str, key: &str, low: u64, high: u64| -> Result<u64, String> {
         value
             .parse::<u64>()
@@ -237,7 +241,7 @@ fn parse_manifest(text: &str) -> Result<Manifest, String> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if let Some(t) = ["package", "web", "database", "secrets"]
+        if let Some(t) = ["package", "web", "database", "secrets", "http"]
             .into_iter()
             .find(|t| line == format!("[{t}]"))
         {
@@ -301,6 +305,17 @@ fn parse_manifest(text: &str) -> Result<Manifest, String> {
                     secrets.push(name.to_owned());
                 }
             }
+            ("http", "allow") => {
+                let hosts = string_list(value).ok_or_else(|| {
+                    format!("irq.toml line {at}: `allow` is a list: [\"api.example.com\"]")
+                })?;
+                if let Some(bad) = hosts.iter().find(|h| !origin_ok(&format!("https://{h}"))) {
+                    return Err(format!(
+                        "irq.toml line {at}: {bad:?}: list hosts exactly, such as \"api.example.com\" or \"localhost:8080\" (no scheme, no `*`, no path)"
+                    ));
+                }
+                http = hosts.iter().map(|h| h.to_ascii_lowercase()).collect();
+            }
             ("web", "max_body_bytes") => {
                 web.max_body_bytes = number(value, key, 1, 64 * 1024 * 1024)
                     .map_err(|m| format!("irq.toml line {at}: {m}"))?
@@ -346,6 +361,7 @@ fn parse_manifest(text: &str) -> Result<Manifest, String> {
         database,
         secrets,
         web,
+        http,
     })
 }
 
@@ -509,6 +525,7 @@ pub fn load(root: &Path) -> Result<WebApp, Vec<WebDiagnostic>> {
         database,
         secrets,
         web,
+        http,
     } = parse_manifest(&manifest)
         .map_err(|m| vec![WebDiagnostic::web(Some("irq.toml".into()), None, m)])?;
     let app_dir = Path::new("app");
@@ -628,17 +645,79 @@ pub fn load(root: &Path) -> Result<WebApp, Vec<WebDiagnostic>> {
         migrations,
         secrets,
         web,
+        http,
     };
     // Every SQL literal, prepared against the schema the migrations build.
     let schema = database::build_schema(&app.migrations)?;
     let modules = lower(&app).map_err(|m| vec![WebDiagnostic::web(None, None, m)])?;
     let mut problems = database::check_sql(&app, &modules, &schema);
     problems.extend(check_secrets(&app, &modules));
+    problems.extend(check_hosts(&app, &modules));
     if problems.is_empty() {
         Ok(app)
     } else {
         Err(problems)
     }
+}
+
+/// The literal start of a URL expression (`"https://api.x/" + id` gives
+/// `https://api.x/`), if the expression starts with one.
+pub(crate) fn url_prefix(e: &irq_hir::Expression) -> Option<&str> {
+    match &e.kind {
+        irq_hir::ExpressionKind::String(s) => Some(s),
+        irq_hir::ExpressionKind::Binary { left, .. } => url_prefix(left),
+        _ => None,
+    }
+}
+
+/// The host a literal URL start names, when the start includes the whole
+/// authority (`https://api.x/...`, or the whole literal URL).
+pub(crate) fn literal_authority(e: &irq_hir::Expression) -> Option<Result<String, String>> {
+    let prefix = url_prefix(e)?;
+    let whole = matches!(e.kind, irq_hir::ExpressionKind::String(_));
+    let rest = prefix.split_once("://").map_or(prefix, |(_, r)| r);
+    if !whole && !rest.contains(['/', '?', '#']) {
+        return None; // the host is not known until run time
+    }
+    Some(db_runtime::__rt_url_authority(prefix))
+}
+
+/// Every URL that starts with a literal reaches a host listed in `[http] allow`.
+fn check_hosts(app: &WebApp, modules: &[irq_hir::Module]) -> Vec<WebDiagnostic> {
+    let mut problems = Vec::new();
+    for (index, feature) in app.features.iter().enumerate() {
+        for f in &modules[index].functions {
+            let file = feature
+                .origins
+                .get(&f.name)
+                .cloned()
+                .unwrap_or_else(|| Path::new("app").join(&feature.name));
+            irq_hir::visit_expressions(f, &mut |e| {
+                let irq_hir::ExpressionKind::Intrinsic { name, args, .. } = &e.kind else {
+                    return;
+                };
+                if name != "http_get" && name != "http_post" {
+                    return;
+                }
+                let line =
+                    url_prefix(&args[1]).and_then(|p| database::line_of(&app.root, &file, p));
+                match literal_authority(&args[1]) {
+                    Some(Err(m)) => problems.push(WebDiagnostic::web(Some(file.clone()), line, m)),
+                    Some(Ok(host)) if !app.http.contains(&host) => {
+                        problems.push(WebDiagnostic::web(
+                            Some(file.clone()),
+                            line,
+                            format!(
+                                "{host} is not in irq.toml; list every host the app calls: [http] allow = [{host:?}]"
+                            ),
+                        ));
+                    }
+                    _ => {}
+                }
+            });
+        }
+    }
+    problems
 }
 
 /// Every `read_secret(s, "NAME")` names a secret listed in `[secrets] names`.
@@ -1021,7 +1100,7 @@ fn build_feature(
         {
             let mut inputs = Vec::new();
             let order = [
-                "path", "query", "payload", "user", "clock", "env", "secrets", "db",
+                "path", "query", "payload", "user", "clock", "env", "secrets", "http", "db",
             ];
             let mut last = 0;
             for p in &f.parameters {
@@ -1072,13 +1151,14 @@ fn build_feature(
                     "env" => ("Env", Input::Capability("Env".into())),
                     "db" => ("Db", Input::Capability("Db".into())),
                     "secrets" => ("Secrets", Input::Capability("Secrets".into())),
+                    "http" => ("Http", Input::Capability("Http".into())),
                     "user" => ("CurrentUser", Input::Capability("CurrentUser".into())),
                     other => {
                         problems.push(WebDiagnostic::web(
                             Some(relative.clone()),
                             Some(f.line),
                             format!(
-                                "`{}` parameter `{other}`: a route takes `path: Path`, `query: Query`, `payload: Payload`, `user: CurrentUser`, `clock: Clock`, `env: Env`, `secrets: Secrets` and `db: Db`, in that order",
+                                "`{}` parameter `{other}`: a route takes `path: Path`, `query: Query`, `payload: Payload`, `user: CurrentUser`, `clock: Clock`, `env: Env`, `secrets: Secrets`, `http: Http` and `db: Db`, in that order",
                                 f.name
                             ),
                         ));
@@ -1091,7 +1171,7 @@ fn build_feature(
                         Some(relative.clone()),
                         Some(f.line),
                         format!(
-                            "`{}`: parameters go in the order path, query, payload, user, clock, env, secrets, db",
+                            "`{}`: parameters go in the order path, query, payload, user, clock, env, secrets, http, db",
                             f.name
                         ),
                     ));
@@ -1462,6 +1542,7 @@ mod tests {
             database: database.map(str::to_owned),
             secrets: Vec::new(),
             web: WebSettings::default(),
+            http: Vec::new(),
         };
         assert_eq!(
             parse_manifest("[package]\nname = \"shop\"\n"),

@@ -37,7 +37,9 @@ pub trait DbHost {
     /// - `hash_password [Text(password)]` gives `Text(hash)`;
     /// - `verify_password [Text(password), Text(hash)]` gives `Int(1)` or `Int(0)`;
     /// - `start_session [Int(user id), Text(roles, comma-separated)]` gives `Text(token)`;
-    /// - `end_session [Text(session)]` gives `Null`.
+    /// - `end_session [Text(session)]` gives `Null`;
+    /// - `http_get [Text(url)]` and `http_post [Text(url), Text(json)]` give
+    ///   `Text(body)` (an `Err` is `HttpError`).
     fn native(&mut self, op: &str, args: &[DbValue]) -> Result<DbValue, String> {
         let _ = args;
         Err(format!("`{op}` is not available here"))

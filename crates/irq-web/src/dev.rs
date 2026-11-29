@@ -82,6 +82,7 @@ pub(crate) fn open_database(loaded: &Loaded, path: &Path) -> Result<(), Vec<WebD
         max_connections: web.max_connections,
         cors: web.cors.clone(),
     });
+    crate::db_runtime::__rt_http_set_allow(&loaded.app.http);
     if !crate::needs_native(&loaded.app, &loaded.modules) {
         return Ok(());
     }
@@ -183,6 +184,10 @@ impl irq_interp::DbHost for Sqlite {
                 __rt_start_session(id, &roles).map(DbValue::Text)
             }
             "end_session" => __rt_end_session(&text(0)).map(|()| DbValue::Null),
+            "http_get" => crate::db_runtime::__rt_http("GET", &text(0), None).map(DbValue::Text),
+            "http_post" => {
+                crate::db_runtime::__rt_http("POST", &text(0), Some(&text(1))).map(DbValue::Text)
+            }
             other => Err(format!("`{other}` is not a native built-in")),
         };
         if let Err(e) = &result {
@@ -430,7 +435,15 @@ fn handle(
         }
         outcome
     } else {
-        irq_interp::call_in(&loaded.modules, index, &route.function, args, STEP_BUDGET)
+        // Without a database the native host still serves passwords and HTTP.
+        irq_interp::call_with_db(
+            &loaded.modules,
+            index,
+            &route.function,
+            args,
+            STEP_BUDGET,
+            &mut Sqlite,
+        )
     };
     match outcome {
         Outcome::Ok(_) if route.output == "()" => __RtResponse::no_content(),

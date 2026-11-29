@@ -10,7 +10,8 @@
 >   session tokens.
 > - **Also works:** `irq web audit`, a security review list, and `irq web openapi`.
 > - **Also works:** `Secrets`, named in `irq.toml`.
-> - **Not yet:** PostgreSQL and the `Http` capability.
+> - **Also works:** calls to other services through `Http`, to listed hosts only.
+> - **Not yet:** PostgreSQL and HTML pages.
 
 An app is a folder. Its structure *is* its routing: you never register a route.
 
@@ -139,7 +140,7 @@ A route's parameters must use these names and types, in this order:
 | `query: Query` | `?a=1&b=x`; fields are `str`, `bool`, integers or `opt` of one (missing = `none`) | `400` with `"field"`; unknown and repeated keys are rejected |
 | `payload: Payload` | the JSON body, decoded strictly ([guide §13](guide.md#13-strings-and-json)) | `415` without `Content-Type: application/json`; `400` with the `"field"` where decoding stopped, such as `items[1].quantity` |
 | `user: CurrentUser` | the session of the request (`auth: user` or `role(...)` only) | `401`/`403` before anything else ([below](#who-may-call-a-route)) |
-| `clock: Clock`, `env: Env`, `secrets: Secrets`, `db: Db` | granted by the server | — |
+| `clock: Clock`, `env: Env`, `secrets: Secrets`, `http: Http`, `db: Db` | granted by the server | — |
 
 (`body` is reserved by the language for the `body:` section, hence `payload`.)
 
@@ -391,6 +392,38 @@ pub fn post(payload: Payload, secrets: Secrets) -> Receipt | err(NotConfigured)
 - `irq web audit` lists every route that reads a secret, so a reviewer can check that the
   value does not reach a response.
 
+## Calling other services: `Http`
+
+```toml
+[http]
+allow = ["api.payments.example"]
+```
+
+```text
+pub fn post(payload: Payload, http: Http) -> str | err(HttpError)
+  auth: user
+  writes: net
+  body:
+    let reply: str = try http_post(http, "https://api.payments.example/charges", encode_json(payload))
+    return ok(reply)
+```
+
+- `http_get(http, url) -> str | err(HttpError)` declares `reads: net`, and
+  `http_post(http, url, json) -> str | err(HttpError)` declares `writes: net`.
+  `http_post` sends `Content-Type: application/json`. Read the reply with `decode_json`.
+- **Only the hosts in `[http] allow` can be reached, each exactly.** This is checked on
+  every request, so a URL built from user input cannot reach an internal address such as
+  `169.254.169.254` (SSRF). When a URL starts with a literal that names the host,
+  `irq web check` checks it before the app runs.
+- **HTTPS only.** Plain `http://` is accepted for `localhost`, `127.0.0.1` and `[::1]`,
+  for local tests. Redirects are not followed, because a redirect could leave the
+  allowed hosts.
+- **Limits:** a request has 10 seconds, and a reply is at most 1 MiB. Any status other
+  than 2xx, any timeout and any refused host is `HttpError`.
+- **The log** names the host and the kind of failure, never the URL, because a URL can
+  carry a secret in its query.
+- `irq web audit` lists every route that calls out, with the hosts it calls.
+
 ## Security review: `irq web audit`
 
 Most rules hold by construction: SQL is literal, every route has `auth:`, and a user
@@ -404,6 +437,7 @@ file and line:
 | review | `public_session` | a public route starts sessions (a login). There is no rate limit in the framework; limit attempts at the proxy |
 | review | `raised_limit` | a `[web]` limit is above its default |
 | review | `cors_origins` | browsers on these origins may call the API with the user's token |
+| review | `calls_network` | a route calls another service: check what it sends, and to which host |
 | review | `reads_secret` | a route reads a secret: check that its value never reaches a response or a log |
 | review | `row_chosen_by_url` | a route with `[id]` reads or changes a row with a single `WHERE` condition. If rows belong to users, add the owner (`AND owner = ?`) |
 
@@ -468,7 +502,6 @@ cors = ["https://app.example"]
 
 | Missing | Phase |
 | --- | --- |
-| `Http` capability with allowed hosts | W4.2 |
 | cookie sessions for HTML pages | with HTML |
 | PostgreSQL | after W4 |
 | `db: fresh` inside `test` blocks | later |

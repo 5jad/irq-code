@@ -46,9 +46,8 @@ impl Type {
             "bool" => Ok(Self::Bool),
             "str" => Ok(Self::Str),
             "Dir" => Ok(Self::Dir),
-            "Stdout" | "Stderr" | "Stdin" | "Env" | "Clock" | "Db" | "CurrentUser" | "Secrets" => {
-                Ok(Self::Cap(name.to_owned()))
-            }
+            "Stdout" | "Stderr" | "Stdin" | "Env" | "Clock" | "Db" | "CurrentUser" | "Secrets"
+            | "Http" => Ok(Self::Cap(name.to_owned())),
             other if irq_ast::map_types(other).is_some() => {
                 let (key, value) = irq_ast::map_types(other).unwrap_or_default();
                 Ok(Self::Map(
@@ -899,9 +898,8 @@ fn lower_expr(
                 let arg_hint = match (callee.as_str(), index) {
                     ("push", 1) | ("set", 2) => elem.clone(),
                     ("put" | "remove" | "lookup" | "has", 1) => map_key.clone(),
-                    ("print" | "env_var" | "has_role" | "verify_password" | "read_secret", 1) => {
-                        Some(Type::Str)
-                    }
+                    ("print" | "env_var" | "has_role" | "verify_password" | "read_secret", 1)
+                    | ("http_get" | "http_post", _) => Some(Type::Str),
                     ("start_session", 1) => Some(Type::I64),
                     ("start_session", 2) => Some(Type::List(Box::new(Type::Str))),
                     ("put", 2) => map_value.clone(),
@@ -929,7 +927,7 @@ fn lower_expr(
                 "now_ms" | "user_id" => Type::I64,
                 "assert" | "end_session" => Type::Unit,
                 "has_role" | "verify_password" => Type::Bool,
-                "hash_password" | "start_session" => Type::Str,
+                "hash_password" | "start_session" | "http_get" | "http_post" => Type::Str,
                 "lookup" => Type::Opt(Box::new(
                     map_value.ok_or_else(|| LowerError("`lookup` needs a map".into()))?,
                 )),
@@ -1188,7 +1186,7 @@ fn expression_type(
                 "now_ms" | "user_id" => Type::I64,
                 "assert" | "end_session" => Type::Unit,
                 "has_role" | "verify_password" => Type::Bool,
-                "hash_password" | "start_session" => Type::Str,
+                "hash_password" | "start_session" | "http_get" | "http_post" => Type::Str,
                 "lookup" | "keys" | "values" => {
                     match expression_type(&arguments[0], locals, signatures)? {
                         Type::Map(k, v) => match callee.as_str() {
