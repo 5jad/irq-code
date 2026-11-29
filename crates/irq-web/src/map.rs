@@ -150,9 +150,10 @@ fn route_json(app: &WebApp, modules: &[Module], route: &Route) -> String {
         .map(|(name, code)| format!("{}:{code}", s(&name)))
         .collect();
     format!(
-        "{{\"method\":{},\"path\":{},\"file\":{},\"line\":{},\"inputs\":{},\"output\":{},\"errors\":{{{}}},\"effects\":{},\"calls\":{}}}",
+        "{{\"method\":{},\"path\":{},\"auth\":{},\"file\":{},\"line\":{},\"inputs\":{},\"output\":{},\"errors\":{{{}}},\"effects\":{},\"calls\":{}}}",
         s(&route.method.to_uppercase()),
         s(&route.path),
+        s(&route.auth),
         s(&route.file.to_string_lossy().replace('\\', "/")),
         route.line,
         inputs_json(route),
@@ -306,6 +307,18 @@ pub fn explain_json(
     let index = feature_index(app, &route.feature).expect("loaded feature");
     let mut responses: BTreeMap<u16, Vec<String>> = BTreeMap::new();
     let mut add = |code: u16, why: String| responses.entry(code).or_default().push(why);
+    match route.auth.as_str() {
+        "none" => {}
+        auth => {
+            add(
+                401,
+                "no valid session: send `Authorization: Bearer <token>`".into(),
+            );
+            if let Some(role) = auth.strip_prefix("role(").and_then(|r| r.strip_suffix(')')) {
+                add(403, format!("the user does not have the role `{role}`"));
+            }
+        }
+    }
     if route.output == "()" {
         add(204, "success, no body".into());
     } else {
@@ -384,10 +397,11 @@ pub fn explain_json(
         .find(|f| f.name == route.function)
         .expect("route function");
     Ok(format!(
-        "{{\"status\":\"ok\",\"kind\":\"web_explain\",\"request\":{},\"route\":{{\"method\":{},\"path\":{},\"file\":{},\"line\":{},\"function\":{}}},\"inputs\":{},\"path_values\":{{{}}},\"effects\":{},\"calls\":{},\"responses\":{{{}}}}}",
+        "{{\"status\":\"ok\",\"kind\":\"web_explain\",\"request\":{},\"route\":{{\"method\":{},\"path\":{},\"auth\":{},\"file\":{},\"line\":{},\"function\":{}}},\"inputs\":{},\"path_values\":{{{}}},\"effects\":{},\"calls\":{},\"responses\":{{{}}}}}",
         s(&format!("{method} {target}")),
         s(&method),
         s(&route.path),
+        s(&route.auth),
         s(&route.file.to_string_lossy().replace('\\', "/")),
         route.line,
         s(&route.method),

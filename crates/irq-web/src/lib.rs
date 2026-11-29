@@ -100,6 +100,8 @@ pub struct Route {
     pub errors: Vec<String>,
     /// Declares `writes: db`: its transaction takes the write lock at once.
     pub writes_db: bool,
+    /// `none`, `user` or `role(name)`.
+    pub auth: String,
 }
 
 impl Route {
@@ -479,6 +481,14 @@ pub fn load(root: &Path) -> Result<WebApp, Vec<WebDiagnostic>> {
     if !problems.is_empty() {
         return Err(problems);
     }
+    // A literal segment wins over a parameter in the same place: `/tasks/all`
+    // is not `/tasks/:id`. Otherwise the order is the files' order.
+    routes.sort_by_key(|r| {
+        r.segments
+            .iter()
+            .map(|s| u8::from(s.is_err()))
+            .collect::<Vec<_>>()
+    });
     let names: Vec<String> = features.iter().map(|f| f.name.clone()).collect();
     let migrations = database::load_migrations(root, &names)?;
     let app = WebApp {
@@ -638,7 +648,19 @@ fn build_feature(
         if !root.join(&relative).exists() {
             continue;
         }
-        if let Some(module) = parse_file(&relative, &mut problems) {
+        if let Some(mut module) = parse_file(&relative, &mut problems) {
+            for f in &mut module.functions {
+                if f.auth.take().is_some() {
+                    problems.push(WebDiagnostic::web(
+                        Some(relative.clone()),
+                        Some(f.line),
+                        format!(
+                            "`fn {}`: `auth:` belongs on routes (app/<feature>/routes/); this function is reached only through them",
+                            f.name
+                        ),
+                    ));
+                }
+            }
             let allowed_here = |what: &str| -> Option<String> {
                 match (file, what) {
                     ("errors.irq", "struct") | ("errors.irq", "enum") => {
@@ -716,6 +738,15 @@ fn build_feature(
                     format!(
                         "`fn {}` answers HTTP requests: write `pub fn {}`",
                         f.name, f.name
+                    ),
+                ));
+            } else if f.auth.is_none() {
+                problems.push(WebDiagnostic::web(
+                    Some(relative.clone()),
+                    Some(f.line),
+                    format!(
+                        "`fn {}`: every route says who may call it: add `auth: none` (public), `auth: user` or `auth: role(name)` before the other sections",
+                        f.name
                     ),
                 ));
             }
@@ -829,7 +860,7 @@ fn build_feature(
             .filter(|f| METHODS.contains(&f.name.as_str()))
         {
             let mut inputs = Vec::new();
-            let order = ["path", "query", "payload", "clock", "env", "db"];
+            let order = ["path", "query", "payload", "user", "clock", "env", "db"];
             let mut last = 0;
             for p in &f.parameters {
                 let (expected_ty, input) = match p.name.as_str() {
@@ -878,12 +909,13 @@ fn build_feature(
                     "clock" => ("Clock", Input::Capability("Clock".into())),
                     "env" => ("Env", Input::Capability("Env".into())),
                     "db" => ("Db", Input::Capability("Db".into())),
+                    "user" => ("CurrentUser", Input::Capability("CurrentUser".into())),
                     other => {
                         problems.push(WebDiagnostic::web(
                             Some(relative.clone()),
                             Some(f.line),
                             format!(
-                                "`{}` parameter `{other}`: a route takes `path: Path`, `query: Query`, `payload: Payload`, `clock: Clock`, `env: Env` and `db: Db`, in that order",
+                                "`{}` parameter `{other}`: a route takes `path: Path`, `query: Query`, `payload: Payload`, `user: CurrentUser`, `clock: Clock`, `env: Env` and `db: Db`, in that order",
                                 f.name
                             ),
                         ));
@@ -896,7 +928,7 @@ fn build_feature(
                         Some(relative.clone()),
                         Some(f.line),
                         format!(
-                            "`{}`: parameters go in the order path, query, payload, clock, env, db",
+                            "`{}`: parameters go in the order path, query, payload, user, clock, env, db",
                             f.name
                         ),
                     ));
@@ -924,6 +956,16 @@ fn build_feature(
                         Some(relative.clone()),
                         Some(f.line),
                         "declare `struct Payload` with the request body's fields".into(),
+                    ));
+                }
+                if p.name == "user" && f.auth.as_deref() == Some("none") {
+                    problems.push(WebDiagnostic::web(
+                        Some(relative.clone()),
+                        Some(f.line),
+                        format!(
+                            "`{}` is public (`auth: none`), so there is no user: use `auth: user` to take `user: CurrentUser`",
+                            f.name
+                        ),
                     ));
                 }
                 if p.name == "query" && query_struct.is_none() {
@@ -957,7 +999,12 @@ fn build_feature(
                 output: f.return_type.clone(),
                 errors: f.errors.clone(),
                 writes_db: f.writes.iter().any(|w| w == "db"),
+                auth: f.auth.clone().unwrap_or_else(|| "none".into()),
             });
+        }
+        // `auth:` is the framework's; the language checker does not know it.
+        for f in &mut module.functions {
+            f.auth = None;
         }
         mangle_route_file(&mut module, index);
         add(module, relative, &mut merged);
@@ -1099,6 +1146,15 @@ fn check_features(features: &[Feature], problems: &mut Vec<WebDiagnostic>) {
                     file: Some(
                         f.origins
                             .get(&e.function)
+                            .or_else(|| {
+                                // A test is named as written: `test "..."`.
+                                let index = f
+                                    .module
+                                    .tests
+                                    .iter()
+                                    .position(|t| format!("test {:?}", t.name) == e.function)?;
+                                f.origins.get(&irq_ast::test_function_name(index))
+                            })
                             .cloned()
                             .unwrap_or_else(|| Path::new("app").join(&f.name))
                             .into(),
@@ -1178,6 +1234,15 @@ pub fn lower_with_tests(app: &WebApp) -> Result<(Vec<irq_hir::Module>, Vec<AppTe
         modules.push(module);
     }
     Ok((modules, tests))
+}
+
+/// Whether the app needs irq-web's native runtime (SQLite, Argon2, sessions):
+/// a database, a password or session built-in, or a route that is not public.
+/// Such an app is built with cargo.
+pub fn needs_native(app: &WebApp, modules: &[irq_hir::Module]) -> bool {
+    irq_codegen_rust::needs_database(modules)
+        || !app.migrations.is_empty()
+        || app.routes.iter().any(|r| r.auth != "none")
 }
 
 /// The route table as JSON (`irq web routes`).

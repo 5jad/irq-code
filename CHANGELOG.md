@@ -5,6 +5,22 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **Auth (W4.1):** who may call each route.
+  - **`auth:` on every route** (`none`, `user` or `role(name)`), as the first section. A
+    route without it does not compile. Elsewhere it is an error.
+  - **`user: CurrentUser`:** a capability only the framework makes, read with `user_id`
+    and `has_role`.
+  - **Sessions:** bearer tokens from `start_session(db, id, roles)` and `end_session(user)`.
+    Each token is 32 random bytes, and only its SHA-256 is stored, in `irq_sessions`.
+  - **Passwords:** `hash_password` and `verify_password` (Argon2id).
+  - **Enforcement:** 401/403 come before any input is read, identically in `dev`, tests
+    and built servers.
+  - **Routing:** literal segments now win over parameters.
+  - **HTTP cases:** `save = { name = "field" }` and `request.token = "{name}"`.
+  - **Tools:** `map` and `explain` show `auth` and its responses. `add route` writes
+    `auth: user` by default.
+  - **Example:** `examples/web/tasks` now has accounts, per-user tasks and an admin route.
+    It has 38 cases with full coverage, and the built server is compared byte for byte.
 - **Database (W3.2, language item L7):** SQLite for irq-web apps.
   - **In the language:** the `Db` capability, the `db` effect resource, and the
     built-ins `query`, `query_one`, `query_opt`, `execute` and `insert`. A query's row

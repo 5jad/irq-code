@@ -158,7 +158,7 @@ pub(crate) fn __rt_db_run(op: &str, sql: &str, params: &[IrqDbValue]) -> Result<
 pub(crate) fn __rt_db_migrate(path: &str, migrations: &[(&str, &str)]) -> Result<usize, String> {
     let conn = __rt_db_connect(path)?;
     conn.execute_batch(
-        "PRAGMA journal_mode = WAL; CREATE TABLE IF NOT EXISTS irq_migrations (name TEXT PRIMARY KEY, sql TEXT NOT NULL);",
+        "PRAGMA journal_mode = WAL; CREATE TABLE IF NOT EXISTS irq_migrations (name TEXT PRIMARY KEY, sql TEXT NOT NULL); CREATE TABLE IF NOT EXISTS irq_sessions (token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, roles TEXT NOT NULL, expires_ms INTEGER NOT NULL);",
     )
     .map_err(|e| e.to_string())?;
     let mut applied = 0;
@@ -195,4 +195,150 @@ pub(crate) fn __rt_db_migrate(path: &str, migrations: &[(&str, &str)]) -> Result
         applied += 1;
     }
     Ok(applied)
+}
+
+// ---------------------------------------------------------------- passwords and sessions
+//
+// A session is a random token the client sends as `Authorization: Bearer <token>`.
+// The database keeps only its SHA-256, so a copy of the database does not hold
+// usable tokens. Passwords are stored as Argon2id hashes (PHC strings).
+
+/// How long a session lasts: 30 days.
+const __SESSION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+
+fn __rt_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn __rt_sha256_hex(text: &str) -> String {
+    let digest = <sha2::Sha256 as sha2::Digest>::digest(text.as_bytes());
+    digest.iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+/// An Argon2id hash of `password`, with a random salt.
+pub(crate) fn __rt_hash_password(password: &str) -> Result<String, String> {
+    let argon = argon2::Argon2::default();
+    <argon2::Argon2 as argon2::password_hash::PasswordHasher<
+        argon2::password_hash::phc::PasswordHash,
+    >>::hash_password(&argon, password.as_bytes())
+    .map(|h| h.to_string())
+    .map_err(|e| e.to_string())
+}
+
+/// Whether `password` matches `hash` (false for a malformed hash).
+pub(crate) fn __rt_verify_password(password: &str, hash: &str) -> bool {
+    let argon = argon2::Argon2::default();
+    <argon2::Argon2 as argon2::password_hash::PasswordVerifier<str>>::verify_password(
+        &argon,
+        password.as_bytes(),
+        hash,
+    )
+    .is_ok()
+}
+
+/// Starts a session for `user_id` in the request's transaction (so it exists
+/// only if the request succeeds) and returns its token.
+pub(crate) fn __rt_start_session(user_id: i64, roles: &[String]) -> Result<String, String> {
+    if let Some(bad) = roles.iter().find(|r| {
+        r.is_empty()
+            || !r
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+    }) {
+        return Err(format!(
+            "role {:?}: a role is lowercase letters, digits and `_`",
+            bad
+        ));
+    }
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
+    let token: String = bytes.iter().map(|b| format!("{:02x}", b)).collect();
+    __RT_DB.with(|db| {
+        let db = db.borrow();
+        let conn = db
+            .as_ref()
+            .ok_or_else(|| "no database connection for this request".to_string())?;
+        conn.execute(
+            "INSERT INTO irq_sessions (token_hash, user_id, roles, expires_ms) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![__rt_sha256_hex(&token), user_id, roles.join(","), __rt_now() + __SESSION_MS],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(token)
+    })
+}
+
+/// Ends the session the request came with (`session` is its token hash).
+pub(crate) fn __rt_end_session(session: &str) -> Result<(), String> {
+    __RT_DB.with(|db| {
+        let db = db.borrow();
+        let conn = db
+            .as_ref()
+            .ok_or_else(|| "no database connection for this request".to_string())?;
+        conn.execute("DELETE FROM irq_sessions WHERE token_hash = ?1", [session])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
+
+/// Who a bearer token belongs to: (user id, roles, token hash), if the session
+/// exists and has not expired. Uses its own short connection.
+pub(crate) fn __rt_auth_lookup(token: &str) -> Result<Option<(i64, Vec<String>, String)>, String> {
+    if token.len() != 64 || !token.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Ok(None);
+    }
+    let path = __RT_DB_PATH
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let conn = __rt_db_connect(&path)?;
+    let hash = __rt_sha256_hex(token);
+    let found = conn.query_row(
+        "SELECT user_id, roles FROM irq_sessions WHERE token_hash = ?1 AND expires_ms > ?2",
+        rusqlite::params![hash, __rt_now()],
+        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+    );
+    match found {
+        Ok((id, roles)) => Ok(Some((
+            id,
+            roles
+                .split(',')
+                .filter(|r| !r.is_empty())
+                .map(|r| r.to_string())
+                .collect(),
+            hash,
+        ))),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Who may call a route with `auth` (`none`, `user` or `role(name)`), given the
+/// request's bearer token. `Ok(None)` for a public route; `Ok(Some(user))` for a
+/// valid session; `Err(401)` without a valid session, `Err(403)` without the
+/// role, `Err(500)` when the session store fails.
+pub(crate) fn __rt_authorize(
+    auth: &str,
+    bearer: Option<&str>,
+) -> Result<Option<(i64, Vec<String>, String)>, u16> {
+    if auth == "none" {
+        return Ok(None);
+    }
+    let token = bearer.ok_or(401u16)?;
+    let user = match __rt_auth_lookup(token) {
+        Ok(Some(user)) => user,
+        Ok(None) => return Err(401),
+        Err(e) => {
+            eprintln!("{{\"level\":\"error\",\"session_error\":{:?}}}", e);
+            return Err(500);
+        }
+    };
+    if let Some(role) = auth.strip_prefix("role(").and_then(|r| r.strip_suffix(')')) {
+        if !user.1.iter().any(|r| r == role) {
+            return Err(403);
+        }
+    }
+    Ok(Some(user))
 }

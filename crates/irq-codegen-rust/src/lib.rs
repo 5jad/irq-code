@@ -77,6 +77,33 @@ pub fn needs_database(modules: &[Module]) -> bool {
 const DB_RUNTIME: &str = r#"
 #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct IrqDb;
 
+/// Who sent the request: built by the server from the session, never by IRQ code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IrqCurrentUser { pub id: i64, pub roles: Vec<String>, pub session: String }
+
+#[allow(dead_code)]
+fn __rt_user_id(user: &IrqCurrentUser) -> i64 { user.id }
+#[allow(dead_code)]
+fn __rt_has_role(user: &IrqCurrentUser, role: &str) -> bool { user.roles.iter().any(|r| r == role) }
+#[allow(dead_code)]
+fn __rt_password_hash(password: &str) -> String {
+    __rt_hash_password(password).expect("Argon2 with its default parameters does not fail")
+}
+#[allow(dead_code)]
+fn __rt_session_start(user_id: i64, roles: &Vec<String>) -> Result<String, IrqError> {
+    __rt_start_session(user_id, roles).map_err(|e| { __rt_db_log(&e); IrqError::DbError })
+}
+#[allow(dead_code)]
+fn __rt_session_end(user: &IrqCurrentUser) -> Result<(), IrqError> {
+    __rt_end_session(&user.session).map_err(|e| { __rt_db_log(&e); IrqError::DbError })
+}
+fn __rt_db_log(e: &str) {
+    let mut line = String::from("{\"level\":\"warn\",\"db_error\":");
+    __rt_json_str(e, &mut line);
+    line.push('}');
+    eprintln!("{}", line);
+}
+
 /// A type stored in one column: a scalar, a typed ID, or `opt` of one.
 pub trait IrqDbColumn: Sized {
     fn irq_from_db(v: &IrqDbValue) -> Option<Self>;
@@ -117,10 +144,7 @@ pub trait IrqDbRow: Sized {
 fn __rt_db_call(op: &str, sql: &str, params: Vec<Option<IrqDbValue>>) -> Result<__RtDbOut, IrqError> {
     let Some(params) = params.into_iter().collect::<Option<Vec<_>>>() else { return Err(IrqError::DbError) };
     __rt_db_run(op, sql, &params).map_err(|e| {
-        let mut line = String::from("{\"level\":\"warn\",\"db_error\":");
-        __rt_json_str(&e, &mut line);
-        line.push('}');
-        eprintln!("{}", line);
+        __rt_db_log(&e);
         IrqError::DbError
     })
 }
@@ -708,13 +732,21 @@ fn __rt_subdir(dir: &IrqDir, path: &str) -> Result<IrqDir, IrqError> {
 type DbIds = Option<BTreeSet<String>>;
 
 fn uses_db(modules: &[&Module]) -> DbIds {
-    let uses = modules.iter().any(|m| {
-        m.functions.iter().any(|f| {
-            f.parameters
-                .iter()
-                .any(|(_, t)| *t == Type::Cap("Db".into()))
-        })
-    });
+    let native = |f: &irq_hir::Function| {
+        let mut found = f
+            .parameters
+            .iter()
+            .any(|(_, t)| *t == Type::Cap("Db".into()) || *t == Type::Cap("CurrentUser".into()));
+        irq_hir::visit_expressions(f, &mut |e| {
+            if let ExpressionKind::Intrinsic { name, .. } = &e.kind
+                && irq_ast::NATIVE_INTRINSICS.contains(&name.as_str())
+            {
+                found = true;
+            }
+        });
+        found
+    };
+    let uses = modules.iter().any(|m| m.functions.iter().any(native));
     uses.then(|| {
         modules
             .iter()
@@ -1556,10 +1588,13 @@ fn emit_expr(expr: &Expression) -> Result<String, CodegenError> {
             fallible: false,
         } => emit_intrinsic(name, args, &expr.ty),
         ExpressionKind::Local(name) => {
-            if matches!(
-                expr.ty,
-                Type::Str | Type::List(_) | Type::Struct(_) | Type::Dir
-            ) {
+            let user = expr.ty == Type::Cap("CurrentUser".into());
+            if user
+                || matches!(
+                    expr.ty,
+                    Type::Str | Type::List(_) | Type::Struct(_) | Type::Dir
+                )
+            {
                 Ok(format!("__irq_{name}.clone()"))
             } else {
                 Ok(format!("__irq_{name}"))
@@ -1778,6 +1813,24 @@ fn emit_intrinsic(name: &str, args: &[Expression], ty: &Type) -> Result<String, 
                 params.join(", ")
             )
         }
+        "user_id" => format!("__rt_user_id({})", emit_borrow(&args[0])?),
+        "has_role" => format!(
+            "__rt_has_role({}, {})",
+            emit_borrow(&args[0])?,
+            emit_borrow(&args[1])?
+        ),
+        "hash_password" => format!("__rt_password_hash({})", emit_borrow(&args[0])?),
+        "verify_password" => format!(
+            "__rt_verify_password({}, {})",
+            emit_borrow(&args[0])?,
+            emit_borrow(&args[1])?
+        ),
+        "start_session" => format!(
+            "__rt_session_start({}, {})",
+            index(1)?,
+            emit_borrow(&args[2])?
+        ),
+        "end_session" => format!("__rt_session_end({})", emit_borrow(&args[0])?),
         // Tests are never built; the checker keeps `assert` out of functions.
         "assert" => format!("assert!({})", index(0)?),
         "encode_json" => format!("__rt_json_encode({})", emit_borrow(&args[0])?),

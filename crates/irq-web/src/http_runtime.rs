@@ -49,10 +49,11 @@ impl __RtResponse {
     }
 }
 
-/// Answers one parsed request: method, URL segments, query pairs, body, and
-/// whether the body is JSON.
-pub(crate) type __RtRouter =
-    dyn Fn(&str, &[String], &[(String, String)], &str, bool) -> __RtResponse + Send + Sync;
+/// Answers one parsed request: method, URL segments, query pairs, body,
+/// whether the body is JSON, and the bearer token (`Authorization: Bearer t`).
+pub(crate) type __RtRouter = dyn Fn(&str, &[String], &[(String, String)], &str, bool, Option<&str>) -> __RtResponse
+    + Send
+    + Sync;
 
 /// A JSON string literal (the same escaping as the JSON runtime).
 pub(crate) fn __rt_http_str(s: &str, out: &mut String) {
@@ -224,6 +225,7 @@ fn __rt_serve(stream: &mut std::net::TcpStream, router: &__RtRouter) -> (String,
     let mut length: usize = 0;
     let mut json_body = false;
     let mut has_content_type = false;
+    let mut bearer: Option<String> = None;
     for line in lines {
         let (name, value) = match line.split_once(':') {
             Some(pair) => pair,
@@ -239,6 +241,12 @@ fn __rt_serve(stream: &mut std::net::TcpStream, router: &__RtRouter) -> (String,
             "content-type" => {
                 has_content_type = true;
                 json_body = value.to_ascii_lowercase().starts_with("application/json");
+            }
+            "authorization" => {
+                bearer = value
+                    .strip_prefix("Bearer ")
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty());
             }
             _ => {}
         }
@@ -265,7 +273,14 @@ fn __rt_serve(stream: &mut std::net::TcpStream, router: &__RtRouter) -> (String,
         .split_once('?')
         .map_or(target.as_str(), |(p, _)| p)
         .to_string();
-    let response = __rt_dispatch(&method, &target, &body, json_body, router);
+    let response = __rt_dispatch(
+        &method,
+        &target,
+        &body,
+        json_body,
+        bearer.as_deref(),
+        router,
+    );
     __rt_write(stream, &response);
     (method, path, response.status)
 }
@@ -278,10 +293,11 @@ pub(crate) fn __rt_dispatch<F>(
     target: &str,
     body: &str,
     json_body: bool,
+    bearer: Option<&str>,
     router: &F,
 ) -> __RtResponse
 where
-    F: Fn(&str, &[String], &[(String, String)], &str, bool) -> __RtResponse + ?Sized,
+    F: Fn(&str, &[String], &[(String, String)], &str, bool, Option<&str>) -> __RtResponse + ?Sized,
 {
     let (path, query) = match target.split_once('?') {
         Some((p, q)) => (p, q),
@@ -312,7 +328,7 @@ where
         }
     }
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        router(method, &segs, &pairs, body, json_body)
+        router(method, &segs, &pairs, body, json_body, bearer)
     }))
     .unwrap_or_else(|_| __rt_trap("panic", "panic"))
 }

@@ -124,6 +124,15 @@ and SQL in a feature may touch only that feature's tables. `irq web check` prepa
 query against the migrations. Each request runs in one transaction: `ok` commits, while
 `err` and traps roll back.
 
+## Web routes: who may call them
+Every route's first section is `auth: none` (public), `auth: user` or `auth: role(name)`.
+For a signed-in user, take `user: CurrentUser` (after `payload`, before `db`) and use
+`user_id(user) -> i64` and `has_role(user, "admin") -> bool`. A `CurrentUser` is never
+built by code. Sessions: `try start_session(db, id, roles) -> str` (the token) and
+`try end_session(user)`, both `writes: db`. Passwords: `hash_password(p) -> str` and
+`verify_password(p, hash) -> bool`. Filter every query by its owner (`WHERE owner = ?`).
+If unsure, use `auth: user`, not `none`.
+
 ## JSON
 `encode_json(v) -> str` writes any value. `decode_json(text)` reads the type the context
 gives, only as `let x: T = try decode_json(text)` or `return ok(try decode_json(text))`, in a

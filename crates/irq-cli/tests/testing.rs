@@ -111,3 +111,20 @@ fn test_rules() {
     assert!(!ok);
     assert_eq!(report["diagnostics"][0]["labels"][0]["line"], 9, "{report}");
 }
+
+#[test]
+fn auth_is_only_for_web_routes() {
+    let path = write(
+        "auth",
+        "mod m\n\npub fn f() -> i64\n  auth: none\n  body:\n    return 1\n",
+    );
+    let (ok, report) = run(&["check"], &path);
+    let _ = std::fs::remove_file(path);
+    assert!(!ok);
+    assert!(
+        report
+            .to_string()
+            .contains("`auth:` says who may call a web route"),
+        "{report}"
+    );
+}

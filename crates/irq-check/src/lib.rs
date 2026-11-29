@@ -103,6 +103,13 @@ pub fn check_with(module: &Module, imports: &[Interface]) -> Result<(), Vec<Chec
     let module = &expanded;
     let mut errors = Vec::new();
     for f in &module.functions {
+        if f.auth.is_some() {
+            errors.push(err(
+                codes::TYPE_UNSUPPORTED,
+                f,
+                "`auth:` says who may call a web route: it belongs only on `pub fn get/post/...` in app/<feature>/routes/".into(),
+            ));
+        }
         if f.name.starts_with("__test_") && irq_ast::test_label(original, &f.name).is_some() {
             continue;
         }
@@ -1686,7 +1693,9 @@ fn intrinsic(
         "len" | "to_str" | "parse_i64" | "keys" | "values" | "encode_json" | "decode_json"
         | "read_line" | "read_all" | "now_ms" | "assert" => 1,
         "print" | "env_var" => 2,
-        "execute" | "insert" => 3,
+        "execute" | "insert" | "start_session" => 3,
+        "user_id" | "hash_password" | "end_session" => 1,
+        "has_role" | "verify_password" => 2,
         "get" | "push" | "char_at" | "code_at" | "split" | "read_text" | "list_dir"
         | "path_exists" | "subdir" | "remove" | "lookup" | "has" => 2,
         _ => 3,
@@ -1798,6 +1807,34 @@ fn intrinsic(
         }
         "assert" => {
             expect(0, "bool")?;
+            "()".to_owned()
+        }
+        "user_id" => {
+            expect(0, "CurrentUser")?;
+            "i64".to_owned()
+        }
+        "has_role" => {
+            expect(0, "CurrentUser")?;
+            expect(1, "str")?;
+            "bool".to_owned()
+        }
+        "hash_password" => {
+            expect(0, "str")?;
+            "str".to_owned()
+        }
+        "verify_password" => {
+            expect(0, "str")?;
+            expect(1, "str")?;
+            "bool".to_owned()
+        }
+        "start_session" => {
+            expect(0, "Db")?;
+            expect(1, "i64")?;
+            expect(2, "list<str>")?;
+            "str".to_owned()
+        }
+        "end_session" => {
+            expect(0, "CurrentUser")?;
             "()".to_owned()
         }
         "execute" | "insert" => {

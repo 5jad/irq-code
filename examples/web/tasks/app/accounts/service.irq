@@ -1,0 +1,45 @@
+# Accounts own the `accounts` table (db/migrations/0002_accounts_create.sql).
+
+struct Login
+  id: i64
+  password_hash: str
+  admin: bool
+
+struct Found
+  id: i64
+
+# The first account is the admin.
+pub fn register(db: Db, address: Email, password: str) -> Account | err(EmailTaken, WeakPassword, DbError)
+  reads: db
+  writes: db
+  body:
+    if not strong_enough(password):
+      return err(WeakPassword)
+    let taken: opt<Found> = try query_opt(db, "SELECT id FROM accounts WHERE email = ?", [address])
+    match taken:
+      some(f):
+        return err(EmailTaken)
+      none:
+        let first: opt<Found> = try query_opt(db, "SELECT id FROM accounts LIMIT 1", [])
+        let admin: bool = first == none
+        let id: i64 = try insert(db, "INSERT INTO accounts (email, password_hash, admin) VALUES (?, ?, ?)", [address, hash_password(password), admin])
+        return ok(Account(id: AccountId(value: id), email: address.value))
+
+# A wrong email and a wrong password give the same error, so a caller cannot
+# learn which addresses have accounts.
+pub fn login(db: Db, address: Email, password: str) -> Session | err(WrongPassword, DbError)
+  reads: db
+  writes: db
+  body:
+    let found: opt<Login> = try query_opt(db, "SELECT id, password_hash, admin FROM accounts WHERE email = ?", [address])
+    match found:
+      some(account):
+        if not verify_password(password, account.password_hash):
+          return err(WrongPassword)
+        let mut roles: list<str> = []
+        if account.admin:
+          roles = push(roles, "admin")
+        let token: str = try start_session(db, account.id, roles)
+        return ok(Session(token: token))
+      none:
+        return err(WrongPassword)

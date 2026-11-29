@@ -12,8 +12,9 @@
 //! they are fixed.
 
 use crate::db_runtime::{
-    __RtDbOut, __rt_db_begin, __rt_db_end, __rt_db_migrate, __rt_db_run, __rt_db_set_path,
-    IrqDbValue,
+    __RtDbOut, __rt_authorize, __rt_db_begin, __rt_db_end, __rt_db_migrate, __rt_db_run,
+    __rt_db_set_path, __rt_end_session, __rt_hash_password, __rt_start_session,
+    __rt_verify_password, IrqDbValue,
 };
 use crate::http_runtime::{__RtResponse, __RtRouter, __rt_listen, __rt_match, __rt_trap};
 use crate::{Input, Route, WebApp, WebDiagnostic};
@@ -74,7 +75,7 @@ fn load(root: &Path) -> Result<Loaded, Vec<WebDiagnostic>> {
 
 /// Points requests at `path` and applies the migrations not applied yet.
 pub(crate) fn open_database(loaded: &Loaded, path: &Path) -> Result<(), Vec<WebDiagnostic>> {
-    if loaded.app.migrations.is_empty() && !loaded.app.routes.iter().any(|r| r.uses_db()) {
+    if !crate::needs_native(&loaded.app, &loaded.modules) {
         return Ok(());
     }
     if let Some(dir) = path.parent() {
@@ -101,6 +102,12 @@ pub(crate) fn open_database(loaded: &Loaded, path: &Path) -> Result<(), Vec<WebD
 /// The interpreter's database: the request's SQLite connection, through the
 /// same runtime the built server uses.
 struct Sqlite;
+
+/// The native host (SQLite, passwords, sessions) for running app code in the
+/// interpreter, as `dev` does; `irq web test` uses it for `test` blocks.
+pub fn host() -> impl irq_interp::DbHost {
+    Sqlite
+}
 
 impl irq_interp::DbHost for Sqlite {
     fn run(
@@ -135,13 +142,54 @@ impl irq_interp::DbHost for Sqlite {
             __RtDbOut::Inserted(id) => DbOutput::Inserted(id),
         });
         if let Err(e) = &result {
-            let mut line = String::from("{\"level\":\"warn\",\"db_error\":");
-            crate::http_runtime::__rt_http_str(e, &mut line);
-            line.push('}');
-            eprintln!("{line}");
+            log_db_error(e);
         }
         result
     }
+
+    fn native(
+        &mut self,
+        op: &str,
+        args: &[irq_interp::DbValue],
+    ) -> Result<irq_interp::DbValue, String> {
+        use irq_interp::DbValue;
+        let text = |i: usize| match args.get(i) {
+            Some(DbValue::Text(s)) => s.clone(),
+            _ => String::new(),
+        };
+        let result = match op {
+            "hash_password" => __rt_hash_password(&text(0)).map(DbValue::Text),
+            "verify_password" => Ok(DbValue::Int(i64::from(__rt_verify_password(
+                &text(0),
+                &text(1),
+            )))),
+            "start_session" => {
+                let id = match args.first() {
+                    Some(DbValue::Int(n)) => *n,
+                    _ => 0,
+                };
+                let roles: Vec<String> = text(1)
+                    .split(',')
+                    .filter(|r| !r.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                __rt_start_session(id, &roles).map(DbValue::Text)
+            }
+            "end_session" => __rt_end_session(&text(0)).map(|()| DbValue::Null),
+            other => Err(format!("`{other}` is not a native built-in")),
+        };
+        if let Err(e) = &result {
+            log_db_error(e);
+        }
+        result
+    }
+}
+
+fn log_db_error(e: &str) {
+    let mut line = String::from("{\"level\":\"warn\",\"db_error\":");
+    crate::http_runtime::__rt_http_str(e, &mut line);
+    line.push('}');
+    eprintln!("{line}");
 }
 
 /// Serves `root` on `host:port` until the process ends. `report` is called
@@ -161,7 +209,7 @@ pub fn serve(
         loaded: Ok(Arc::new(first)),
     });
     let root = root.to_owned();
-    let router: Arc<__RtRouter> = Arc::new(move |method, segs, query, body, json_body| {
+    let router: Arc<__RtRouter> = Arc::new(move |method, segs, query, body, json_body, bearer| {
         let current = {
             let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
             let now = fingerprint(&root);
@@ -181,7 +229,7 @@ pub fn serve(
             state.loaded.clone()
         };
         match current {
-            Ok(loaded) => route(&loaded, method, segs, query, body, json_body).0,
+            Ok(loaded) => route(&loaded, method, segs, query, body, json_body, bearer).0,
             Err(()) => __RtResponse::error(500, "AppHasErrors", None),
         }
     });
@@ -199,6 +247,7 @@ pub(crate) fn route(
     query: &[(String, String)],
     body: &str,
     json_body: bool,
+    bearer: Option<&str>,
 ) -> (__RtResponse, Option<usize>) {
     let mut allowed: Vec<String> = Vec::new();
     for (index, r) in loaded.app.routes.iter().enumerate() {
@@ -211,7 +260,7 @@ pub(crate) fn route(
             let upper = r.method.to_uppercase();
             if method == upper {
                 return (
-                    handle(loaded, r, &params, query, body, json_body),
+                    handle(loaded, r, &params, query, body, json_body, bearer),
                     Some(index),
                 );
             }
@@ -253,7 +302,16 @@ fn handle(
     query: &[(String, String)],
     body: &str,
     json_body: bool,
+    bearer: Option<&str>,
 ) -> __RtResponse {
+    let label = format!("{} {}", route.method.to_uppercase(), route.path);
+    // Who may call it comes first: an unauthorized client learns nothing more.
+    let user = match __rt_authorize(&route.auth, bearer) {
+        Ok(user) => user,
+        Err(401) => return __RtResponse::error(401, "Unauthorized", None),
+        Err(403) => return __RtResponse::error(403, "Forbidden", None),
+        Err(_) => return __rt_trap("the session store failed", &label),
+    };
     let index = loaded
         .app
         .features
@@ -327,10 +385,20 @@ fn handle(
                     }
                 }
             }
+            Input::Capability(cap) if cap == "CurrentUser" => {
+                let (id, roles, session) = user.clone().unwrap_or_default();
+                args.push(Value::Struct(vec![
+                    ("id".into(), Value::Int(i128::from(id))),
+                    (
+                        "roles".into(),
+                        Value::List(roles.into_iter().map(Value::Str).collect()),
+                    ),
+                    ("session".into(), Value::Str(session)),
+                ]));
+            }
             Input::Capability(cap) => args.push(Value::Cap(cap.clone())),
         }
     }
-    let label = format!("{} {}", route.method.to_uppercase(), route.path);
     // A route with `db: Db` runs in one transaction: `ok` commits, `err` and
     // traps roll back.
     let outcome = if route.uses_db() {

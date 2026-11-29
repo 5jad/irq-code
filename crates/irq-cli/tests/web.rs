@@ -123,15 +123,16 @@ fn shop_routes_are_listed_with_inputs_outputs_and_errors() {
         .collect();
     assert_eq!(
         rows,
+        // Literal segments before parameters, then the files' order.
         [
-            r#""POST" "/orders/quote" "app/orders/routes/quote.irq""#,
-            r#""GET" "/products/:id" "app/products/routes/[id].irq""#,
             r#""GET" "/products" "app/products/routes/index.irq""#,
             r#""GET" "/health" "app/root/routes/health.irq""#,
+            r#""POST" "/orders/quote" "app/orders/routes/quote.irq""#,
+            r#""GET" "/products/:id" "app/products/routes/[id].irq""#,
         ]
     );
     assert_eq!(
-        routes["routes"][0]["errors"],
+        routes["routes"][2]["errors"],
         serde_json::json!(["NotFound", "OutOfStock", "InvalidQuantity"])
     );
 }
@@ -397,7 +398,7 @@ fn assert_rejects(files: &[(&str, &str)], needle: &str) {
     );
 }
 
-const GET_OK: &str = "pub fn get() -> i64\n  body:\n    return 1\n";
+const GET_OK: &str = "pub fn get() -> i64\n  auth: none\n  body:\n    return 1\n";
 
 #[test]
 fn route_files_hold_only_methods_and_their_input_structs() {
@@ -405,7 +406,7 @@ fn route_files_hold_only_methods_and_their_input_structs() {
     assert_rejects(
         &[(
             "app/items/routes/index.irq",
-            "pub fn get() -> i64\n  body:\n    return helper()\n\nfn helper() -> i64\n  body:\n    return 1\n",
+            "pub fn get() -> i64\n  auth: none\n  body:\n    return helper()\n\nfn helper() -> i64\n  body:\n    return 1\n",
         )],
         "move helpers to service.irq",
     );
@@ -419,14 +420,14 @@ fn route_files_hold_only_methods_and_their_input_structs() {
     assert_rejects(
         &[(
             "app/items/routes/index.irq",
-            "pub struct Item\n  x: i64\n\npub fn get() -> i64\n  body:\n    return 1\n",
+            "pub struct Item\n  x: i64\n\npub fn get() -> i64\n  auth: none\n  body:\n    return 1\n",
         )],
         "defines only `Path`, `Query` and `Payload`",
     );
     assert_rejects(
         &[(
             "app/items/routes/index.irq",
-            "mod items\npub fn get() -> i64\n  body:\n    return 1\n",
+            "mod items\npub fn get() -> i64\n  auth: none\n  body:\n    return 1\n",
         )],
         "has no `mod` line",
     );
@@ -441,21 +442,21 @@ fn route_inputs_follow_the_url_and_the_fixed_signature() {
     assert_rejects(
         &[(
             "app/items/routes/[id].irq",
-            "pub struct Path\n  key: i64\n\npub fn get(path: Path) -> i64\n  body:\n    return 1\n",
+            "pub struct Path\n  key: i64\n\npub fn get(path: Path) -> i64\n  auth: none\n  body:\n    return 1\n",
         )],
         "exactly one field per URL parameter: id",
     );
     assert_rejects(
         &[(
             "app/items/routes/index.irq",
-            "pub fn get(x: i64) -> i64\n  body:\n    return x\n",
+            "pub fn get(x: i64) -> i64\n  auth: none\n  body:\n    return x\n",
         )],
         "a route takes `path: Path`, `query: Query`, `payload: Payload`",
     );
     assert_rejects(
         &[(
             "app/items/routes/index.irq",
-            "pub struct Payload\n  x: i64\n\npub fn get(payload: Payload) -> i64\n  body:\n    return 1\n",
+            "pub struct Payload\n  x: i64\n\npub fn get(payload: Payload) -> i64\n  auth: none\n  body:\n    return 1\n",
         )],
         "`GET` requests have no body",
     );
@@ -467,7 +468,8 @@ fn route_inputs_follow_the_url_and_the_fixed_signature() {
 
 #[test]
 fn errors_need_a_status_for_every_name() {
-    let route = "pub fn get() -> i64 | err(Gone, Busy)\n  body:\n    return err(Gone)\n";
+    let route =
+        "pub fn get() -> i64 | err(Gone, Busy)\n  auth: none\n  body:\n    return err(Gone)\n";
     assert_rejects(
         &[("app/items/routes/index.irq", route)],
         "add errors.irq with `pub fn status(error: Error) -> u32`",
@@ -513,7 +515,7 @@ fn features_are_folders_with_a_fixed_shape_and_no_cycles() {
     // A type error is reported in its own file with written names.
     let found = check(&[(
         "app/items/routes/index.irq",
-        "pub fn get() -> i64\n  body:\n    return true\n",
+        "pub fn get() -> i64\n  auth: none\n  body:\n    return true\n",
     )]);
     assert!(
         found.iter().any(|m| m.contains("return expects `i64`")),
@@ -525,7 +527,8 @@ fn features_are_folders_with_a_fixed_shape_and_no_cycles() {
 #[test]
 fn shared_is_pure_and_root_is_used_by_no_one() {
     let pure = "pub fn double(n: i64) -> i64\n  body:\n    return n * 2\n";
-    let user = "use shared\n\npub fn get() -> i64\n  body:\n    return shared.double(2)\n";
+    let user =
+        "use shared\n\npub fn get() -> i64\n  auth: none\n  body:\n    return shared.double(2)\n";
     assert!(
         check(&[
             ("app/shared/model.irq", pure),
@@ -796,34 +799,79 @@ fn built_server_with_a_database_answers_like_dev() {
             body.len()
         )
     };
+    // Each server gets the same accounts; their session tokens are random,
+    // so each logs in on its own and the rest is compared byte for byte.
+    let mut tokens = Vec::new();
+    for server in [&dev, &built] {
+        for (email, password) in [
+            ("ada@example.com", "correct horse"),
+            ("bob@example.com", "battery staple"),
+        ] {
+            let account = format!(r#"{{"email":"{email}","password":"{password}"}}"#);
+            let (status, _, _) = raw(
+                server.port,
+                format!("POST /accounts HTTP/1.1\r\n{}", json(&account)).as_bytes(),
+            );
+            assert_eq!(status, 200);
+            let (status, _, body) = raw(
+                server.port,
+                format!("POST /accounts/login HTTP/1.1\r\n{}", json(&account)).as_bytes(),
+            );
+            assert_eq!(status, 200, "{body}");
+            let session: Value = serde_json::from_str(&body).unwrap();
+            tokens.push(session["token"].as_str().unwrap().to_owned());
+        }
+    }
     let requests: Vec<String> = vec![
         "GET /tasks HTTP/1.1\r\n\r\n".into(),
-        format!("POST /tasks HTTP/1.1\r\n{}", json(r#"{"title":"buy tea"}"#)),
-        format!("POST /tasks HTTP/1.1\r\n{}", json(r#"{"title":""}"#)),
+        "GET /tasks HTTP/1.1\r\nAuthorization: Bearer {ada}\r\n\r\n".into(),
         format!(
-            "POST /tasks/bulk HTTP/1.1\r\n{}",
+            "POST /tasks HTTP/1.1\r\nAuthorization: Bearer {{ada}}\r\n{}",
+            json(r#"{"title":"buy tea"}"#)
+        ),
+        format!(
+            "POST /tasks HTTP/1.1\r\nAuthorization: Bearer {{ada}}\r\n{}",
+            json(r#"{"title":""}"#)
+        ),
+        format!(
+            "POST /tasks/bulk HTTP/1.1\r\nAuthorization: Bearer {{bob}}\r\n{}",
             json(r#"{"titles":["a","b"]}"#)
         ),
         format!(
-            "POST /tasks/bulk HTTP/1.1\r\n{}",
+            "POST /tasks/bulk HTTP/1.1\r\nAuthorization: Bearer {{bob}}\r\n{}",
             json(r#"{"titles":["c",""]}"#)
         ),
-        "GET /tasks HTTP/1.1\r\n\r\n".into(),
-        "PATCH /tasks/2 HTTP/1.1\r\n\r\n".into(),
-        "PATCH /tasks/99 HTTP/1.1\r\n\r\n".into(),
-        "DELETE /tasks/1 HTTP/1.1\r\n\r\n".into(),
-        "GET /tasks/1 HTTP/1.1\r\n\r\n".into(),
-        "GET /tasks HTTP/1.1\r\n\r\n".into(),
+        "GET /tasks/1 HTTP/1.1\r\nAuthorization: Bearer {bob}\r\n\r\n".into(),
+        "GET /tasks/all HTTP/1.1\r\nAuthorization: Bearer {bob}\r\n\r\n".into(),
+        "GET /tasks/all HTTP/1.1\r\nAuthorization: Bearer {ada}\r\n\r\n".into(),
+        "PATCH /tasks/1 HTTP/1.1\r\nAuthorization: Bearer {ada}\r\n\r\n".into(),
+        "DELETE /tasks/1 HTTP/1.1\r\nAuthorization: Bearer {ada}\r\n\r\n".into(),
+        "GET /tasks/1 HTTP/1.1\r\nAuthorization: Bearer {ada}\r\n\r\n".into(),
+        "POST /accounts/logout HTTP/1.1\r\nAuthorization: Bearer {ada}\r\n\r\n".into(),
+        "GET /accounts/me HTTP/1.1\r\nAuthorization: Bearer {ada}\r\n\r\n".into(),
+        "GET /accounts/me HTTP/1.1\r\nAuthorization: Bearer {bob}\r\n\r\n".into(),
     ];
     for request in &requests {
+        let on = |i: usize| {
+            request
+                .replace("{ada}", &tokens[i])
+                .replace("{bob}", &tokens[i + 1])
+        };
         assert_eq!(
-            raw(dev.port, request.as_bytes()),
-            raw(built.port, request.as_bytes()),
+            raw(dev.port, on(0).as_bytes()),
+            raw(built.port, on(2).as_bytes()),
             "{request}"
         );
     }
     // The rolled-back bulk left nothing behind.
-    let (_, _, body) = raw(built.port, b"GET /tasks HTTP/1.1\r\n\r\n");
+    let (_, _, body) = raw(
+        built.port,
+        format!(
+            "GET /tasks HTTP/1.1\r\nAuthorization: Bearer {}\r\n\r\n",
+            tokens[3]
+        )
+        .as_bytes(),
+    );
     let titles: Vec<String> = serde_json::from_str::<Value>(&body)
         .unwrap()
         .as_array()
@@ -936,5 +984,50 @@ fn tables_belong_to_the_feature_whose_migration_created_them() {
         found.iter().any(|m| m.contains("NNNN_<feature>_<what>")
             || m.contains("after the number comes the feature")),
         "{found:?}"
+    );
+}
+
+#[test]
+fn every_route_says_who_may_call_it() {
+    let no_auth = "pub fn get() -> i64\n  body:\n    return 1\n";
+    assert_rejects(
+        &[("app/items/routes/index.irq", no_auth)],
+        "every route says who may call it",
+    );
+    assert_rejects(
+        &[(
+            "app/items/service.irq",
+            "pub fn f() -> i64\n  auth: user\n  body:\n    return 1\n",
+        )],
+        "`auth:` belongs on routes",
+    );
+    assert_rejects(
+        &[(
+            "app/items/routes/index.irq",
+            "pub fn get(user: CurrentUser) -> i64\n  auth: none\n  body:\n    return user_id(user)\n",
+        )],
+        "there is no user",
+    );
+    assert_rejects(
+        &[(
+            "app/items/routes/index.irq",
+            "pub fn get() -> i64\n  auth: admin\n  body:\n    return 1\n",
+        )],
+        "`auth:` is `none`, `user` or `role(name)`",
+    );
+    // A user can only come from the framework.
+    assert_rejects(
+        &[(
+            "app/items/service.irq",
+            "pub fn forge() -> CurrentUser\n  body:\n    return CurrentUser(id: 1)\n",
+        )],
+        "CurrentUser",
+    );
+    assert!(
+        check(&[(
+            "app/items/routes/index.irq",
+            "pub fn get(user: CurrentUser) -> i64\n  auth: role(admin)\n  body:\n    return user_id(user)\n",
+        )])
+        .is_empty()
     );
 }

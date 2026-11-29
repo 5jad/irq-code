@@ -1,14 +1,18 @@
+use accounts
+
 pub struct Payload
   titles: list<str>
 
 # POST /tasks/bulk creates every task or none: the request is one transaction,
 # so an invalid title rolls back the tasks already inserted.
-pub fn post(payload: Payload, db: Db) -> list<Task> | err(InvalidTitle, DbError)
+pub fn post(payload: Payload, user: CurrentUser, db: Db) -> list<Task> | err(InvalidTitle, DbError)
+  auth: user
   writes: db
   body:
+    let owner: accounts.AccountId = accounts.AccountId(value: user_id(user))
     let mut made: list<Task> = []
     for text in payload.titles:
       let t: Title = try title(text)
-      let task: Task = try create(db, t)
+      let task: Task = try create(db, owner, t)
       made = push(made, task)
     return ok(made)

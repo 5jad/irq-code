@@ -6,7 +6,9 @@
 >   `explain`.
 > - **Also works:** `irq web test`, which runs IRQ tests and HTTP cases written as data,
 >   and a SQLite database with checked SQL, migrations and one transaction per request.
-> - **Not yet:** authentication, PostgreSQL and OpenAPI.
+> - **Also works:** `auth:` on every route, accounts with Argon2 password hashes, and
+>   session tokens.
+> - **Not yet:** PostgreSQL, OpenAPI and `irq web audit`.
 
 An app is a folder. Its structure *is* its routing: you never register a route.
 
@@ -116,9 +118,14 @@ pub struct Path
   id: i64
 
 pub fn get(path: Path) -> Product | err(NotFound)
+  auth: none
   body:
     return ok(try find_product(ProductId(value: path.id)))
 ```
+
+When two routes could match a URL, the one with a literal segment wins over the one with
+a parameter in the same place: `routes/all.irq` answers `/tasks/all`, and `[id].irq`
+does not.
 
 A route's parameters must use these names and types, in this order:
 
@@ -127,6 +134,7 @@ A route's parameters must use these names and types, in this order:
 | `path: Path` | `[name]` URL segments; each field is `str` or an integer type, one per segment | `404` (the URL does not match) |
 | `query: Query` | `?a=1&b=x`; fields are `str`, `bool`, integers or `opt` of one (missing = `none`) | `400` with `"field"`; unknown and repeated keys are rejected |
 | `payload: Payload` | the JSON body, decoded strictly ([guide §13](guide.md#13-strings-and-json)) | `415` without `Content-Type: application/json`; `400` with the `"field"` where decoding stopped, such as `items[1].quantity` |
+| `user: CurrentUser` | the session of the request (`auth: user` or `role(...)` only) | `401`/`403` before anything else ([below](#who-may-call-a-route)) |
 | `clock: Clock`, `env: Env`, `db: Db` | granted by the server | — |
 
 (`body` is reserved by the language for the `body:` section, hence `payload`.)
@@ -279,6 +287,71 @@ tasks are saved.
   downloads and compiles SQLite (needs crates.io). Later builds reuse that work and take
   seconds. An app without a database still builds with `rustc` alone.
 
+## Who may call a route
+
+**Every route says who may call it**, as its first section. A route without it does not
+compile, so no endpoint can be left open by forgetting.
+
+| `auth:` | Who | Otherwise |
+| --- | --- | --- |
+| `none` | anyone (a public route) | — |
+| `user` | a request with a valid session | `401 {"error":"Unauthorized"}` |
+| `role(admin)` | a session with that role | `401` without a session, `403 {"error":"Forbidden"}` without the role |
+
+The check runs before the route reads its path, query or body. A client that is not
+allowed learns nothing else about the route.
+
+```text
+# GET /tasks: the caller's tasks.
+pub fn get(user: CurrentUser, db: Db) -> list<Task> | err(DbError)
+  auth: user
+  reads: db
+  body:
+    let tasks: list<Task> = try all(db, accounts.AccountId(value: user_id(user)))
+    return ok(tasks)
+```
+
+- **`user: CurrentUser`** is who is calling. Only the framework makes one, from the
+  session: IRQ code cannot build, store or compare it, so an identity cannot be
+  forged. Read it with `user_id(user)` and `has_role(user, "admin")`.
+- **Sessions** are bearer tokens: a client sends `Authorization: Bearer <token>`.
+  - `start_session(db, user_id, roles)` creates one inside the request's transaction and
+    returns its token: 32 random bytes in hex, valid for 30 days.
+  - `end_session(user)` ends the session the request came with.
+  - The database keeps only each token's SHA-256, in the framework's `irq_sessions`
+    table, which no feature's SQL can touch.
+  - Bearer tokens are not sent by browsers on their own, so CSRF does not apply to them.
+- **Passwords**: `hash_password(password)` gives an Argon2id hash with a random salt,
+  and `verify_password(password, hash)` checks one.
+- An app with `auth: user` routes, sessions or passwords uses the native runtime, so
+  it builds with cargo, like an app with a database.
+
+`examples/web/tasks` shows the whole flow:
+- registration, where the first account is the admin;
+- login with the same answer for a wrong address and a wrong password;
+- logout;
+- tasks each user sees only for themselves, where another user's task is `404`;
+- an admin-only `GET /tasks/all`.
+
+### Testing signed-in requests
+
+A case can keep a value from its response and use it in later cases:
+
+```toml
+[[case]]
+name = "Ada logs in"
+request = { method = "POST", path = "/accounts/login", body = { email = "ada@example.com", password = "correct horse" } }
+expect = { status = 200 }
+save = { ada = "token" }        # the response's "token" becomes {ada}
+
+[[case]]
+name = "another user cannot see it"
+request = { method = "GET", path = "/tasks/1", token = "{bob}" }   # Authorization: Bearer ...
+expect = { status = 404 }
+```
+
+`{name}` works in `request.path` and `request.token`.
+
 ## What the server enforces
 
 - Headers up to 16 KiB (431), and a body up to 1 MiB (413). `Content-Length` is required
@@ -294,7 +367,8 @@ tasks are saved.
 
 | Missing | Phase |
 | --- | --- |
-| `auth:` and `CurrentUser` | W4 |
+| `irq web audit` (public routes that write, ownership checks) | W4 |
+| cookie sessions for HTML pages | with HTML |
 | PostgreSQL | after W4 |
 | `db: fresh` inside `test` blocks | later |
 | keep-alive, TLS, HTTP/2 | after 1.0 (use a reverse proxy) |

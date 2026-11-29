@@ -54,9 +54,21 @@ fn emit_handler(index: usize, route: &Route, out: &mut String) {
         .unwrap_or_default(); // `__r<i>`
     writeln!(
         out,
-        "fn __handle_{index}(params: &[String], query: &[(String, String)], body: &str, json_body: bool) -> __RtResponse {{"
+        "fn __handle_{index}(params: &[String], query: &[(String, String)], body: &str, json_body: bool, bearer: Option<&str>) -> __RtResponse {{"
     )
     .unwrap();
+    // Who may call it comes first (the same step as `dev::handle`).
+    if route.auth != "none" {
+        let label = format!("{} {}", route.method.to_uppercase(), route.path);
+        writeln!(
+            out,
+            "    let __user = match __rt_authorize({:?}, bearer) {{ Ok(u) => u, Err(401) => return __RtResponse::error(401, \"Unauthorized\", None), Err(403) => return __RtResponse::error(403, \"Forbidden\", None), Err(_) => return __rt_trap(\"the session store failed\", {label:?}) }};",
+            route.auth
+        )
+        .unwrap();
+    } else {
+        out.push_str("    let _ = bearer;\n");
+    }
     let mut args = Vec::new();
     for (name, input) in &route.inputs {
         match input {
@@ -133,6 +145,9 @@ fn emit_handler(index: usize, route: &Route, out: &mut String) {
                 .unwrap();
                 args.push("__payload".to_owned());
             }
+            Input::Capability(cap) if cap == "CurrentUser" => args.push(
+                "{ let (id, roles, session) = __user.clone().unwrap_or_default(); IrqCurrentUser { id, roles, session } }".to_owned(),
+            ),
             Input::Capability(cap) => args.push(format!("Irq{cap}")),
         }
         let _ = name;
@@ -181,7 +196,7 @@ fn emit_handler(index: usize, route: &Route, out: &mut String) {
 pub fn emit_server(app: &WebApp, modules: &[irq_hir::Module]) -> Result<String, String> {
     let mut out = irq_codegen_rust::emit_project(modules).map_err(|e| e.to_string())?;
     out.push_str(HTTP_RUNTIME);
-    let database = irq_codegen_rust::needs_database(modules);
+    let database = crate::needs_native(app, modules);
     if database {
         out.push_str(DB_RUNTIME);
     }
@@ -216,7 +231,7 @@ pub fn emit_server(app: &WebApp, modules: &[irq_hir::Module]) -> Result<String, 
         emit_handler(index, route, &mut out);
     }
     // The route table: method, URL pattern, handler.
-    out.push_str("fn __route(method: &str, segs: &[String], query: &[(String, String)], body: &str, json_body: bool) -> __RtResponse {\n    let mut allowed: Vec<&str> = Vec::new();\n");
+    out.push_str("fn __route(method: &str, segs: &[String], query: &[(String, String)], body: &str, json_body: bool, bearer: Option<&str>) -> __RtResponse {\n    let mut allowed: Vec<&str> = Vec::new();\n");
     for (index, route) in app.routes.iter().enumerate() {
         let pattern: Vec<String> = route
             .segments
@@ -228,7 +243,7 @@ pub fn emit_server(app: &WebApp, modules: &[irq_hir::Module]) -> Result<String, 
             .collect();
         writeln!(
             out,
-            "    if let Some(params) = __rt_match(segs, &[{}]) {{ if method == \"{}\" {{ return __handle_{index}(&params, query, body, json_body); }} allowed.push(\"{}\"); }}",
+            "    if let Some(params) = __rt_match(segs, &[{}]) {{ if method == \"{}\" {{ return __handle_{index}(&params, query, body, json_body, bearer); }} allowed.push(\"{}\"); }}",
             pattern.join(", "),
             route.method.to_uppercase(),
             route.method.to_uppercase()

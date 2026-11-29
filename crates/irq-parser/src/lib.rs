@@ -1055,6 +1055,7 @@ mod differential {
                 || l.contains("some(")
                 || l.contains("none")
                 || l.starts_with("test ")
+                || l.trim_start().starts_with("auth:")
         }) {
             return None;
         }

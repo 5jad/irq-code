@@ -13,4 +13,7 @@ irq-hir = { path = "../irq-hir" }
 irq-codegen-rust = { path = "../irq-codegen-rust" }
 irq-interp = { path = "../irq-interp" }
 rusqlite.workspace = true
+argon2.workspace = true
+sha2.workspace = true
+getrandom.workspace = true
 irq-lexer = { path = "../irq-lexer" }

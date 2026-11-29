@@ -792,6 +792,67 @@ impl<'m, 'h> Machine<'m, 'h> {
         })
     }
 
+    /// The user, password and session built-ins (`None` for other names). A
+    /// `CurrentUser` is the struct `{id, roles, session}` the host built.
+    fn auth(
+        &mut self,
+        name: &str,
+        values: &[Value],
+    ) -> Option<Result<Result<Value, String>, Trap>> {
+        let field = |v: &Value, f: &str| match v {
+            Value::Struct(fields) => fields.iter().find(|(n, _)| n == f).map(|(_, v)| v.clone()),
+            _ => None,
+        };
+        let text = |v: &Value| match v {
+            Value::Str(s) => s.clone(),
+            _ => String::new(),
+        };
+        let args = match name {
+            "user_id" => return Some(Ok(Ok(field(&values[0], "id").unwrap_or(Value::Int(0))))),
+            "has_role" => {
+                let roles = match field(&values[0], "roles") {
+                    Some(Value::List(roles)) => roles,
+                    _ => Vec::new(),
+                };
+                return Some(Ok(Ok(Value::Bool(roles.contains(&values[1])))));
+            }
+            "hash_password" => vec![DbValue::Text(text(&values[0]))],
+            "verify_password" => vec![
+                DbValue::Text(text(&values[0])),
+                DbValue::Text(text(&values[1])),
+            ],
+            "start_session" => {
+                let roles: Vec<String> = match &values[2] {
+                    Value::List(roles) => roles.iter().map(text).collect(),
+                    _ => Vec::new(),
+                };
+                vec![
+                    DbValue::Int(int(&values[1]) as i64),
+                    DbValue::Text(roles.join(",")),
+                ]
+            }
+            "end_session" => vec![DbValue::Text(
+                field(&values[0], "session")
+                    .map(|s| text(&s))
+                    .unwrap_or_default(),
+            )],
+            _ => return None,
+        };
+        let Some(host) = self.db.as_deref_mut() else {
+            return Some(Err(Trap::Unsupported(format!(
+                "`{name}` needs irq-web (run the app with `irq web dev` or `irq web test`)"
+            ))));
+        };
+        let fallible = matches!(name, "start_session" | "end_session");
+        Some(match host.native(name, &args) {
+            Ok(DbValue::Text(s)) => Ok(Ok(Value::Str(s))),
+            Ok(DbValue::Int(n)) => Ok(Ok(Value::Bool(n != 0))),
+            Ok(DbValue::Null) => Ok(Ok(Value::Unit)),
+            Err(_) if fallible => Ok(Err("DbError".into())),
+            Err(e) => Err(Trap::Unsupported(e)),
+        })
+    }
+
     /// A database built-in: `values` are the `Db`, the SQL, then the `?` values.
     fn database(
         &mut self,
@@ -885,6 +946,9 @@ impl<'m, 'h> Machine<'m, 'h> {
         let values = self.args(args, env)?;
         if irq_ast::DB_INTRINSICS.contains(&name) {
             return self.database(name, &values, ty).map_err(Exit::from);
+        }
+        if let Some(result) = self.auth(name, &values) {
+            return result.map_err(Exit::from);
         }
         let index = |v: &Value| usize::try_from(int(v)).ok();
         let oob = || Ok(Err("OutOfBounds".to_owned()));

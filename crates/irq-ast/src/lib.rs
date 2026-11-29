@@ -69,6 +69,7 @@ pub fn with_tests(module: &Module) -> Module {
             ensures: Expression::Boolean(true),
             reads: Vec::new(),
             writes: Vec::new(),
+            auth: None,
             body,
         });
     }
@@ -337,6 +338,9 @@ pub struct Function {
     pub reads: Vec<String>,
     /// `writes: fs` — resources the function (or something it calls) writes.
     pub writes: Vec<String>,
+    /// `auth: none`, `user` or `role(name)`: who may call a web route. Only
+    /// irq-web gives it meaning; elsewhere the checker rejects it.
+    pub auth: Option<String>,
     pub body: Vec<Stmt>,
 }
 
@@ -572,6 +576,25 @@ pub const INTRINSICS: &[(&str, &[&str])] = &[
     ("query_opt", &["DbError"]),
     ("execute", &["DbError"]),
     ("insert", &["DbError"]),
+    ("user_id", &[]),
+    ("has_role", &[]),
+    ("hash_password", &[]),
+    ("verify_password", &[]),
+    ("start_session", &["DbError"]),
+    ("end_session", &["DbError"]),
+];
+
+/// Built-ins that need irq-web's native runtime (SQLite, Argon2, sessions).
+pub const NATIVE_INTRINSICS: &[&str] = &[
+    "query",
+    "query_one",
+    "query_opt",
+    "execute",
+    "insert",
+    "hash_password",
+    "verify_password",
+    "start_session",
+    "end_session",
 ];
 
 /// Database built-ins: `(db, "literal SQL", [params])`.
@@ -583,7 +606,16 @@ pub fn is_db_query(name: &str) -> bool {
 }
 
 /// Capability types: granted by the host, never built, stored or compared.
-pub const CAPABILITIES: &[&str] = &["Dir", "Stdout", "Stderr", "Stdin", "Env", "Clock", "Db"];
+pub const CAPABILITIES: &[&str] = &[
+    "Dir",
+    "Stdout",
+    "Stderr",
+    "Stdin",
+    "Env",
+    "Clock",
+    "Db",
+    "CurrentUser",
+];
 
 pub fn is_capability(ty: &str) -> bool {
     CAPABILITIES.contains(&ty)
@@ -625,7 +657,7 @@ pub fn intrinsic_effects(name: &str) -> (&'static [&'static str], &'static [&'st
         "env_var" => (&["env"], &[]),
         "now_ms" => (&["clock"], &[]),
         "query" | "query_one" | "query_opt" => (&["db"], &[]),
-        "execute" | "insert" => (&[], &["db"]),
+        "execute" | "insert" | "start_session" | "end_session" => (&[], &["db"]),
         _ => (&[], &[]),
     }
 }

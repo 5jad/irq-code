@@ -416,8 +416,15 @@ impl<'t> Parser<'_, 't> {
             return Err(at(span, &format!("duplicate test {name:?}")));
         }
         self.pos += 1;
-        let (requires, ensures, reads, writes) = self.sections("test", number, span)?;
-        if requires != Expression::Boolean(true)
+        let Sections {
+            auth,
+            requires,
+            ensures,
+            reads,
+            writes,
+        } = self.sections("test", number, span)?;
+        if auth.is_some()
+            || requires != Expression::Boolean(true)
             || ensures != Expression::Boolean(true)
             || !reads.is_empty()
             || !writes.is_empty()
@@ -880,7 +887,13 @@ impl<'t> Parser<'_, 't> {
         let errors = self.error_list(&toks[after_ty - 1..], span)?;
 
         self.pos += 1;
-        let (requires, ensures, reads, writes) = self.sections(fn_name, number, span)?;
+        let Sections {
+            auth,
+            requires,
+            ensures,
+            reads,
+            writes,
+        } = self.sections(fn_name, number, span)?;
         // `sections` leaves the cursor on the `body:` line.
         let body_span = self.lines[self.pos].span();
         self.pos += 1;
@@ -911,6 +924,7 @@ impl<'t> Parser<'_, 't> {
             ensures,
             reads,
             writes,
+            auth,
             body,
         })
     }
@@ -1003,7 +1017,8 @@ impl<'t> Parser<'_, 't> {
         fn_name: &str,
         fn_line: usize,
         fn_span: Span,
-    ) -> Result<(Expression, Expression, Vec<String>, Vec<String>), ParseError> {
+    ) -> Result<Sections, ParseError> {
+        let mut auth: Option<String> = None;
         let mut requires = Expression::Boolean(true);
         let mut ensures = Expression::Boolean(true);
         let (mut reads, mut writes): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
@@ -1023,7 +1038,7 @@ impl<'t> Parser<'_, 't> {
                         && self.adjacent(&toks[0], colon)
                         && matches!(
                             k.as_str(),
-                            "reads" | "writes" | "requires" | "ensures" | "body"
+                            "auth" | "reads" | "writes" | "requires" | "ensures" | "body"
                         ) =>
                 {
                     Some(k.as_str())
@@ -1040,7 +1055,7 @@ impl<'t> Parser<'_, 't> {
             let Some(key) = key else {
                 return Err(at(
                     span,
-                    "expected a signature section (`reads:`, `writes:`, `requires:`, `ensures:`) or `body:`",
+                    "expected a signature section (`auth:`, `reads:`, `writes:`, `requires:`, `ensures:`) or `body:`",
                 ));
             };
             if line.indent != 2 {
@@ -1053,6 +1068,7 @@ impl<'t> Parser<'_, 't> {
                 return Err(at(span, &format!("duplicate `{key}:` section")));
             }
             let rank = |k: &str| match k {
+                "auth" => 0,
                 "reads" => 1,
                 "writes" => 2,
                 "requires" => 3,
@@ -1065,6 +1081,7 @@ impl<'t> Parser<'_, 't> {
             seen.push(key);
             let value = &toks[2..];
             match key {
+                "auth" => auth = Some(self.auth_value(value, span)?),
                 "reads" | "writes" => {
                     let allowed = if key == "reads" {
                         irq_ast::READ_RESOURCES
@@ -1090,10 +1107,55 @@ impl<'t> Parser<'_, 't> {
                     if !value.is_empty() {
                         return Err(at(span, "`body:` section header must be empty"));
                     }
-                    return Ok((requires, ensures, reads, writes));
+                    return Ok(Sections {
+                        auth,
+                        requires,
+                        ensures,
+                        reads,
+                        writes,
+                    });
                 }
             }
             self.pos += 1;
+        }
+    }
+
+    /// `auth: none`, `auth: user` or `auth: role(name)`.
+    fn auth_value(&self, value: &[Token], span: Span) -> Result<String, ParseError> {
+        let shape = || at(span, "`auth:` is `none`, `user` or `role(name)`");
+        match value {
+            [
+                Token {
+                    kind: TokenKind::Ident(v),
+                    ..
+                },
+            ] if v == "none" || v == "user" => Ok(v.clone()),
+            [
+                Token {
+                    kind: TokenKind::Ident(kw),
+                    ..
+                },
+                open @ Token {
+                    kind: TokenKind::LParen,
+                    ..
+                },
+                name @ Token {
+                    kind: TokenKind::Ident(role),
+                    ..
+                },
+                close @ Token {
+                    kind: TokenKind::RParen,
+                    ..
+                },
+            ] if kw == "role"
+                && self.adjacent(&value[0], open)
+                && self.adjacent(open, name)
+                && self.adjacent(name, close)
+                && valid_ident(role) =>
+            {
+                Ok(format!("role({role})"))
+            }
+            _ => Err(shape()),
         }
     }
 
@@ -1632,4 +1694,13 @@ impl<'t> Parser<'_, 't> {
 /// The first word of a top-level item.
 fn is_item_head(kind: &TokenKind) -> bool {
     matches!(kind, TokenKind::Ident(k) if matches!(k.as_str(), "fn" | "pub" | "struct" | "enum" | "use" | "test"))
+}
+
+/// The sections before `body:`.
+struct Sections {
+    auth: Option<String>,
+    requires: Expression,
+    ensures: Expression,
+    reads: Vec<String>,
+    writes: Vec<String>,
 }

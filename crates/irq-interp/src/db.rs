@@ -32,6 +32,16 @@ pub enum DbOutput {
 /// the declared error `DbError`; its text is for the host's log.
 pub trait DbHost {
     fn run(&mut self, op: &str, sql: &str, params: &[DbValue]) -> Result<DbOutput, String>;
+
+    /// The other native built-ins:
+    /// - `hash_password [Text(password)]` gives `Text(hash)`;
+    /// - `verify_password [Text(password), Text(hash)]` gives `Int(1)` or `Int(0)`;
+    /// - `start_session [Int(user id), Text(roles, comma-separated)]` gives `Text(token)`;
+    /// - `end_session [Text(session)]` gives `Null`.
+    fn native(&mut self, op: &str, args: &[DbValue]) -> Result<DbValue, String> {
+        let _ = args;
+        Err(format!("`{op}` is not available here"))
+    }
 }
 
 /// An IRQ value as a `?` parameter: integers and text as they are, `bool` as 0

@@ -248,6 +248,11 @@ pub struct Case {
     pub content_type: Option<String>,
     pub status: u16,
     pub expect_body: Option<Json>,
+    /// `request.token`: sent as `Authorization: Bearer ...`; `{name}` is a saved value.
+    pub token: Option<String>,
+    /// `save = { name = "field" }`: after the case passes, the response's
+    /// top-level string `field` is kept as `{name}` for the next cases.
+    pub save: Vec<(String, String)>,
 }
 
 /// Parses the TOML subset cases are written in: `[[case]]` headers, `key =
@@ -396,7 +401,7 @@ fn case_of(line: usize, table: Json) -> Result<Case, String> {
             None => Ok(()),
         }
     };
-    only(&table, "case", &["name", "request", "expect"])?;
+    only(&table, "case", &["name", "request", "expect", "save"])?;
     let text = |value: Option<&Json>, what: &str| -> Result<String, String> {
         match value {
             Some(Json::Str(s)) => Ok(s.clone()),
@@ -408,7 +413,7 @@ fn case_of(line: usize, table: Json) -> Result<Case, String> {
     only(
         request,
         "request",
-        &["method", "path", "body", "content_type"],
+        &["method", "path", "body", "content_type", "token"],
     )?;
     let method = text(request.get("method"), "request.method")?.to_ascii_uppercase();
     if !["GET", "POST", "PUT", "PATCH", "DELETE"].contains(&method.as_str()) {
@@ -423,6 +428,23 @@ fn case_of(line: usize, table: Json) -> Result<Case, String> {
     let content_type = match request.get("content_type") {
         None => None,
         some => Some(text(some, "request.content_type")?),
+    };
+    let token = match request.get("token") {
+        None => None,
+        some => Some(text(some, "request.token")?),
+    };
+    let save = match table.get("save") {
+        None => Vec::new(),
+        Some(Json::Obj(entries)) => entries
+            .iter()
+            .map(|(name, field)| match field {
+                Json::Str(field) => Ok((name.clone(), field.clone())),
+                _ => Err(format!(
+                    "`save.{name}` names a response field: `{name} = \"field\"`"
+                )),
+            })
+            .collect::<Result<_, String>>()?,
+        Some(_) => return Err("`save` is a table: `save = { token = \"token\" }`".into()),
     };
     let expect = table.get("expect").ok_or("a case needs `expect`")?;
     only(expect, "expect", &["status", "body"])?;
@@ -443,6 +465,8 @@ fn case_of(line: usize, table: Json) -> Result<Case, String> {
         content_type,
         status,
         expect_body: expect.get("body").cloned(),
+        token,
+        save,
     })
 }
 
@@ -548,8 +572,9 @@ pub fn run_http_cases(
             problems.append(&mut e);
             continue;
         }
+        let mut saved = std::collections::BTreeMap::new();
         for case in cases {
-            results.push(run_case(&loaded, &case, &file));
+            results.push(run_case(&loaded, &case, &file, &mut saved));
         }
         remove(&db);
     }
@@ -559,7 +584,47 @@ pub fn run_http_cases(
     Ok((results.clone(), coverage(app, modules, &results)))
 }
 
-fn run_case(loaded: &Loaded, case: &Case, file: &Path) -> CaseResult {
+/// `text` with each `{name}` replaced by a saved value.
+fn fill(text: &str, saved: &std::collections::BTreeMap<String, String>) -> Result<String, String> {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('{') {
+        let Some(close) = rest[open..].find('}') else {
+            break;
+        };
+        let name = &rest[open + 1..open + close];
+        let value = saved
+            .get(name)
+            .ok_or_else(|| format!("`{{{name}}}` was not saved by an earlier case"))?;
+        out.push_str(&rest[..open]);
+        out.push_str(value);
+        rest = &rest[open + close + 1..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+fn run_case(
+    loaded: &Loaded,
+    case: &Case,
+    file: &Path,
+    saved: &mut std::collections::BTreeMap<String, String>,
+) -> CaseResult {
+    let failed = |why: String| CaseResult {
+        name: case.name.clone(),
+        file: file.to_owned(),
+        line: case.line,
+        failure: Some(why),
+        route: None,
+        status: 0,
+    };
+    let (path, bearer) = match (
+        fill(&case.path, saved),
+        case.token.as_deref().map(|t| fill(t, saved)).transpose(),
+    ) {
+        (Ok(path), Ok(bearer)) => (path, bearer),
+        (Err(e), _) | (_, Err(e)) => return failed(e),
+    };
     let body = match &case.body {
         None => String::new(),
         Some(Json::Str(raw)) => raw.clone(),
@@ -570,13 +635,24 @@ fn run_case(loaded: &Loaded, case: &Case, file: &Path) -> CaseResult {
         None => true,
     };
     let answered = std::sync::Mutex::new(None);
-    let router =
-        |method: &str, segs: &[String], query: &[(String, String)], body: &str, json_body: bool| {
-            let (response, which) = route(loaded, method, segs, query, body, json_body);
-            *answered.lock().unwrap_or_else(|e| e.into_inner()) = which;
-            response
-        };
-    let response = __rt_dispatch(&case.method, &case.path, &body, json_body, &router);
+    let router = |method: &str,
+                  segs: &[String],
+                  query: &[(String, String)],
+                  body: &str,
+                  json_body: bool,
+                  bearer: Option<&str>| {
+        let (response, which) = route(loaded, method, segs, query, body, json_body, bearer);
+        *answered.lock().unwrap_or_else(|e| e.into_inner()) = which;
+        response
+    };
+    let response = __rt_dispatch(
+        &case.method,
+        &path,
+        &body,
+        json_body,
+        bearer.as_deref(),
+        &router,
+    );
     let which = answered.into_inner().unwrap_or_else(|e| e.into_inner());
     let route_label = which.map(|i| {
         let r = &loaded.app.routes[i];
@@ -593,6 +669,22 @@ fn run_case(loaded: &Loaded, case: &Case, file: &Path) -> CaseResult {
             None => Some(format!("the response is not JSON: {:?}", response.body)),
             Some(actual) => mismatch(expected, &actual, ""),
         };
+    }
+    if failure.is_none() && !case.save.is_empty() {
+        let body = parse_json(&response.body);
+        for (name, field) in &case.save {
+            match body.as_ref().and_then(|b| b.get(field)) {
+                Some(Json::Str(value)) => {
+                    saved.insert(name.clone(), value.clone());
+                }
+                _ => {
+                    failure = Some(format!(
+                        "cannot save `{name}`: the response has no string `{field}`"
+                    ));
+                    break;
+                }
+            }
+        }
     }
     CaseResult {
         name: case.name.clone(),

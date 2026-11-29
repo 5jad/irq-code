@@ -1,0 +1,67 @@
+# Accounts and sessions. These cases share one fresh database, in order.
+
+[[case]]
+name = "register the first account (the admin)"
+request = { method = "POST", path = "/accounts", body = { email = "ada@example.com", password = "correct horse" } }
+expect = { status = 200, body = { id = { value = 1 }, email = "ada@example.com" } }
+
+[[case]]
+name = "an email is registered once"
+request = { method = "POST", path = "/accounts", body = { email = "ada@example.com", password = "another one" } }
+expect = { status = 409, body = { error = "EmailTaken" } }
+
+[[case]]
+name = "a short password is refused"
+request = { method = "POST", path = "/accounts", body = { email = "bob@example.com", password = "short" } }
+expect = { status = 400, body = { error = "WeakPassword" } }
+
+[[case]]
+name = "an address needs an @"
+request = { method = "POST", path = "/accounts", body = { email = "bob.example.com", password = "long enough" } }
+expect = { status = 400, body = { error = "InvalidEmail" } }
+
+[[case]]
+name = "a wrong password does not log in"
+request = { method = "POST", path = "/accounts/login", body = { email = "ada@example.com", password = "wrong horse" } }
+expect = { status = 401, body = { error = "WrongPassword" } }
+
+[[case]]
+name = "an unknown address gives the same answer"
+request = { method = "POST", path = "/accounts/login", body = { email = "eve@example.com", password = "correct horse" } }
+expect = { status = 401, body = { error = "WrongPassword" } }
+
+[[case]]
+name = "logging in gives a session token"
+request = { method = "POST", path = "/accounts/login", body = { email = "ada@example.com", password = "correct horse" } }
+expect = { status = 200 }
+save = { ada = "token" }
+
+[[case]]
+name = "the token says who is calling"
+request = { method = "GET", path = "/accounts/me", token = "{ada}" }
+expect = { status = 200, body = { value = 1 } }
+
+[[case]]
+name = "without a token there is no user"
+request = { method = "GET", path = "/accounts/me" }
+expect = { status = 401, body = { error = "Unauthorized" } }
+
+[[case]]
+name = "a made-up token is refused"
+request = { method = "GET", path = "/accounts/me", token = "0000000000000000000000000000000000000000000000000000000000000000" }
+expect = { status = 401 }
+
+[[case]]
+name = "logging out ends the session"
+request = { method = "POST", path = "/accounts/logout", token = "{ada}" }
+expect = { status = 204 }
+
+[[case]]
+name = "so the old token no longer works"
+request = { method = "GET", path = "/accounts/me", token = "{ada}" }
+expect = { status = 401 }
+
+[[case]]
+name = "logging in needs a valid address"
+request = { method = "POST", path = "/accounts/login", body = { email = "nobody", password = "correct horse" } }
+expect = { status = 400, body = { error = "InvalidEmail" } }

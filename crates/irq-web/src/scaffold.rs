@@ -71,7 +71,7 @@ pub fn new_app(dir: &Path) -> Result<Vec<PathBuf>, String> {
     write_new(
         dir,
         Path::new("app/root/routes/health.irq"),
-        "# GET /health\npub fn get() -> Health\n  body:\n    return Health(status: \"ok\")\n",
+        "# GET /health\npub fn get() -> Health\n  auth: none\n  body:\n    return Health(status: \"ok\")\n",
         &mut made,
     )?;
     write_new(
@@ -131,7 +131,7 @@ pub fn add_feature(root: &Path, name: &str) -> Result<Vec<PathBuf>, String> {
     write_new(
         root,
         &dir.join("routes/index.irq"),
-        &format!("# GET {url}\npub fn get() -> {info}\n  body:\n    return info()\n"),
+        &format!("# GET {url}\npub fn get() -> {info}\n  auth: none\n  body:\n    return info()\n"),
         &mut made,
     )?;
     write_new(
@@ -230,12 +230,12 @@ pub fn add_route(root: &Path, spec: &str, method: &str) -> Result<Vec<PathBuf>, 
     let upper = method.to_uppercase();
     let function = if method == "delete" {
         format!(
-            "# {upper} {url}: 204 when it returns `()`.\npub fn {method}({}) -> ()\n  body:\n    return ()\n",
+            "# {upper} {url}: 204 when it returns `()`.\npub fn {method}({}) -> ()\n  auth: user\n  body:\n    return ()\n",
             args.join(", ")
         )
     } else {
         format!(
-            "# {upper} {url}\npub fn {method}({}) -> str\n  body:\n    return \"{upper} {url}\"\n",
+            "# {upper} {url} (signed-in users only; write `auth: none` to make it public)\npub fn {method}({}) -> str\n  auth: user\n  body:\n    return \"{upper} {url}\"\n",
             args.join(", ")
         )
     };

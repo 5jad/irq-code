@@ -1,0 +1,7 @@
+# POST /accounts/logout ends this session.
+pub fn post(user: CurrentUser, db: Db) -> () | err(DbError)
+  auth: user
+  writes: db
+  body:
+    try end_session(user)
+    return ok(())

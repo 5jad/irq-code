@@ -46,7 +46,7 @@ impl Type {
             "bool" => Ok(Self::Bool),
             "str" => Ok(Self::Str),
             "Dir" => Ok(Self::Dir),
-            "Stdout" | "Stderr" | "Stdin" | "Env" | "Clock" | "Db" => {
+            "Stdout" | "Stderr" | "Stdin" | "Env" | "Clock" | "Db" | "CurrentUser" => {
                 Ok(Self::Cap(name.to_owned()))
             }
             other if irq_ast::map_types(other).is_some() => {
@@ -882,9 +882,8 @@ fn lower_expr(
             let lower =
                 |e: &ast::Expression, h: Option<&Type>| lower_expr(e, h, locals, signatures);
             let first = match callee.as_str() {
-                "char_at" | "code_at" | "slice" | "parse_i64" | "split" | "decode_json" => {
-                    lower(&arguments[0], Some(&Type::Str))?
-                }
+                "char_at" | "code_at" | "slice" | "parse_i64" | "split" | "decode_json"
+                | "hash_password" | "verify_password" => lower(&arguments[0], Some(&Type::Str))?,
                 _ => lower(&arguments[0], None)?,
             };
             let elem = match &first.ty {
@@ -900,7 +899,9 @@ fn lower_expr(
                 let arg_hint = match (callee.as_str(), index) {
                     ("push", 1) | ("set", 2) => elem.clone(),
                     ("put" | "remove" | "lookup" | "has", 1) => map_key.clone(),
-                    ("print" | "env_var", 1) => Some(Type::Str),
+                    ("print" | "env_var" | "has_role" | "verify_password", 1) => Some(Type::Str),
+                    ("start_session", 1) => Some(Type::I64),
+                    ("start_session", 2) => Some(Type::List(Box::new(Type::Str))),
                     ("put", 2) => map_value.clone(),
                     ("split", _)
                     | ("read_text", _)
@@ -923,8 +924,10 @@ fn lower_expr(
                 "print" => Type::Unit,
                 "read_line" | "env_var" => Type::Opt(Box::new(Type::Str)),
                 "read_all" => Type::Str,
-                "now_ms" => Type::I64,
-                "assert" => Type::Unit,
+                "now_ms" | "user_id" => Type::I64,
+                "assert" | "end_session" => Type::Unit,
+                "has_role" | "verify_password" => Type::Bool,
+                "hash_password" | "start_session" => Type::Str,
                 "lookup" => Type::Opt(Box::new(
                     map_value.ok_or_else(|| LowerError("`lookup` needs a map".into()))?,
                 )),
@@ -1180,8 +1183,10 @@ fn expression_type(
                 "has" => Type::Bool,
                 "print" => Type::Unit,
                 "read_line" | "env_var" => Type::Opt(Box::new(Type::Str)),
-                "now_ms" => Type::I64,
-                "assert" => Type::Unit,
+                "now_ms" | "user_id" => Type::I64,
+                "assert" | "end_session" => Type::Unit,
+                "has_role" | "verify_password" => Type::Bool,
+                "hash_password" | "start_session" => Type::Str,
                 "lookup" | "keys" | "values" => {
                     match expression_type(&arguments[0], locals, signatures)? {
                         Type::Map(k, v) => match callee.as_str() {

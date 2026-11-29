@@ -215,6 +215,7 @@ fn main() -> ExitCode {
                             function,
                             test.line,
                             None,
+                            None,
                         )
                     })
                     .collect();
@@ -1201,7 +1202,7 @@ fn web_build(app: &irq_web::WebApp, output: &Path) -> Result<(), ExitCode> {
         irq_web::lower(app).map_err(|m| fail(codes::CODEGEN_ERROR, "codegen_error", m))?;
     let generated = irq_web::emit_server(app, &modules)
         .map_err(|m| fail(codes::CODEGEN_ERROR, "codegen_error", m))?;
-    if irq_codegen_rust::needs_database(&modules) {
+    if irq_web::needs_native(app, &modules) {
         return cargo_build_server(&generated, output)
             .map_err(|(code, kind, message)| fail(code, kind, message));
     }
@@ -1230,7 +1231,7 @@ fn web_build(app: &irq_web::WebApp, output: &Path) -> Result<(), ExitCode> {
 }
 
 /// `Cargo.toml` of a server with a database: SQLite comes from rusqlite.
-const SERVER_MANIFEST: &str = "[package]\nname = \"irq_server\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\n\n[dependencies]\nrusqlite = { version = \"=0.39.0\", features = [\"bundled\"] }\n\n[profile.release]\nopt-level = 2\n\n[workspace]\n";
+const SERVER_MANIFEST: &str = "[package]\nname = \"irq_server\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\n\n[dependencies]\nrusqlite = { version = \"=0.39.0\", features = [\"bundled\"] }\nargon2 = \"=0.6.0\"\nsha2 = \"=0.11.2\"\ngetrandom = \"=0.4.3\"\n\n[profile.release]\nopt-level = 2\n\n[workspace]\n";
 
 /// The exact dependency versions of that build (they compile with this
 /// project's minimum Rust). `--locked` makes cargo use them.
@@ -1355,6 +1356,7 @@ fn web_test(app: &irq_web::WebApp, cover: bool) -> ExitCode {
         Ok(lowered) => lowered,
         Err(message) => return fail(message),
     };
+    let mut host = irq_web::dev::host();
     let mut results: Vec<TestResult> = tests
         .iter()
         .map(|t| {
@@ -1365,6 +1367,7 @@ fn web_test(app: &irq_web::WebApp, cover: bool) -> ExitCode {
                 &t.function,
                 t.line,
                 Some(t.file.to_string_lossy().replace('\\', "/")),
+                Some(&mut host),
             )
         })
         .collect();
@@ -1427,8 +1430,15 @@ fn run_irq_test(
     function: &str,
     line: usize,
     file: Option<String>,
+    host: Option<&mut dyn irq_interp::DbHost>,
 ) -> TestResult {
-    let failure = match irq_interp::call_in(modules, index, function, Vec::new(), TEST_STEPS) {
+    let outcome = match host {
+        Some(host) => {
+            irq_interp::call_with_db(modules, index, function, Vec::new(), TEST_STEPS, host)
+        }
+        None => irq_interp::call_in(modules, index, function, Vec::new(), TEST_STEPS),
+    };
+    let failure = match outcome {
         irq_interp::Outcome::Ok(_) => None,
         irq_interp::Outcome::Err(tag) => Some(format!("returned err({tag})")),
         irq_interp::Outcome::Trap(irq_interp::Trap::AssertionFailed) => {
