@@ -45,3 +45,24 @@ jobs:
           python3 -m pip install --quiet lark
           python3 tools/gen_gbnf.py --check
           python3 tools/test_grammar.py
+
+  postgres:
+    name: PostgreSQL (ubuntu-latest, Rust 1.88.0)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: irq
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      IRQ_TEST_POSTGRES: postgres://postgres:irq@localhost:5432/postgres?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install minimum supported Rust
+        uses: dtolnay/rust-toolchain@1.88.0
+      - name: irq-web on PostgreSQL (dev, test and built servers)
+        run: cargo test --locked -p irq --test web postgres -- --nocapture

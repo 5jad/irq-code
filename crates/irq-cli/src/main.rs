@@ -1244,7 +1244,7 @@ fn web_build(app: &irq_web::WebApp, output: &Path) -> Result<(), ExitCode> {
     let generated = irq_web::emit_server(app, &modules)
         .map_err(|m| fail(codes::CODEGEN_ERROR, "codegen_error", m))?;
     if irq_web::needs_native(app, &modules) {
-        return cargo_build_server(&generated, output)
+        return cargo_build_server(&generated, output, app.postgres.is_some())
             .map_err(|(code, kind, message)| fail(code, kind, message));
     }
     let source = env::temp_dir().join(format!("irq_web_{}_server.rs", std::process::id()));
@@ -1272,7 +1272,7 @@ fn web_build(app: &irq_web::WebApp, output: &Path) -> Result<(), ExitCode> {
 }
 
 /// `Cargo.toml` of a server with a database: SQLite comes from rusqlite.
-const SERVER_MANIFEST: &str = "[package]\nname = \"irq_server\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\n\n[dependencies]\nrusqlite = { version = \"=0.39.0\", features = [\"bundled\"] }\nargon2 = \"=0.6.0\"\nsha2 = \"=0.11.2\"\ngetrandom = \"=0.4.3\"\nureq = { version = \"=3.5.2\", default-features = false, features = [\"rustls\"] }\n\n[profile.release]\nopt-level = 2\n\n[workspace]\n";
+const SERVER_MANIFEST: &str = "[package]\nname = \"irq_server\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\n\n[dependencies]\nrusqlite = { version = \"=0.39.0\", features = [\"bundled\"] }\nargon2 = \"=0.6.0\"\nsha2 = \"=0.11.2\"\ngetrandom = \"=0.4.3\"\nureq = { version = \"=3.5.2\", default-features = false, features = [\"rustls\"] }\npostgres = { version = \"=0.19.14\", optional = true }\ntokio-postgres-rustls = { version = \"=0.14.0\", features = [\"ring\", \"webpki-roots\"], optional = true }\n\n[features]\npostgres = [\"dep:postgres\", \"dep:tokio-postgres-rustls\"]\n\n[profile.release]\nopt-level = 2\n\n[workspace]\n";
 
 /// The exact dependency versions of that build (they compile with this
 /// project's minimum Rust). `--locked` makes cargo use them.
@@ -1284,12 +1284,26 @@ const SERVER_LOCK: &str = include_str!("web_server.lock");
 fn cargo_build_server(
     generated: &str,
     output: &Path,
+    postgres: bool,
 ) -> Result<(), (&'static str, &'static str, String)> {
     let io = |e: std::io::Error| (codes::IO_ERROR, "io_error", e.to_string());
     let project = env::temp_dir().join(format!("irq_web_{}_project", std::process::id()));
     let _ = fs::remove_dir_all(&project);
     fs::create_dir_all(project.join("src")).map_err(io)?;
-    fs::write(project.join("Cargo.toml"), SERVER_MANIFEST).map_err(io)?;
+    // Builds share the target directory (dependencies compile once), so each
+    // build names its binary itself: two builds at once must not copy each
+    // other's executable.
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let bin = format!(
+        "irq_server_{}_{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    fs::write(
+        project.join("Cargo.toml"),
+        format!("{SERVER_MANIFEST}\n[[bin]]\nname = \"{bin}\"\npath = \"src/main.rs\"\n"),
+    )
+    .map_err(io)?;
     fs::write(project.join("Cargo.lock"), SERVER_LOCK).map_err(io)?;
     fs::write(
         project.join("src").join("main.rs"),
@@ -1306,6 +1320,11 @@ fn cargo_build_server(
             "--manifest-path",
         ])
         .arg(project.join("Cargo.toml"))
+        .args(if postgres {
+            &["--features", "postgres"][..]
+        } else {
+            &[][..]
+        })
         .arg("--target-dir")
         .arg(&target)
         .output();
@@ -1314,9 +1333,10 @@ fn cargo_build_server(
         Ok(r) if r.status.success() => {
             let built = target
                 .join("release")
-                .join(format!("irq_server{}", env::consts::EXE_SUFFIX));
-            fs::copy(&built, output).map_err(io)?;
-            Ok(())
+                .join(format!("{bin}{}", env::consts::EXE_SUFFIX));
+            let copied = fs::copy(&built, output).map(|_| ()).map_err(io);
+            let _ = fs::remove_file(&built);
+            copied
         }
         Ok(r) => Err((
             codes::RUSTC_ERROR,

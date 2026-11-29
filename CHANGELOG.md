@@ -5,6 +5,19 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **PostgreSQL (W3.3):** `[database] engine = "postgres"`, with `url_secret` naming the
+  environment variable that holds the URL.
+  - **Runtime:** one shared runtime (`db_runtime.rs`) runs both engines. On PostgreSQL
+    it numbers `?` placeholders, gets `insert` ids with `RETURNING`, and sends each
+    value as the type the server expects.
+  - **Connections:** pooled, with TLS through rustls when the server offers it.
+  - **Migrations:** a portable subset, translated for PostgreSQL. SQLite-only words are
+    refused. Static checks still run on SQLite.
+  - **Tests:** `irq web test` uses a fresh schema per file.
+  - **Builds:** the server's cargo feature `postgres` compiles the client only when an
+    app needs it.
+  - **CI:** a PostgreSQL 16 job runs the tasks app's cases and compares `dev` with the
+    built server.
 - **LSP for irq-web apps (W4.3):** files under `app/` are checked as part of the whole app,
   with unsaved buffers through `irq_web::load_with`. Hover on a route method shows its
   map entry. Hover and go to definition work across features. Formatting works on feature

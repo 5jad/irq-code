@@ -284,8 +284,9 @@ pub fn emit_server(app: &WebApp, modules: &[irq_hir::Module]) -> Result<String, 
             .collect();
         writeln!(
             out,
-            "const __DEFAULT_DB: &str = {:?};\nconst __MIGRATIONS: &[(&str, &str)] = &[{}];\nconst __HTTP_ALLOW: &[&str] = &[{}];",
+            "const __DEFAULT_DB: &str = {:?};\nconst __PG_URL_SECRET: Option<&str> = {:?};\nconst __MIGRATIONS: &[(&str, &str)] = &[{}];\nconst __HTTP_ALLOW: &[&str] = &[{}];",
             app.database,
+            app.postgres,
             migrations.join(", "),
             app.http
                 .iter()
@@ -312,23 +313,39 @@ const DB_MAIN: &str = r#"
 fn main() {
     __rt_check_secrets();
     __rt_settings();
-    let (host, port, db) = __rt_args(__DEFAULT_PORT, true);
-    let db = db.unwrap_or_else(|| __DEFAULT_DB.to_string());
-    if let Some(dir) = std::path::Path::new(&db).parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
+    let (host, port, db) = __rt_args(__DEFAULT_PORT, __PG_URL_SECRET.is_none());
+    // PostgreSQL: the URL comes from the environment and is never printed.
+    let (db, shown) = match __PG_URL_SECRET {
+        Some(secret) => match std::env::var(secret) {
+            Ok(url) => {
+                __rt_db_set_postgres(&url);
+                (url, "PostgreSQL".to_string())
+            }
+            Err(_) => {
+                eprintln!("set {} to the PostgreSQL URL", secret);
+                std::process::exit(1);
+            }
+        },
+        None => {
+            let db = db.unwrap_or_else(|| __DEFAULT_DB.to_string());
+            if let Some(dir) = std::path::Path::new(&db).parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            __rt_db_set_path(&db);
+            (db.clone(), db)
+        }
+    };
     match __rt_db_migrate(&db, __MIGRATIONS) {
         Ok(n) => {
             let mut line = String::from("{\"level\":\"info\",\"database\":");
-            __rt_http_str(&db, &mut line);
+            __rt_http_str(&shown, &mut line);
             eprintln!("{},\"migrations_applied\":{}}}", line, n);
         }
         Err(e) => {
-            eprintln!("database {}: {}", db, e);
+            eprintln!("database {}: {}", shown, e);
             std::process::exit(1);
         }
     }
-    __rt_db_set_path(&db);
     __rt_http_set_allow(&__HTTP_ALLOW.iter().map(|h| h.to_string()).collect::<Vec<_>>());
     let router: std::sync::Arc<__RtRouter> = std::sync::Arc::new(__route);
     __rt_listen(&host, port, router);

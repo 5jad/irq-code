@@ -69,12 +69,37 @@ fn load(root: &Path) -> Result<Loaded, Vec<WebDiagnostic>> {
     let app = crate::load(root)?;
     let modules = crate::lower(&app).map_err(|m| vec![WebDiagnostic::web(None, None, m)])?;
     let loaded = Loaded { app, modules };
-    open_database(&loaded, &root.join(&loaded.app.database))?;
+    let target = database_target(&loaded.app, root)?;
+    open_database(&loaded, &target)?;
     Ok(loaded)
 }
 
+/// Where the app's data lives.
+pub(crate) enum DbTarget {
+    File(PathBuf),
+    /// A PostgreSQL URL (it may hold a password: never print it).
+    Postgres(String),
+}
+
+/// The app's database: its SQLite file, or the PostgreSQL URL from the
+/// environment variable `url_secret` names.
+pub(crate) fn database_target(app: &WebApp, root: &Path) -> Result<DbTarget, Vec<WebDiagnostic>> {
+    match &app.postgres {
+        None => Ok(DbTarget::File(root.join(&app.database))),
+        Some(secret) => std::env::var(secret).map(DbTarget::Postgres).map_err(|_| {
+            vec![WebDiagnostic::web(
+                Some(PathBuf::from("irq.toml")),
+                None,
+                format!(
+                    "set {secret} to the PostgreSQL URL (postgres://user:password@host/database)"
+                ),
+            )]
+        }),
+    }
+}
+
 /// Points requests at `path` and applies the migrations not applied yet.
-pub(crate) fn open_database(loaded: &Loaded, path: &Path) -> Result<(), Vec<WebDiagnostic>> {
+pub(crate) fn open_database(loaded: &Loaded, target: &DbTarget) -> Result<(), Vec<WebDiagnostic>> {
     let web = &loaded.app.web;
     crate::http_runtime::__rt_configure(crate::http_runtime::__RtConfig {
         max_body: web.max_body_bytes,
@@ -86,24 +111,33 @@ pub(crate) fn open_database(loaded: &Loaded, path: &Path) -> Result<(), Vec<WebD
     if !crate::needs_native(&loaded.app, &loaded.modules) {
         return Ok(());
     }
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let path = path.to_string_lossy();
+    let (address, shown) = match target {
+        DbTarget::File(path) => {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let path = path.to_string_lossy().into_owned();
+            __rt_db_set_path(&path);
+            (path.clone(), path)
+        }
+        DbTarget::Postgres(url) => {
+            crate::db_runtime::__rt_db_set_postgres(url);
+            (url.clone(), "PostgreSQL".to_owned())
+        }
+    };
     let migrations: Vec<(&str, &str)> = loaded
         .app
         .migrations
         .iter()
         .map(|m| (m.name.as_str(), m.sql.as_str()))
         .collect();
-    __rt_db_migrate(&path, &migrations).map_err(|m| {
+    __rt_db_migrate(&address, &migrations).map_err(|m| {
         vec![WebDiagnostic::web(
             Some(Path::new("db").join("migrations")),
             None,
-            format!("{path}: {m}"),
+            format!("{shown}: {m}"),
         )]
     })?;
-    __rt_db_set_path(&path);
     Ok(())
 }
 

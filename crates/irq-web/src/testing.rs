@@ -558,25 +558,51 @@ pub fn run_http_cases(
             }
         };
         // Each file's cases share one fresh database, in order: a case can
-        // create what the next one reads.
+        // create what the next one reads. With PostgreSQL that is a fresh
+        // schema, dropped afterwards.
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let db = std::env::temp_dir().join(format!("irq_web_test_{}_{n}.db", std::process::id()));
-        let remove = |db: &Path| {
-            for suffix in ["", "-wal", "-shm"] {
-                let _ = std::fs::remove_file(format!("{}{suffix}", db.display()));
-            }
-        };
-        remove(&db);
-        if let Err(mut e) = crate::dev::open_database(&loaded, &db) {
+        let name = format!("irq_web_test_{}_{n}", std::process::id());
+        let (target, cleanup): (crate::dev::DbTarget, Box<dyn Fn()>) =
+            match crate::dev::database_target(app, &app.root) {
+                Err(mut e) => {
+                    problems.append(&mut e);
+                    continue;
+                }
+                Ok(crate::dev::DbTarget::Postgres(url)) => {
+                    match crate::db_runtime::__rt_pg_fresh_schema(&url, &name) {
+                        Ok(fresh) => (
+                            crate::dev::DbTarget::Postgres(fresh),
+                            Box::new(move || crate::db_runtime::__rt_pg_drop_schema(&url, &name)),
+                        ),
+                        Err(e) => {
+                            problems.push(WebDiagnostic::web(Some(file.clone()), None, e));
+                            continue;
+                        }
+                    }
+                }
+                Ok(crate::dev::DbTarget::File(_)) => {
+                    let db = std::env::temp_dir().join(format!("{name}.db"));
+                    let remove = move || {
+                        for suffix in ["", "-wal", "-shm"] {
+                            let _ = std::fs::remove_file(format!("{}{suffix}", db.display()));
+                        }
+                    };
+                    remove();
+                    let path = std::env::temp_dir().join(format!("{name}.db"));
+                    (crate::dev::DbTarget::File(path), Box::new(remove))
+                }
+            };
+        if let Err(mut e) = crate::dev::open_database(&loaded, &target) {
             problems.append(&mut e);
+            cleanup();
             continue;
         }
         let mut saved = std::collections::BTreeMap::new();
         for case in cases {
             results.push(run_case(&loaded, &case, &file, &mut saved));
         }
-        remove(&db);
+        cleanup();
     }
     if !problems.is_empty() {
         return Err(problems);

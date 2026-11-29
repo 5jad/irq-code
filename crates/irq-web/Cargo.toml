@@ -17,4 +17,12 @@ argon2.workspace = true
 sha2.workspace = true
 getrandom.workspace = true
 ureq.workspace = true
+postgres = { workspace = true, optional = true }
+tokio-postgres-rustls = { workspace = true, optional = true }
 irq-lexer = { path = "../irq-lexer" }
+
+[features]
+# PostgreSQL support in the shared database runtime (db_runtime.rs). irq-web
+# always has it; a generated server has it only when its app uses PostgreSQL.
+default = ["postgres"]
+postgres = ["dep:postgres", "dep:tokio-postgres-rustls"]

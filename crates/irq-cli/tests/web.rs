@@ -793,93 +793,7 @@ fn built_server_with_a_database_answers_like_dev() {
         .arg(dir.join("built.db"));
     let built = launch(command);
     let dev = start_dev(&app);
-    let json = |body: &str| {
-        format!(
-            "Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-            body.len()
-        )
-    };
-    // Each server gets the same accounts; their session tokens are random,
-    // so each logs in on its own and the rest is compared byte for byte.
-    let mut tokens = Vec::new();
-    for server in [&dev, &built] {
-        for (email, password) in [
-            ("ada@example.com", "correct horse"),
-            ("bob@example.com", "battery staple"),
-        ] {
-            let account = format!(r#"{{"email":"{email}","password":"{password}"}}"#);
-            let (status, _, _) = raw(
-                server.port,
-                format!("POST /accounts HTTP/1.1\r\n{}", json(&account)).as_bytes(),
-            );
-            assert_eq!(status, 200);
-            let (status, _, body) = raw(
-                server.port,
-                format!("POST /accounts/login HTTP/1.1\r\n{}", json(&account)).as_bytes(),
-            );
-            assert_eq!(status, 200, "{body}");
-            let session: Value = serde_json::from_str(&body).unwrap();
-            tokens.push(session["token"].as_str().unwrap().to_owned());
-        }
-    }
-    let requests: Vec<String> = vec![
-        "GET /tasks HTTP/1.1\r\n\r\n".into(),
-        "GET /tasks HTTP/1.1\r\nAuthorization: Bearer {ada}\r\n\r\n".into(),
-        format!(
-            "POST /tasks HTTP/1.1\r\nAuthorization: Bearer {{ada}}\r\n{}",
-            json(r#"{"title":"buy tea"}"#)
-        ),
-        format!(
-            "POST /tasks HTTP/1.1\r\nAuthorization: Bearer {{ada}}\r\n{}",
-            json(r#"{"title":""}"#)
-        ),
-        format!(
-            "POST /tasks/bulk HTTP/1.1\r\nAuthorization: Bearer {{bob}}\r\n{}",
-            json(r#"{"titles":["a","b"]}"#)
-        ),
-        format!(
-            "POST /tasks/bulk HTTP/1.1\r\nAuthorization: Bearer {{bob}}\r\n{}",
-            json(r#"{"titles":["c",""]}"#)
-        ),
-        "GET /tasks/1 HTTP/1.1\r\nAuthorization: Bearer {bob}\r\n\r\n".into(),
-        "GET /tasks/all HTTP/1.1\r\nAuthorization: Bearer {bob}\r\n\r\n".into(),
-        "GET /tasks/all HTTP/1.1\r\nAuthorization: Bearer {ada}\r\n\r\n".into(),
-        "PATCH /tasks/1 HTTP/1.1\r\nAuthorization: Bearer {ada}\r\n\r\n".into(),
-        "DELETE /tasks/1 HTTP/1.1\r\nAuthorization: Bearer {ada}\r\n\r\n".into(),
-        "GET /tasks/1 HTTP/1.1\r\nAuthorization: Bearer {ada}\r\n\r\n".into(),
-        "POST /accounts/logout HTTP/1.1\r\nAuthorization: Bearer {ada}\r\n\r\n".into(),
-        "GET /accounts/me HTTP/1.1\r\nAuthorization: Bearer {ada}\r\n\r\n".into(),
-        "GET /accounts/me HTTP/1.1\r\nAuthorization: Bearer {bob}\r\n\r\n".into(),
-    ];
-    for request in &requests {
-        let on = |i: usize| {
-            request
-                .replace("{ada}", &tokens[i])
-                .replace("{bob}", &tokens[i + 1])
-        };
-        assert_eq!(
-            raw(dev.port, on(0).as_bytes()),
-            raw(built.port, on(2).as_bytes()),
-            "{request}"
-        );
-    }
-    // The rolled-back bulk left nothing behind.
-    let (_, _, body) = raw(
-        built.port,
-        format!(
-            "GET /tasks HTTP/1.1\r\nAuthorization: Bearer {}\r\n\r\n",
-            tokens[3]
-        )
-        .as_bytes(),
-    );
-    let titles: Vec<String> = serde_json::from_str::<Value>(&body)
-        .unwrap()
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|t| t["title"].as_str().unwrap().to_owned())
-        .collect();
-    assert_eq!(titles, ["a", "b"]);
+    tasks_answer_alike(&dev, &built);
     drop((built, dev));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1596,4 +1510,169 @@ mod lsp {
         assert!(child.wait().unwrap().success());
         let _ = std::fs::remove_dir_all(&app);
     }
+}
+
+/// Two servers of the tasks app, each with its own empty database, answer the
+/// same requests byte for byte (session tokens aside).
+fn tasks_answer_alike(dev: &Server, built: &Server) {
+    let json = |body: &str| {
+        format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    };
+    // Each server gets the same accounts; their session tokens are random,
+    // so each logs in on its own and the rest is compared byte for byte.
+    let mut tokens = Vec::new();
+    for server in [dev, built] {
+        for (email, password) in [
+            ("ada@example.com", "correct horse"),
+            ("bob@example.com", "battery staple"),
+        ] {
+            let account = format!(r#"{{"email":"{email}","password":"{password}"}}"#);
+            let (status, _, _) = raw(
+                server.port,
+                format!("POST /accounts HTTP/1.1\r\n{}", json(&account)).as_bytes(),
+            );
+            assert_eq!(status, 200);
+            let (status, _, body) = raw(
+                server.port,
+                format!("POST /accounts/login HTTP/1.1\r\n{}", json(&account)).as_bytes(),
+            );
+            assert_eq!(status, 200, "{body}");
+            let session: Value = serde_json::from_str(&body).unwrap();
+            tokens.push(session["token"].as_str().unwrap().to_owned());
+        }
+    }
+    let requests: Vec<String> = vec![
+        "GET /tasks HTTP/1.1\r\n\r\n".into(),
+        "GET /tasks HTTP/1.1\r\nAuthorization: Bearer {ada}\r\n\r\n".into(),
+        format!(
+            "POST /tasks HTTP/1.1\r\nAuthorization: Bearer {{ada}}\r\n{}",
+            json(r#"{"title":"buy tea"}"#)
+        ),
+        format!(
+            "POST /tasks HTTP/1.1\r\nAuthorization: Bearer {{ada}}\r\n{}",
+            json(r#"{"title":""}"#)
+        ),
+        format!(
+            "POST /tasks/bulk HTTP/1.1\r\nAuthorization: Bearer {{bob}}\r\n{}",
+            json(r#"{"titles":["a","b"]}"#)
+        ),
+        format!(
+            "POST /tasks/bulk HTTP/1.1\r\nAuthorization: Bearer {{bob}}\r\n{}",
+            json(r#"{"titles":["c",""]}"#)
+        ),
+        "GET /tasks/1 HTTP/1.1\r\nAuthorization: Bearer {bob}\r\n\r\n".into(),
+        "GET /tasks/all HTTP/1.1\r\nAuthorization: Bearer {bob}\r\n\r\n".into(),
+        "GET /tasks/all HTTP/1.1\r\nAuthorization: Bearer {ada}\r\n\r\n".into(),
+        "PATCH /tasks/1 HTTP/1.1\r\nAuthorization: Bearer {ada}\r\n\r\n".into(),
+        "DELETE /tasks/1 HTTP/1.1\r\nAuthorization: Bearer {ada}\r\n\r\n".into(),
+        "GET /tasks/1 HTTP/1.1\r\nAuthorization: Bearer {ada}\r\n\r\n".into(),
+        "POST /accounts/logout HTTP/1.1\r\nAuthorization: Bearer {ada}\r\n\r\n".into(),
+        "GET /accounts/me HTTP/1.1\r\nAuthorization: Bearer {ada}\r\n\r\n".into(),
+        "GET /accounts/me HTTP/1.1\r\nAuthorization: Bearer {bob}\r\n\r\n".into(),
+    ];
+    for request in &requests {
+        let on = |i: usize| {
+            request
+                .replace("{ada}", &tokens[i])
+                .replace("{bob}", &tokens[i + 1])
+        };
+        assert_eq!(
+            raw(dev.port, on(0).as_bytes()),
+            raw(built.port, on(2).as_bytes()),
+            "{request}"
+        );
+    }
+    // The rolled-back bulk left nothing behind.
+    let (_, _, body) = raw(
+        built.port,
+        format!(
+            "GET /tasks HTTP/1.1\r\nAuthorization: Bearer {}\r\n\r\n",
+            tokens[3]
+        )
+        .as_bytes(),
+    );
+    let titles: Vec<String> = serde_json::from_str::<Value>(&body)
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["title"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(titles, ["a", "b"]);
+}
+
+/// The tasks app on PostgreSQL: `irq web test` (a fresh schema per file), and
+/// dev and the built server answering alike. Needs a server: set
+/// IRQ_TEST_POSTGRES to its URL (CI does); without it the test is skipped.
+#[test]
+fn postgres_runs_the_tasks_app_like_sqlite() {
+    let Ok(base) = std::env::var("IRQ_TEST_POSTGRES") else {
+        eprintln!("skipped: set IRQ_TEST_POSTGRES to a PostgreSQL URL");
+        return;
+    };
+    let app = temp_dir("pg");
+    copy_tree(&tasks(), &app);
+    let _ = std::fs::remove_dir_all(app.join("data"));
+    std::fs::write(
+        app.join("irq.toml"),
+        "[package]\nname = \"tasks\"\n\n[database]\nengine = \"postgres\"\nurl_secret = \"IRQ_TASKS_DB\"\n",
+    )
+    .unwrap();
+    let app_s = app.to_str().unwrap();
+    let output = irq()
+        .args(["web", "test", app_s, "--cover"])
+        .env("IRQ_TASKS_DB", &base)
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(output.status.success(), "{report}");
+    assert_eq!(report["passed"], 38);
+    assert_eq!(report["uncovered"], serde_json::json!([]));
+
+    // Two schemas, one per server.
+    let mut admin = postgres::Client::connect(&base, postgres::NoTls).unwrap();
+    let tag = format!("irq_pg_{}", std::process::id());
+    let schemas = [format!("{tag}_dev"), format!("{tag}_built")];
+    for schema in &schemas {
+        admin
+            .batch_execute(&format!(
+                "DROP SCHEMA IF EXISTS {schema} CASCADE; CREATE SCHEMA {schema}"
+            ))
+            .unwrap();
+    }
+    let url = |schema: &str| {
+        let sep = if base.contains('?') { '&' } else { '?' };
+        format!("{base}{sep}options=-c%20search_path%3D{schema}")
+    };
+    let binary = app.join(format!("tasks{}", std::env::consts::EXE_SUFFIX));
+    let build = irq()
+        .args(["web", "build", app_s])
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let mut command = Command::new(&binary);
+    command
+        .args(["--port", "0"])
+        .env("IRQ_TASKS_DB", url(&schemas[1]));
+    let built = launch(command);
+    let mut dev_command = irq();
+    dev_command
+        .args(["web", "dev", app_s, "--port", "0"])
+        .env("IRQ_TASKS_DB", url(&schemas[0]));
+    let dev = launch(dev_command);
+    tasks_answer_alike(&dev, &built);
+    drop((built, dev));
+    for schema in &schemas {
+        let _ = admin.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"));
+    }
+    let _ = std::fs::remove_dir_all(&app);
 }

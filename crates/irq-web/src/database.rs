@@ -91,6 +91,39 @@ pub(crate) fn load_migrations(
     }
 }
 
+/// With PostgreSQL, migrations stay in the subset both engines read: the
+/// static checks run on SQLite, and the runtime translates `INTEGER PRIMARY
+/// KEY` and `INTEGER`. SQLite-only statements are refused here.
+pub(crate) fn check_portable(migrations: &[Migration]) -> Result<(), Vec<WebDiagnostic>> {
+    let mut problems = Vec::new();
+    for m in migrations {
+        let upper = m.sql.to_ascii_uppercase();
+        for word in [
+            "AUTOINCREMENT",
+            "PRAGMA",
+            "WITHOUT ROWID",
+            "STRICT",
+            "GLOB ",
+        ] {
+            if upper.contains(word) {
+                problems.push(WebDiagnostic::web(
+                    Some(m.file.clone()),
+                    None,
+                    format!(
+                        "`{}` is SQLite only; with PostgreSQL a migration uses the portable subset (INTEGER PRIMARY KEY, INTEGER, TEXT, NOT NULL, DEFAULT, CHECK, UNIQUE, indexes)",
+                        word.trim()
+                    ),
+                ));
+            }
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems)
+    }
+}
+
 /// What a statement touches, from SQLite's authorizer while it is prepared.
 #[derive(Debug, Default)]
 struct Touched {

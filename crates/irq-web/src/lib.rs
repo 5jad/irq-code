@@ -140,6 +140,8 @@ pub struct WebApp {
     pub web: WebSettings,
     /// `[http] allow`: the only hosts `http_get`/`http_post` may reach.
     pub http: Vec<String>,
+    /// For `engine = "postgres"`: the environment variable that holds the URL.
+    pub postgres: Option<String>,
 }
 
 /// One file of `db/migrations/`: `NNNN_<feature>_<what>.sql`. The feature owns
@@ -163,6 +165,7 @@ struct Manifest {
     secrets: Vec<String>,
     web: WebSettings,
     http: Vec<String>,
+    postgres: Option<String>,
 }
 
 /// `[web]` settings past the port. The defaults are the safe ones; `irq web
@@ -225,6 +228,8 @@ fn parse_manifest(text: &str) -> Result<Manifest, String> {
     let mut name = None;
     let mut port = 8080u16;
     let mut database = None;
+    let mut postgres: Option<String> = None;
+    let mut url_secret: Option<String> = None;
     let mut secrets: Vec<String> = Vec::new();
     let mut web = WebSettings::default();
     let mut http: Vec<String> = Vec::new();
@@ -266,6 +271,32 @@ fn parse_manifest(text: &str) -> Result<Manifest, String> {
                         format!("irq.toml line {at}: `name` must be a quoted identifier")
                     })?;
                 name = Some(v.to_owned());
+            }
+            ("database", "engine") => match value {
+                "\"sqlite\"" => {}
+                "\"postgres\"" => {
+                    postgres.get_or_insert_with(String::new);
+                }
+                _ => {
+                    return Err(format!(
+                        "irq.toml line {at}: `engine` is \"sqlite\" (the default) or \"postgres\""
+                    ));
+                }
+            },
+            ("database", "url_secret") => {
+                let v = value
+                    .strip_prefix('"')
+                    .and_then(|v| v.strip_suffix('"'))
+                    .filter(|v| {
+                        v.starts_with(|c: char| c.is_ascii_uppercase())
+                            && v.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+                    })
+                    .ok_or_else(|| {
+                        format!(
+                            "irq.toml line {at}: `url_secret` names the environment variable that holds the URL, such as \"DATABASE_URL\" (never the URL itself)"
+                        )
+                    })?;
+                url_secret = Some(v.to_owned());
             }
             ("database", "path") => {
                 let v = value
@@ -353,6 +384,25 @@ fn parse_manifest(text: &str) -> Result<Manifest, String> {
             }
         }
     }
+    let postgres = match (postgres, url_secret) {
+        (None, None) => None,
+        (Some(_), Some(secret)) if database.is_none() => Some(secret),
+        (Some(_), Some(_)) => {
+            return Err(
+                "irq.toml: a PostgreSQL database has no `path`; its address comes from `url_secret`"
+                    .into(),
+            );
+        }
+        (Some(_), None) => {
+            return Err(
+                "irq.toml: engine = \"postgres\" needs url_secret = \"DATABASE_URL\" (the variable that holds the URL)"
+                    .into(),
+            );
+        }
+        (None, Some(_)) => {
+            return Err("irq.toml: `url_secret` is for engine = \"postgres\"".into());
+        }
+    };
     Ok(Manifest {
         name: name
             .ok_or("irq.toml needs `[package]` with `name`")?
@@ -362,6 +412,7 @@ fn parse_manifest(text: &str) -> Result<Manifest, String> {
         secrets,
         web,
         http,
+        postgres,
     })
 }
 
@@ -544,6 +595,7 @@ pub fn load(root: &Path) -> Result<WebApp, Vec<WebDiagnostic>> {
         secrets,
         web,
         http,
+        postgres,
     } = parse_manifest(&manifest)
         .map_err(|m| vec![WebDiagnostic::web(Some("irq.toml".into()), None, m)])?;
     let app_dir = Path::new("app");
@@ -664,9 +716,13 @@ pub fn load(root: &Path) -> Result<WebApp, Vec<WebDiagnostic>> {
         secrets,
         web,
         http,
+        postgres,
     };
     // Every SQL literal, prepared against the schema the migrations build.
     let schema = database::build_schema(&app.migrations)?;
+    if app.postgres.is_some() {
+        database::check_portable(&app.migrations)?;
+    }
     let modules = lower(&app).map_err(|m| vec![WebDiagnostic::web(None, None, m)])?;
     let mut problems = database::check_sql(&app, &modules, &schema);
     problems.extend(check_secrets(&app, &modules));
@@ -1503,6 +1559,7 @@ pub fn lower_with_tests(app: &WebApp) -> Result<(Vec<irq_hir::Module>, Vec<AppTe
 pub fn needs_native(app: &WebApp, modules: &[irq_hir::Module]) -> bool {
     irq_codegen_rust::needs_database(modules)
         || !app.migrations.is_empty()
+        || app.postgres.is_some()
         || app.routes.iter().any(|r| r.auth != "none")
 }
 
@@ -1561,6 +1618,7 @@ mod tests {
             secrets: Vec::new(),
             web: WebSettings::default(),
             http: Vec::new(),
+            postgres: None,
         };
         assert_eq!(
             parse_manifest("[package]\nname = \"shop\"\n"),
@@ -1591,6 +1649,23 @@ mod tests {
                 cors: vec!["https://app.example".into(), "http://localhost:5173".into()],
             }
         );
+        let pg = parse_manifest(
+            "[package]\nname = \"a\"\n[database]\nengine = \"postgres\"\nurl_secret = \"DATABASE_URL\"\n",
+        )
+        .unwrap();
+        assert_eq!(pg.postgres.as_deref(), Some("DATABASE_URL"));
+        for bad in [
+            "[database]\nengine = \"postgres\"\n",
+            "[database]\nengine = \"postgres\"\nurl_secret = \"postgres://u:p@h/db\"\n",
+            "[database]\nengine = \"postgres\"\nurl_secret = \"DATABASE_URL\"\npath = \"x.db\"\n",
+            "[database]\nurl_secret = \"DATABASE_URL\"\n",
+            "[database]\nengine = \"mysql\"\n",
+        ] {
+            assert!(
+                parse_manifest(&format!("[package]\nname = \"a\"\n{bad}")).is_err(),
+                "{bad}"
+            );
+        }
         for bad in [
             "max_body_bytes = 0",
             "timeout_ms = 5",
@@ -1625,6 +1700,29 @@ mod tests {
         assert_eq!(
             unmangle("function `__r3_post` returns `__r12_Payload`; __rx stays"),
             "function `post` returns `Payload`; __rx stays"
+        );
+    }
+}
+
+#[cfg(test)]
+mod dialect_tests {
+    use crate::db_runtime::{__rt_pg_dialect, __rt_pg_placeholders};
+
+    #[test]
+    fn placeholders_become_numbered_outside_quotes() {
+        assert_eq!(
+            __rt_pg_placeholders("SELECT id FROM t WHERE a = ? AND b = '?' AND c = ?"),
+            "SELECT id FROM t WHERE a = $1 AND b = '?' AND c = $2"
+        );
+    }
+
+    #[test]
+    fn migrations_are_translated_for_postgres() {
+        assert_eq!(
+            __rt_pg_dialect(
+                "CREATE TABLE t (id INTEGER PRIMARY KEY, n integer NOT NULL DEFAULT 0, s TEXT DEFAULT 'INTEGER');"
+            ),
+            "CREATE TABLE t (id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, n BIGINT NOT NULL DEFAULT 0, s TEXT DEFAULT 'INTEGER');"
         );
     }
 }

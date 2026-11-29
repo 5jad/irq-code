@@ -190,7 +190,8 @@
 - [ ] تنبيه `_id: i64` (يحتاج نظام تنبيهات في اللغة).
 - [x] W3.1: `test` داخل اللغة (L9) و`irq test`، و`irq web test` (اختبارات IRQ + حالات `tests.http.toml` + `--cover`).
 - [x] W3.2: قاعدة البيانات SQLite: قدرة `Db`، و`query`/`query_one`/`query_opt`/`execute`/`insert`، وSQL حرفي، وmigrations، وفحص كل استعلام مقابل المخطط، وملكية الجداول بالـauthorizer، وtransaction لكل طلب، وبناء بـcargo.
-- [ ] PostgreSQL، و`db: fresh` داخل `test`.
+- [x] PostgreSQL (W3.3): نفس الكود، وmigrations مشتركة، وتجمّع اتصالات، وTLS، وschema لكل ملف اختبار، وCI.
+- [ ] `db: fresh` داخل `test`.
 - [x] W4.1: `auth:` إجباري، و`CurrentUser`، وجلسات bearer، وArgon2، و401/403 بنفس الطريقة بكل مكان.
 - [x] W4.2a: `irq web audit`، و`irq web openapi`.
 - [x] W4.2b: `Secrets` (أسماء بـ`irq.toml`، وقيم من البيئة، وفحص ثابت، و`audit`).

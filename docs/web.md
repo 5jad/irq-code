@@ -11,7 +11,8 @@
 > - **Also works:** `irq web audit`, a security review list, and `irq web openapi`.
 > - **Also works:** `Secrets`, named in `irq.toml`.
 > - **Also works:** calls to other services through `Http`, to listed hosts only.
-> - **Not yet:** PostgreSQL and HTML pages.
+> - **Also works:** PostgreSQL as well as SQLite.
+> - **Not yet:** HTML pages.
 
 An app is a folder. Its structure *is* its routing: you never register a route.
 
@@ -206,9 +207,10 @@ declared error no case receives, with its status (`err(NotFound) 404`). `irq web
 
 ## The database
 
-An app's database is SQLite. Its file is `[database] path` in `irq.toml`, or
+An app's database is SQLite by default. Its file is `[database] path` in `irq.toml`, or
 `data/<app>.db` by default, relative to where the server runs. A built server takes
-`--db PATH` to use another file.
+`--db PATH` to use another file. PostgreSQL is a setting away
+([below](#postgresql)).
 
 ### Tables: migrations
 
@@ -476,6 +478,39 @@ It prints an OpenAPI 3.1 document. Nothing in it is written by hand:
 `x-irq-file` on each operation names the route file. The examples' documents pass
 `openapi-spec-validator`.
 
+### PostgreSQL
+
+```toml
+[database]
+engine = "postgres"
+url_secret = "DATABASE_URL"     # the variable that holds the URL, never the URL
+```
+
+The same app code runs on PostgreSQL:
+
+- **The address** comes from the environment variable `url_secret` names. It is never
+  printed. TLS is used when the server offers it, and `sslmode=require` in the URL
+  requires it, checked against the Mozilla roots.
+- **SQL keeps `?`.** The runtime numbers the placeholders (`$1`, `$2`, ...), and
+  `insert` asks for the new id with `RETURNING <primary key>`.
+- **Migrations stay in the portable subset**: `INTEGER PRIMARY KEY`, `INTEGER`, `TEXT`,
+  `NOT NULL`, `DEFAULT`, `CHECK`, `UNIQUE`, `ALTER TABLE ... ADD COLUMN` and indexes. On
+  PostgreSQL, `INTEGER PRIMARY KEY` becomes a `BIGINT` identity column and `INTEGER`
+  becomes `BIGINT`. `irq web check` refuses SQLite-only words (`AUTOINCREMENT`, `PRAGMA`,
+  `WITHOUT ROWID`, `STRICT`).
+- **Static checks are the same.** Every query is still prepared against the
+  migrations' schema in SQLite, so `irq web check` needs no PostgreSQL server.
+- **Transactions:** one per request, as with SQLite. Writers do not wait for each other
+  as they do in SQLite. Use `UNIQUE` and other constraints for rules that must hold
+  under concurrent requests (the tasks app's unique email is one).
+- **Servers:** connections are pooled. `irq web test` gives each `tests.http.toml` file
+  a fresh schema and drops it afterwards.
+- **Builds:** an app on PostgreSQL builds with the `postgres` feature of the server's
+  cargo project. Other apps do not compile the PostgreSQL client.
+
+The tasks app passes all its HTTP cases on PostgreSQL, and its built server answers like
+`dev` byte for byte. CI runs this against a PostgreSQL 16 service.
+
 ## What the server enforces
 
 - Headers up to 16 KiB (431), and a body up to `max_body_bytes` (413). `Content-Length` is
@@ -518,6 +553,5 @@ cors = ["https://app.example"]
 | Missing | Phase |
 | --- | --- |
 | cookie sessions for HTML pages | with HTML |
-| PostgreSQL | after W4 |
 | `db: fresh` inside `test` blocks | later |
 | keep-alive, TLS, HTTP/2 | after 1.0 (use a reverse proxy) |
