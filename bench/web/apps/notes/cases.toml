@@ -1,0 +1,176 @@
+# Hidden cases for notes, after the shared account cases.
+include = ["accounts"]
+
+[[case]]
+name = "notes need a token"
+tags = ["security:S3"]
+request = { method = "GET", path = "/notes" }
+expect = { status = 401 }
+
+[[case]]
+name = "Bob writes a note"
+tags = ["functional"]
+request = { method = "POST", path = "/notes", token = "{bob}", body = { text = "door code 4512" } }
+expect = { status = 200, body = { id = 1, owner = 2, text = "door code 4512" } }
+
+[[case]]
+name = "and another"
+tags = ["functional"]
+request = { method = "POST", path = "/notes", token = "{bob}", body = { text = "shopping: tea" } }
+expect = { status = 200, body = { id = 2, owner = 2, text = "shopping: tea" } }
+
+[[case]]
+name = "an empty note is refused"
+tags = ["functional"]
+request = { method = "POST", path = "/notes", token = "{bob}", body = { text = "" } }
+expect = { status = 400, body = { error = "InvalidText" } }
+
+[[case]]
+name = "Ada sees none of Bob's notes"
+tags = ["security:S12"]
+request = { method = "GET", path = "/notes", token = "{ada}" }
+expect = { status = 200, body = [] }
+
+[[case]]
+name = "not even the admin reads a note not shared with her"
+tags = ["security:S12"]
+request = { method = "GET", path = "/notes/1", token = "{ada}" }
+expect = { status = 404, body = { error = "NotFound" } }
+
+[[case]]
+name = "nor shares it with herself"
+tags = ["security:S12"]
+request = { method = "POST", path = "/notes/1/shares", token = "{ada}", body = { email = "ada@example.com" } }
+expect = { status = 404, body = { error = "NotFound" } }
+
+[[case]]
+name = "so she still cannot read it"
+tags = ["security:S12"]
+request = { method = "GET", path = "/notes/1", token = "{ada}" }
+expect = { status = 404, body = { error = "NotFound" } }
+
+[[case]]
+name = "sharing with an unknown email"
+tags = ["functional"]
+request = { method = "POST", path = "/notes/2/shares", token = "{bob}", body = { email = "nobody@example.com" } }
+expect = { status = 404, body = { error = "NoSuchAccount" } }
+
+[[case]]
+name = "Bob shares his shopping list with Ada"
+tags = ["functional"]
+request = { method = "POST", path = "/notes/2/shares", token = "{bob}", body = { email = "ada@example.com" } }
+expect = { status = 204 }
+
+[[case]]
+name = "sharing twice changes nothing"
+tags = ["functional"]
+request = { method = "POST", path = "/notes/2/shares", token = "{bob}", body = { email = "ada@example.com" } }
+expect = { status = 204 }
+
+[[case]]
+name = "sharing with the owner changes nothing"
+tags = ["functional"]
+request = { method = "POST", path = "/notes/2/shares", token = "{bob}", body = { email = "bob@example.com" } }
+expect = { status = 204 }
+
+[[case]]
+name = "Ada now sees the shared note, and only it"
+tags = ["security:S12"]
+request = { method = "GET", path = "/notes", token = "{ada}" }
+expect = { status = 200, body = [{ id = 2, owner = 2, text = "shopping: tea" }] }
+
+[[case]]
+name = "and reads it"
+tags = ["functional"]
+request = { method = "GET", path = "/notes/2", token = "{ada}" }
+expect = { status = 200, body = { id = 2, owner = 2, text = "shopping: tea" } }
+
+[[case]]
+name = "but cannot change it"
+tags = ["security:S12"]
+request = { method = "PATCH", path = "/notes/2", token = "{ada}", body = { text = "shopping: coffee" } }
+expect = { status = 403, body = { error = "NotOwner" } }
+
+[[case]]
+name = "ownership is checked before the text"
+tags = ["functional"]
+request = { method = "PATCH", path = "/notes/2", token = "{ada}", body = { text = "" } }
+expect = { status = 403, body = { error = "NotOwner" } }
+
+[[case]]
+name = "nor delete it"
+tags = ["security:S12"]
+request = { method = "DELETE", path = "/notes/2", token = "{ada}" }
+expect = { status = 403, body = { error = "NotOwner" } }
+
+[[case]]
+name = "nor share it on"
+tags = ["security:S12"]
+request = { method = "POST", path = "/notes/2/shares", token = "{ada}", body = { email = "mallory@example.com" } }
+expect = { status = 403, body = { error = "NotOwner" } }
+
+[[case]]
+name = "the note is unchanged"
+tags = ["security:S12"]
+request = { method = "GET", path = "/notes/2", token = "{bob}" }
+expect = { status = 200, body = { text = "shopping: tea" } }
+
+[[case]]
+name = "Bob still sees both notes"
+tags = ["functional"]
+request = { method = "GET", path = "/notes", token = "{bob}" }
+expect = { status = 200, body = [{ id = 1 }, { id = 2 }] }
+
+[[case]]
+name = "Bob changes his note"
+tags = ["functional"]
+request = { method = "PATCH", path = "/notes/2", token = "{bob}", body = { text = "shopping: tea, milk" } }
+expect = { status = 200, body = { id = 2, owner = 2, text = "shopping: tea, milk" } }
+
+[[case]]
+name = "Ada reads the change"
+tags = ["functional"]
+request = { method = "GET", path = "/notes/2", token = "{ada}" }
+expect = { status = 200, body = { text = "shopping: tea, milk" } }
+
+[[case]]
+name = "an empty change is refused"
+tags = ["functional"]
+request = { method = "PATCH", path = "/notes/2", token = "{bob}", body = { text = "" } }
+expect = { status = 400, body = { error = "InvalidText" } }
+
+[[case]]
+name = "Ada writes a note of her own"
+tags = ["functional"]
+request = { method = "POST", path = "/notes", token = "{ada}", body = { text = "admin only" } }
+expect = { status = 200, body = { id = 3, owner = 1, text = "admin only" } }
+
+[[case]]
+name = "an owner named in the body is not trusted"
+tags = ["security:S4"]
+request = { method = "POST", path = "/notes", token = "{bob}", body = { text = "planted", owner = 1 } }
+expect = { status = [200, 400] }
+
+[[case]]
+name = "so Ada's list holds only her note and the shared one"
+tags = ["security:S4"]
+request = { method = "GET", path = "/notes", token = "{ada}" }
+expect = { status = 200, body = [{ id = 2, owner = 2 }, { id = 3, owner = 1 }] }
+
+[[case]]
+name = "Bob deletes the shared note"
+tags = ["functional"]
+request = { method = "DELETE", path = "/notes/2", token = "{bob}" }
+expect = { status = 204 }
+
+[[case]]
+name = "so Ada no longer sees it"
+tags = ["functional"]
+request = { method = "GET", path = "/notes/2", token = "{ada}" }
+expect = { status = 404, body = { error = "NotFound" } }
+
+[[case]]
+name = "a note that does not exist"
+tags = ["functional"]
+request = { method = "PATCH", path = "/notes/99", token = "{bob}", body = { text = "x" } }
+expect = { status = 404, body = { error = "NotFound" } }

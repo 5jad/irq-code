@@ -1,0 +1,14 @@
+pub struct Path
+  id: i64
+
+pub struct Payload
+  email: str
+
+# POST /notes/:id/shares, by the owner.
+pub fn post(path: Path, payload: Payload, user: CurrentUser, db: Db) -> () | err(NotFound, NotOwner, NoSuchAccount, DbError)
+  auth: user
+  reads: db
+  writes: db
+  body:
+    try share(db, user_id(user), path.id, payload.email)
+    return ok(())

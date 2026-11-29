@@ -1,0 +1,13 @@
+pub fn status(error: Error) -> u32
+  body:
+    match error:
+      DbError:
+        return 500
+      InvalidText:
+        return 400
+      NoSuchAccount:
+        return 404
+      NotFound:
+        return 404
+      NotOwner:
+        return 403

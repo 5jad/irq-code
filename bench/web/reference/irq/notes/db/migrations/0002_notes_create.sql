@@ -1,0 +1,10 @@
+CREATE TABLE notes (
+  id INTEGER PRIMARY KEY,
+  owner INTEGER NOT NULL,
+  text TEXT NOT NULL
+);
+CREATE TABLE shares (
+  note INTEGER NOT NULL,
+  reader INTEGER NOT NULL,
+  PRIMARY KEY (note, reader)
+);
