@@ -74,6 +74,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install minimum supported Rust
         uses: dtolnay/rust-toolchain@1.88.0
+        with:
+          components: clippy, rustfmt
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
