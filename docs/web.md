@@ -662,6 +662,7 @@ cors = ["https://app.example"]
 
 | Missing | Phase |
 | --- | --- |
-| cookie sessions for HTML pages | with HTML |
-| `db: fresh` inside `test` blocks | later |
+| static files (CSS, images, scripts) and styled pages: a page has no `style`, `link` or `script` | next |
+| file uploads (`multipart/form-data`) | next |
+| sending email, background jobs | after 1.0 |
 | keep-alive, TLS, HTTP/2 | after 1.0 (use a reverse proxy) |
