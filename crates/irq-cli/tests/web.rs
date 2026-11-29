@@ -1107,3 +1107,92 @@ fn openapi_describes_paths_bodies_errors_and_security() {
     );
     assert_eq!(task["properties"]["done"]["type"], "boolean");
 }
+
+#[test]
+fn secrets_are_named_in_the_manifest_and_read_from_the_environment() {
+    let app = temp_dir("secrets");
+    let write = |path: &str, text: &str| {
+        let full = app.join(path);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(full, text).unwrap();
+    };
+    write(
+        "irq.toml",
+        "[package]\nname = \"pay\"\n\n[secrets]\nnames = [\"PAYMENT_KEY\"]\n",
+    );
+    write(
+        "app/root/model.irq",
+        "pub struct Status\n  configured: bool\n",
+    );
+    // The route says whether the key is set, never what it is.
+    let route = "pub fn get(secrets: Secrets) -> Status\n  auth: none\n  reads: secrets\n  body:\n    match read_secret(secrets, \"PAYMENT_KEY\"):\n      some(key):\n        return Status(configured: len(key) > 0)\n      none:\n        return Status(configured: false)\n";
+    write("app/root/routes/status.irq", route);
+    let app_s = app.to_str().unwrap();
+    let (ok, checked) = json_of(&["web", "check", app_s]);
+    assert!(ok, "{checked}");
+    let (_, audit) = json_of(&["web", "audit", app_s]);
+    assert_eq!(audit["findings"][0]["kind"], "reads_secret");
+
+    let binary = app.join(format!("pay{}", std::env::consts::EXE_SUFFIX));
+    let built = irq()
+        .args(["web", "build", app_s])
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stdout)
+    );
+    for key in [Some("sk_live_123"), None] {
+        let mut command = Command::new(&binary);
+        command.args(["--port", "0"]);
+        let mut dev_command = irq();
+        dev_command.args(["web", "dev", app_s, "--port", "0"]);
+        for c in [&mut command, &mut dev_command] {
+            match key {
+                Some(k) => c.env("PAYMENT_KEY", k),
+                None => c.env_remove("PAYMENT_KEY"),
+            };
+        }
+        let (built, dev) = (launch(command), launch(dev_command));
+        let request = b"GET /status HTTP/1.1\r\n\r\n";
+        let answer = raw(built.port, request);
+        assert_eq!(answer, raw(dev.port, request));
+        assert_eq!(
+            serde_json::from_str::<Value>(&answer.2).unwrap()["configured"],
+            key.is_some()
+        );
+        drop((built, dev));
+    }
+
+    // A secret must be listed, and named with a literal.
+    write(
+        "app/root/routes/status.irq",
+        &route.replace("\"PAYMENT_KEY\"", "\"OTHER_KEY\""),
+    );
+    let (ok, report) = json_of(&["web", "check", app_s]);
+    assert!(!ok);
+    assert!(
+        report
+            .to_string()
+            .contains("secret \\\"OTHER_KEY\\\" is not in irq.toml"),
+        "{report}"
+    );
+    write(
+        "app/root/routes/status.irq",
+        &route.replace(
+            "read_secret(secrets, \"PAYMENT_KEY\")",
+            "read_secret(secrets, \"PAYMENT\" + \"_KEY\")",
+        ),
+    );
+    let (ok, report) = json_of(&["web", "check", app_s]);
+    assert!(!ok);
+    assert!(
+        report
+            .to_string()
+            .contains("a secret's name is a string literal"),
+        "{report}"
+    );
+    let _ = std::fs::remove_dir_all(&app);
+}

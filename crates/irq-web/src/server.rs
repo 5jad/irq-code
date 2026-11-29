@@ -252,6 +252,16 @@ pub fn emit_server(app: &WebApp, modules: &[irq_hir::Module]) -> Result<String, 
     }
     out.push_str("    if allowed.is_empty() { __RtResponse::error(404, \"NotFound\", None) } else { let mut r = __RtResponse::error(405, \"MethodNotAllowed\", None); r.allow = Some(allowed.join(\", \")); r }\n}\n\n");
     writeln!(out, "const __DEFAULT_PORT: u16 = {};", app.port).unwrap();
+    writeln!(
+        out,
+        "const __SECRETS: &[&str] = &[{}];\n/// Names only: a secret's value is never printed.\nfn __rt_check_secrets() {{ for name in __SECRETS {{ if std::env::var(name).is_err() {{ eprintln!(\"{{{{\\\"level\\\":\\\"warn\\\",\\\"secret_missing\\\":{{:?}}}}}}\", name); }} }} }}",
+        app.secrets
+            .iter()
+            .map(|n| format!("{n:?}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
+    .unwrap();
     if database {
         let migrations: Vec<String> = app
             .migrations
@@ -281,6 +291,7 @@ const DB_RUNTIME: &str = include_str!("db_runtime.rs");
 /// `main` of an app with a database: migrations first, then serve.
 const DB_MAIN: &str = r#"
 fn main() {
+    __rt_check_secrets();
     let (host, port, db) = __rt_args(__DEFAULT_PORT, true);
     let db = db.unwrap_or_else(|| __DEFAULT_DB.to_string());
     if let Some(dir) = std::path::Path::new(&db).parent() {
@@ -305,6 +316,7 @@ fn main() {
 
 const MAIN: &str = "
 fn main() {
+    __rt_check_secrets();
     let router: std::sync::Arc<__RtRouter> = std::sync::Arc::new(__route);
     __rt_main(__DEFAULT_PORT, router);
 }

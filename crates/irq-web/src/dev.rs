@@ -202,6 +202,11 @@ pub fn serve(
     report: impl Fn(&[WebDiagnostic]) + Send + Sync + 'static,
 ) -> Result<(), Vec<WebDiagnostic>> {
     let first = load(root)?;
+    for name in &first.app.secrets {
+        if std::env::var(name).is_err() {
+            eprintln!("{{\"level\":\"warn\",\"secret_missing\":{name:?}}}");
+        }
+    }
     let port = port.unwrap_or(first.app.port);
     report(&[]);
     let state = Mutex::new(State {

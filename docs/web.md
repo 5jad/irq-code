@@ -9,7 +9,8 @@
 > - **Also works:** `auth:` on every route, accounts with Argon2 password hashes, and
 >   session tokens.
 > - **Also works:** `irq web audit`, a security review list, and `irq web openapi`.
-> - **Not yet:** PostgreSQL, the `Http` capability and `Secrets`.
+> - **Also works:** `Secrets`, named in `irq.toml`.
+> - **Not yet:** PostgreSQL and the `Http` capability.
 
 An app is a folder. Its structure *is* its routing: you never register a route.
 
@@ -138,7 +139,7 @@ A route's parameters must use these names and types, in this order:
 | `query: Query` | `?a=1&b=x`; fields are `str`, `bool`, integers or `opt` of one (missing = `none`) | `400` with `"field"`; unknown and repeated keys are rejected |
 | `payload: Payload` | the JSON body, decoded strictly ([guide §13](guide.md#13-strings-and-json)) | `415` without `Content-Type: application/json`; `400` with the `"field"` where decoding stopped, such as `items[1].quantity` |
 | `user: CurrentUser` | the session of the request (`auth: user` or `role(...)` only) | `401`/`403` before anything else ([below](#who-may-call-a-route)) |
-| `clock: Clock`, `env: Env`, `db: Db` | granted by the server | — |
+| `clock: Clock`, `env: Env`, `secrets: Secrets`, `db: Db` | granted by the server | — |
 
 (`body` is reserved by the language for the `body:` section, hence `payload`.)
 
@@ -355,6 +356,41 @@ expect = { status = 404 }
 
 `{name}` works in `request.path` and `request.token`.
 
+## Secrets
+
+A key for a payment service or a mail password does not belong in the code or in
+`irq.toml`. **The manifest lists the secrets' names, and their values come from the
+environment:**
+
+```toml
+[secrets]
+names = ["PAYMENT_KEY"]
+```
+
+```text
+pub fn post(payload: Payload, secrets: Secrets) -> Receipt | err(NotConfigured)
+  auth: user
+  reads: secrets
+  body:
+    match read_secret(secrets, "PAYMENT_KEY"):
+      some(key):
+        ...
+      none:
+        return err(NotConfigured)
+```
+
+- `read_secret(secrets, "NAME") -> opt<str>` reads one secret. `none` means it is not set.
+- The name is a string literal, and `irq web check` requires it in `[secrets] names`. So
+  the manifest is the complete list of what the app can read, and no code can read
+  `PATH` or another variable through it.
+- A function that reads one declares `reads: secrets`, and so does everything that
+  calls it. The signatures show which routes can reach a secret.
+- At start, every server warns on stderr about each listed secret that is not set:
+  `{"level":"warn","secret_missing":"PAYMENT_KEY"}`. It prints names only, never values.
+  Request logs never contain bodies or secrets.
+- `irq web audit` lists every route that reads a secret, so a reviewer can check that the
+  value does not reach a response.
+
 ## Security review: `irq web audit`
 
 Most rules hold by construction: SQL is literal, every route has `auth:`, and a user
@@ -366,6 +402,7 @@ file and line:
 | high | `write_without_where` | `UPDATE`/`DELETE` with no `WHERE` changes every row |
 | review | `public_write` | an `auth: none` route changes data. Sign-up is one: are the others meant to be public? |
 | review | `public_session` | a public route starts sessions (a login). There is no rate limit in the framework; limit attempts at the proxy |
+| review | `reads_secret` | a route reads a secret: check that its value never reaches a response or a log |
 | review | `row_chosen_by_url` | a route with `[id]` reads or changes a row with a single `WHERE` condition. If rows belong to users, add the owner (`AND owner = ?`) |
 
 The last one is a heuristic. It catches the common "edit another user's record" bug
@@ -403,7 +440,7 @@ It prints an OpenAPI 3.1 document. Nothing in it is written by hand:
 
 | Missing | Phase |
 | --- | --- |
-| `Http` capability with allowed hosts, `Secrets` | W4.2 |
+| `Http` capability with allowed hosts | W4.2 |
 | cookie sessions for HTML pages | with HTML |
 | PostgreSQL | after W4 |
 | `db: fresh` inside `test` blocks | later |

@@ -193,5 +193,8 @@
 - [ ] PostgreSQL، و`db: fresh` داخل `test`.
 - [x] W4.1: `auth:` إجباري، و`CurrentUser`، وجلسات bearer، وArgon2، و401/403 بنفس الطريقة بكل مكان.
 - [x] W4.2a: `irq web audit`، و`irq web openapi`.
-- [ ] W4.2b: قدرة `Http` بقائمة نطاقات، و`Secrets`، وLSP للإطار.
+- [x] W4.2b: `Secrets` (أسماء بـ`irq.toml`، وقيم من البيئة، وفحص ثابت، و`audit`).
+- [ ] W4.2c: إعدادات الإنتاج (الحدود، وCORS، ورؤوس الأمان).
+- [ ] W4.2d: قدرة `Http` بقائمة نطاقات.
+- [ ] W4.3: LSP للإطار.
 - [ ] W5: تطبيقات مرجعية وbenchmark الإطار.

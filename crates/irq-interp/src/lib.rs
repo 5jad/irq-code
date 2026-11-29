@@ -1023,6 +1023,12 @@ impl<'m, 'h> Machine<'m, 'h> {
                 Value::Bool(true) => Value::Unit,
                 _ => return Err(Trap::AssertionFailed.into()),
             },
+            "read_secret" => {
+                let Value::Str(name) = &values[1] else {
+                    unreachable!("checked: a secret's name is a string")
+                };
+                Value::Opt(std::env::var(name).ok().map(|v| Box::new(Value::Str(v))))
+            }
             "now_ms" => Value::Int(
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)

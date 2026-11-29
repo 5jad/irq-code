@@ -46,7 +46,7 @@ impl Type {
             "bool" => Ok(Self::Bool),
             "str" => Ok(Self::Str),
             "Dir" => Ok(Self::Dir),
-            "Stdout" | "Stderr" | "Stdin" | "Env" | "Clock" | "Db" | "CurrentUser" => {
+            "Stdout" | "Stderr" | "Stdin" | "Env" | "Clock" | "Db" | "CurrentUser" | "Secrets" => {
                 Ok(Self::Cap(name.to_owned()))
             }
             other if irq_ast::map_types(other).is_some() => {
@@ -899,7 +899,9 @@ fn lower_expr(
                 let arg_hint = match (callee.as_str(), index) {
                     ("push", 1) | ("set", 2) => elem.clone(),
                     ("put" | "remove" | "lookup" | "has", 1) => map_key.clone(),
-                    ("print" | "env_var" | "has_role" | "verify_password", 1) => Some(Type::Str),
+                    ("print" | "env_var" | "has_role" | "verify_password" | "read_secret", 1) => {
+                        Some(Type::Str)
+                    }
                     ("start_session", 1) => Some(Type::I64),
                     ("start_session", 2) => Some(Type::List(Box::new(Type::Str))),
                     ("put", 2) => map_value.clone(),
@@ -922,7 +924,7 @@ fn lower_expr(
                     .ok_or_else(|| LowerError("`decode_json` without a target type".into()))?,
                 "has" => Type::Bool,
                 "print" => Type::Unit,
-                "read_line" | "env_var" => Type::Opt(Box::new(Type::Str)),
+                "read_line" | "env_var" | "read_secret" => Type::Opt(Box::new(Type::Str)),
                 "read_all" => Type::Str,
                 "now_ms" | "user_id" => Type::I64,
                 "assert" | "end_session" => Type::Unit,
@@ -1182,7 +1184,7 @@ fn expression_type(
                 }
                 "has" => Type::Bool,
                 "print" => Type::Unit,
-                "read_line" | "env_var" => Type::Opt(Box::new(Type::Str)),
+                "read_line" | "env_var" | "read_secret" => Type::Opt(Box::new(Type::Str)),
                 "now_ms" | "user_id" => Type::I64,
                 "assert" | "end_session" => Type::Unit,
                 "has_role" | "verify_password" => Type::Bool,

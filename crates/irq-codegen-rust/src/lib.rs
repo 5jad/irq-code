@@ -184,6 +184,11 @@ const IO_RUNTIME: &str = r#"
 #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct IrqStdin;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct IrqEnv;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct IrqClock;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct IrqSecrets;
+
+/// A secret from the environment; `None` when unset or not Unicode.
+#[allow(dead_code)]
+fn __rt_secret(name: &str) -> Option<String> { std::env::var(name).ok() }
 
 #[allow(dead_code)]
 fn __rt_print(to_stderr: bool, text: &str) -> Result<(), IrqError> {
@@ -1795,6 +1800,7 @@ fn emit_intrinsic(name: &str, args: &[Expression], ty: &Type) -> Result<String, 
         "read_all" => "__rt_read_all()".to_owned(),
         "env_var" => format!("__rt_env_var(&{})", index(1)?),
         "now_ms" => "__rt_now_ms()".to_owned(),
+        "read_secret" => format!("__rt_secret({})", emit_borrow(&args[1])?),
         "query" | "query_one" | "query_opt" | "execute" | "insert" => {
             let params: Vec<String> = args[2..]
                 .iter()

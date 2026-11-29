@@ -9,6 +9,7 @@
 //!   are the others meant to be public?);
 //! - **sessions from public routes**: login endpoints; the framework has no
 //!   rate limit, so guessing passwords must be limited elsewhere;
+//! - **secrets**: routes that read one (the value must not reach a response);
 //! - **unconditional writes**: `UPDATE`/`DELETE` without `WHERE`;
 //! - **rows chosen by the URL alone**: a route with `[id]` whose SQL selects
 //!   or changes a row with one condition only. With a signed-in user that is
@@ -129,16 +130,23 @@ pub fn audit(app: &WebApp, modules: &[Module]) -> Audit {
         let mut reached = vec![format!("{}.{}", route.feature, route.function)];
         reached.extend(calls(modules, index, &route.function));
         let mut starts_session = false;
+        let mut reads_secret: Vec<String> = Vec::new();
         let mut statements = Vec::new();
         for qualified in &reached {
             let Some((f, file)) = function(app, modules, qualified) else {
                 continue;
             };
             irq_hir::visit_expressions(f, &mut |e| {
-                if let ExpressionKind::Intrinsic { name, .. } = &e.kind
-                    && name == "start_session"
-                {
-                    starts_session = true;
+                if let ExpressionKind::Intrinsic { name, args, .. } = &e.kind {
+                    if name == "start_session" {
+                        starts_session = true;
+                    }
+                    if name == "read_secret"
+                        && let ExpressionKind::String(secret) = &args[1].kind
+                        && !reads_secret.contains(secret)
+                    {
+                        reads_secret.push(secret.clone());
+                    }
                 }
             });
             for call in sql_calls(f) {
@@ -162,6 +170,19 @@ pub fn audit(app: &WebApp, modules: &[Module]) -> Audit {
                 } else {
                     "anyone may call it (`auth: none`) and it changes data: is that meant to be public?".into()
                 },
+            });
+        }
+        if !reads_secret.is_empty() {
+            findings.push(Finding {
+                level: "review",
+                kind: "reads_secret",
+                route: Some(label.clone()),
+                file: route.file.clone(),
+                line: Some(route.line),
+                message: format!(
+                    "reads {}: make sure the value goes only where it is meant to (never into a response or a log)",
+                    reads_secret.join(", ")
+                ),
             });
         }
         let by_url = route

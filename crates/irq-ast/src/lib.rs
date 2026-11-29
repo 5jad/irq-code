@@ -582,6 +582,7 @@ pub const INTRINSICS: &[(&str, &[&str])] = &[
     ("verify_password", &[]),
     ("start_session", &["DbError"]),
     ("end_session", &["DbError"]),
+    ("read_secret", &[]),
 ];
 
 /// Built-ins that need irq-web's native runtime (SQLite, Argon2, sessions).
@@ -615,6 +616,7 @@ pub const CAPABILITIES: &[&str] = &[
     "Clock",
     "Db",
     "CurrentUser",
+    "Secrets",
 ];
 
 pub fn is_capability(ty: &str) -> bool {
@@ -643,7 +645,7 @@ pub const BUILTIN_ERROR_TAGS: &[&str] = &[
 ];
 
 /// Resources a function may declare in `reads:`.
-pub const READ_RESOURCES: &[&str] = &["clock", "db", "env", "fs", "io"];
+pub const READ_RESOURCES: &[&str] = &["clock", "db", "env", "fs", "io", "secrets"];
 /// Resources a function may declare in `writes:`.
 pub const WRITE_RESOURCES: &[&str] = &["db", "fs", "io"];
 
@@ -655,6 +657,7 @@ pub fn intrinsic_effects(name: &str) -> (&'static [&'static str], &'static [&'st
         "print" => (&[], &["io"]),
         "read_line" | "read_all" => (&["io"], &[]),
         "env_var" => (&["env"], &[]),
+        "read_secret" => (&["secrets"], &[]),
         "now_ms" => (&["clock"], &[]),
         "query" | "query_one" | "query_opt" => (&["db"], &[]),
         "execute" | "insert" | "start_session" | "end_session" => (&[], &["db"]),

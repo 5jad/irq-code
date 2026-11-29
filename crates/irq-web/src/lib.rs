@@ -134,6 +134,8 @@ pub struct WebApp {
     pub database: String,
     /// `db/migrations/*.sql`, in order.
     pub migrations: Vec<Migration>,
+    /// `[secrets] names`: the only secrets the app may read.
+    pub secrets: Vec<String>,
 }
 
 /// One file of `db/migrations/`: `NNNN_<feature>_<what>.sql`. The feature owns
@@ -154,6 +156,7 @@ struct Manifest {
     name: String,
     port: u16,
     database: Option<String>,
+    secrets: Vec<String>,
 }
 
 /// `[package]` with `name`, an optional `[web]` with `port`, and an optional
@@ -163,13 +166,14 @@ fn parse_manifest(text: &str) -> Result<Manifest, String> {
     let mut name = None;
     let mut port = 8080u16;
     let mut database = None;
+    let mut secrets: Vec<String> = Vec::new();
     for (index, raw) in text.lines().enumerate() {
         let line = raw.trim();
         let at = index + 1;
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if let Some(t) = ["package", "web", "database"]
+        if let Some(t) = ["package", "web", "database", "secrets"]
             .into_iter()
             .find(|t| line == format!("[{t}]"))
         {
@@ -205,6 +209,34 @@ fn parse_manifest(text: &str) -> Result<Manifest, String> {
                     })?;
                 database = Some(v.to_owned());
             }
+            ("secrets", "names") => {
+                let inner = value
+                    .strip_prefix('[')
+                    .and_then(|v| v.strip_suffix(']'))
+                    .ok_or_else(|| {
+                        format!("irq.toml line {at}: `names` is a list: [\"API_KEY\", ...]")
+                    })?;
+                for item in inner.split(',').map(str::trim).filter(|i| !i.is_empty()) {
+                    let name = item
+                        .strip_prefix('"')
+                        .and_then(|v| v.strip_suffix('"'))
+                        .filter(|v| {
+                            v.starts_with(|c: char| c.is_ascii_uppercase())
+                                && v.chars().all(|c| {
+                                    c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'
+                                })
+                        })
+                        .ok_or_else(|| {
+                            format!(
+                                "irq.toml line {at}: {item}: a secret is named like an environment variable, `\"API_KEY\"`"
+                            )
+                        })?;
+                    if secrets.iter().any(|s| s == name) {
+                        return Err(format!("irq.toml line {at}: secret {name} is listed twice"));
+                    }
+                    secrets.push(name.to_owned());
+                }
+            }
             ("web", "port") => {
                 port = value
                     .parse()
@@ -223,6 +255,7 @@ fn parse_manifest(text: &str) -> Result<Manifest, String> {
             .to_owned(),
         port,
         database,
+        secrets,
     })
 }
 
@@ -384,6 +417,7 @@ pub fn load(root: &Path) -> Result<WebApp, Vec<WebDiagnostic>> {
         name,
         port,
         database,
+        secrets,
     } = parse_manifest(&manifest)
         .map_err(|m| vec![WebDiagnostic::web(Some("irq.toml".into()), None, m)])?;
     let app_dir = Path::new("app");
@@ -501,16 +535,48 @@ pub fn load(root: &Path) -> Result<WebApp, Vec<WebDiagnostic>> {
         features,
         routes,
         migrations,
+        secrets,
     };
     // Every SQL literal, prepared against the schema the migrations build.
     let schema = database::build_schema(&app.migrations)?;
     let modules = lower(&app).map_err(|m| vec![WebDiagnostic::web(None, None, m)])?;
-    let problems = database::check_sql(&app, &modules, &schema);
+    let mut problems = database::check_sql(&app, &modules, &schema);
+    problems.extend(check_secrets(&app, &modules));
     if problems.is_empty() {
         Ok(app)
     } else {
         Err(problems)
     }
+}
+
+/// Every `read_secret(s, "NAME")` names a secret listed in `[secrets] names`.
+fn check_secrets(app: &WebApp, modules: &[irq_hir::Module]) -> Vec<WebDiagnostic> {
+    let mut problems = Vec::new();
+    for (index, feature) in app.features.iter().enumerate() {
+        for f in &modules[index].functions {
+            let file = feature
+                .origins
+                .get(&f.name)
+                .cloned()
+                .unwrap_or_else(|| Path::new("app").join(&feature.name));
+            irq_hir::visit_expressions(f, &mut |e| {
+                if let irq_hir::ExpressionKind::Intrinsic { name, args, .. } = &e.kind
+                    && name == "read_secret"
+                    && let irq_hir::ExpressionKind::String(secret) = &args[1].kind
+                    && !app.secrets.contains(secret)
+                {
+                    problems.push(WebDiagnostic::web(
+                        Some(file.clone()),
+                        database::line_of(&app.root, &file, secret),
+                        format!(
+                            "secret {secret:?} is not in irq.toml; list every secret the app reads: [secrets] names = [{secret:?}]"
+                        ),
+                    ));
+                }
+            });
+        }
+    }
+    problems
 }
 
 /// `app/shared/` is pure and stands alone; every `model.irq` is pure;
@@ -862,7 +928,9 @@ fn build_feature(
             .filter(|f| METHODS.contains(&f.name.as_str()))
         {
             let mut inputs = Vec::new();
-            let order = ["path", "query", "payload", "user", "clock", "env", "db"];
+            let order = [
+                "path", "query", "payload", "user", "clock", "env", "secrets", "db",
+            ];
             let mut last = 0;
             for p in &f.parameters {
                 let (expected_ty, input) = match p.name.as_str() {
@@ -911,13 +979,14 @@ fn build_feature(
                     "clock" => ("Clock", Input::Capability("Clock".into())),
                     "env" => ("Env", Input::Capability("Env".into())),
                     "db" => ("Db", Input::Capability("Db".into())),
+                    "secrets" => ("Secrets", Input::Capability("Secrets".into())),
                     "user" => ("CurrentUser", Input::Capability("CurrentUser".into())),
                     other => {
                         problems.push(WebDiagnostic::web(
                             Some(relative.clone()),
                             Some(f.line),
                             format!(
-                                "`{}` parameter `{other}`: a route takes `path: Path`, `query: Query`, `payload: Payload`, `user: CurrentUser`, `clock: Clock`, `env: Env` and `db: Db`, in that order",
+                                "`{}` parameter `{other}`: a route takes `path: Path`, `query: Query`, `payload: Payload`, `user: CurrentUser`, `clock: Clock`, `env: Env`, `secrets: Secrets` and `db: Db`, in that order",
                                 f.name
                             ),
                         ));
@@ -930,7 +999,7 @@ fn build_feature(
                         Some(relative.clone()),
                         Some(f.line),
                         format!(
-                            "`{}`: parameters go in the order path, query, payload, user, clock, env, db",
+                            "`{}`: parameters go in the order path, query, payload, user, clock, env, secrets, db",
                             f.name
                         ),
                     ));
@@ -1299,6 +1368,7 @@ mod tests {
             name: name.into(),
             port,
             database: database.map(str::to_owned),
+            secrets: Vec::new(),
         };
         assert_eq!(
             parse_manifest("[package]\nname = \"shop\"\n"),

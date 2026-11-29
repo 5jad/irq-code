@@ -567,6 +567,7 @@ fn require_effects(callee: &str, ctx: &Ctx) -> Result<(), String> {
         "io" => "the terminal",
         "env" => "environment variables",
         "db" => "the database",
+        "secrets" => "secrets",
         _ => "the clock",
     };
     if let Some(missing) = reads.iter().find(|r| !ctx.reads.contains(r)) {
@@ -1695,7 +1696,7 @@ fn intrinsic(
         "print" | "env_var" => 2,
         "execute" | "insert" | "start_session" => 3,
         "user_id" | "hash_password" | "end_session" => 1,
-        "has_role" | "verify_password" => 2,
+        "has_role" | "verify_password" | "read_secret" => 2,
         "get" | "push" | "char_at" | "code_at" | "split" | "read_text" | "list_dir"
         | "path_exists" | "subdir" | "remove" | "lookup" | "has" => 2,
         _ => 3,
@@ -1817,6 +1818,16 @@ fn intrinsic(
             expect(0, "CurrentUser")?;
             expect(1, "str")?;
             "bool".to_owned()
+        }
+        "read_secret" => {
+            expect(0, "Secrets")?;
+            if !matches!(arguments[1], Expression::String(_)) {
+                return Err(
+                    "a secret's name is a string literal, listed in irq.toml `[secrets] names`"
+                        .into(),
+                );
+            }
+            "opt<str>".to_owned()
         }
         "hash_password" => {
             expect(0, "str")?;

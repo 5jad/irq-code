@@ -5,6 +5,12 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **Secrets:** the `Secrets` capability, the `secrets` effect resource, and
+  `read_secret(secrets, "NAME") -> opt<str>`. Values come from the environment.
+  - **Names:** `[secrets] names` in `irq.toml` lists them, and `irq web check` requires
+    every name to be a listed literal.
+  - **Startup:** servers warn about missing secrets, by name only.
+  - **Audit:** `irq web audit` lists the routes that read secrets.
 - **`irq web audit [--markdown]`:** lists what a person should review, with file and
   line: `UPDATE`/`DELETE` without `WHERE`, public routes that write or start sessions,
   and rows chosen by the URL with one condition (IDOR, heuristic).
