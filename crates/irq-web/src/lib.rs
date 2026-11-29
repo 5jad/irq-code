@@ -17,11 +17,13 @@
 
 #![forbid(unsafe_code)]
 
+pub mod audit;
 mod database;
 #[allow(non_camel_case_types, dead_code, clippy::all)]
 mod db_runtime;
 pub mod dev;
 mod map;
+pub mod openapi;
 pub mod scaffold;
 pub mod testing;
 pub use map::{explain_json, map_json};

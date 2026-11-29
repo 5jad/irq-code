@@ -5,6 +5,11 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **`irq web audit [--markdown]`:** lists what a person should review, with file and
+  line: `UPDATE`/`DELETE` without `WHERE`, public routes that write or start sessions,
+  and rows chosen by the URL with one condition (IDOR, heuristic).
+- **`irq web openapi`:** an OpenAPI 3.1 document from routes, types, `status` and
+  `auth:`. Both examples pass `openapi-spec-validator`.
 - **Auth (W4.1):** who may call each route.
   - **`auth:` on every route** (`none`, `user` or `role(name)`), as the first section. A
     route without it does not compile. Elsewhere it is an error.

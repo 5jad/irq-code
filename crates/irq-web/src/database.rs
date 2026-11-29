@@ -176,14 +176,14 @@ pub(crate) fn build_schema(migrations: &[Migration]) -> Result<Schema, Vec<WebDi
 }
 
 /// One database call found in the code.
-struct Call<'a> {
-    op: &'a str,
-    sql: &'a str,
+pub(crate) struct Call<'a> {
+    pub(crate) op: &'a str,
+    pub(crate) sql: &'a str,
     values: usize,
     ty: &'a Type,
 }
 
-fn calls(function: &irq_hir::Function) -> Vec<Call<'_>> {
+pub(crate) fn calls(function: &irq_hir::Function) -> Vec<Call<'_>> {
     let mut out = Vec::new();
     irq_hir::visit_expressions(function, &mut |e| {
         if let ExpressionKind::Intrinsic { name, args, .. } = &e.kind
@@ -249,7 +249,7 @@ fn column_fits(decl: Option<&str>, ty: &Type) -> bool {
 }
 
 /// The line of the first SQL literal in `file` that starts like `sql`.
-fn line_of(root: &Path, file: &Path, sql: &str) -> Option<usize> {
+pub(crate) fn line_of(root: &Path, file: &Path, sql: &str) -> Option<usize> {
     let text = std::fs::read_to_string(root.join(file)).ok()?;
     let head: String = sql.chars().take(40).collect();
     let head = head.replace('\\', "\\\\").replace('"', "\\\"");

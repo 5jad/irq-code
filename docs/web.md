@@ -8,7 +8,8 @@
 >   and a SQLite database with checked SQL, migrations and one transaction per request.
 > - **Also works:** `auth:` on every route, accounts with Argon2 password hashes, and
 >   session tokens.
-> - **Not yet:** PostgreSQL, OpenAPI and `irq web audit`.
+> - **Also works:** `irq web audit`, a security review list, and `irq web openapi`.
+> - **Not yet:** PostgreSQL, the `Http` capability and `Secrets`.
 
 An app is a folder. Its structure *is* its routing: you never register a route.
 
@@ -42,6 +43,8 @@ The full examples are [`examples/web/shop`](../examples/web/shop) and
 | `irq web map <app> [feature]` | The app as JSON: features, what they use, their public functions and types, and routes with real error statuses, effects and calls |
 | `irq web explain <app> <METHOD> <url>` | What one request does: the file, inputs, path values, calls, and every possible response |
 | `irq web routes <app>` | The route table as JSON: method, path, file, inputs, output, errors |
+| `irq web audit <app> [--markdown]` | What a person should review for security, with file and line ([below](#security-review-irq-web-audit)) |
+| `irq web openapi <app>` | An OpenAPI 3.1 description, from the routes and types |
 | `irq web test <app> [--cover]` | Run every feature's `test` blocks and `tests.http.toml` cases in the interpreter; `--cover` lists the routes and errors no case reaches |
 | `irq web dev <app> [--port N]` | Serve the app with the interpreter, without `rustc`; reloads when a file changes |
 | `irq web build <app> <out>` | Compile the app into one native server executable |
@@ -352,6 +355,39 @@ expect = { status = 404 }
 
 `{name}` works in `request.path` and `request.token`.
 
+## Security review: `irq web audit`
+
+Most rules hold by construction: SQL is literal, every route has `auth:`, and a user
+cannot be forged. `irq web audit` lists what the compiler cannot judge, each with its
+file and line:
+
+| Level | Kind | What it means |
+| --- | --- | --- |
+| high | `write_without_where` | `UPDATE`/`DELETE` with no `WHERE` changes every row |
+| review | `public_write` | an `auth: none` route changes data. Sign-up is one: are the others meant to be public? |
+| review | `public_session` | a public route starts sessions (a login). There is no rate limit in the framework; limit attempts at the proxy |
+| review | `row_chosen_by_url` | a route with `[id]` reads or changes a row with a single `WHERE` condition. If rows belong to users, add the owner (`AND owner = ?`) |
+
+The last one is a heuristic. It catches the common "edit another user's record" bug
+(IDOR), but a second condition does not prove that it is the owner. Use `--markdown` for
+a table to paste into a review.
+
+## OpenAPI: `irq web openapi`
+
+It prints an OpenAPI 3.1 document. Nothing in it is written by hand:
+
+- **Paths** come from the route files, with `[id]` written as `{id}`.
+- **Parameters and bodies** come from `Path`, `Query` and `Payload`. Every non-`opt`
+  field is required, and no other field is allowed.
+- **Schemas** come from the structs and enums, as IRQ encodes them in JSON, named with
+  their feature (`tasks.Task`).
+- **Error responses** come from each feature's `status`, plus 400/404/415 for inputs and
+  500 for traps.
+- **Security** comes from `auth:`: a bearer scheme on non-public routes, and 401/403.
+
+`x-irq-file` on each operation names the route file. The examples' documents pass
+`openapi-spec-validator`.
+
 ## What the server enforces
 
 - Headers up to 16 KiB (431), and a body up to 1 MiB (413). `Content-Length` is required
@@ -367,7 +403,7 @@ expect = { status = 404 }
 
 | Missing | Phase |
 | --- | --- |
-| `irq web audit` (public routes that write, ownership checks) | W4 |
+| `Http` capability with allowed hosts, `Secrets` | W4.2 |
 | cookie sessions for HTML pages | with HTML |
 | PostgreSQL | after W4 |
 | `db: fresh` inside `test` blocks | later |

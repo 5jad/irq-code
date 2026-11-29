@@ -192,5 +192,6 @@
 - [x] W3.2: قاعدة البيانات SQLite: قدرة `Db`، و`query`/`query_one`/`query_opt`/`execute`/`insert`، وSQL حرفي، وmigrations، وفحص كل استعلام مقابل المخطط، وملكية الجداول بالـauthorizer، وtransaction لكل طلب، وبناء بـcargo.
 - [ ] PostgreSQL، و`db: fresh` داخل `test`.
 - [x] W4.1: `auth:` إجباري، و`CurrentUser`، وجلسات bearer، وArgon2، و401/403 بنفس الطريقة بكل مكان.
-- [ ] W4.2: `irq web audit`، و`openapi`، وقدرة `Http` بقائمة نطاقات، و`Secrets`، وLSP للإطار.
+- [x] W4.2a: `irq web audit`، و`irq web openapi`.
+- [ ] W4.2b: قدرة `Http` بقائمة نطاقات، و`Secrets`، وLSP للإطار.
 - [ ] W5: تطبيقات مرجعية وbenchmark الإطار.

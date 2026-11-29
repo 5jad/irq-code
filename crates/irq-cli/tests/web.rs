@@ -1031,3 +1031,79 @@ fn every_route_says_who_may_call_it() {
         .is_empty()
     );
 }
+
+#[test]
+fn audit_lists_what_a_person_should_review() {
+    let (ok, report) = json_of(&["web", "audit", tasks().to_str().unwrap()]);
+    assert!(ok, "{report}");
+    assert_eq!(report["routes"]["role"], 1);
+    let kinds: Vec<&str> = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["public_write", "public_session"]);
+
+    // Forget the owner in one query, and write a DELETE without WHERE.
+    let app = temp_dir("audit");
+    copy_tree(&tasks(), &app);
+    let service = app.join("app/tasks/service.irq");
+    let text = std::fs::read_to_string(&service).unwrap();
+    std::fs::write(
+        &service,
+        text.replace(
+            "UPDATE tasks SET done = 1 WHERE id = ? AND owner = ?\", [id, owner]",
+            "UPDATE tasks SET done = 1 WHERE id = ?\", [id]",
+        ) + "\npub fn clear(db: Db) -> u64 | err(DbError)\n  writes: db\n  body:\n    let n: u64 = try execute(db, \"DELETE FROM tasks\", [])\n    return ok(n)\n",
+    )
+    .unwrap();
+    let (ok, report) = json_of(&["web", "audit", app.to_str().unwrap()]);
+    assert!(ok, "{report}");
+    let findings = report["findings"].as_array().unwrap();
+    assert_eq!(findings[0]["kind"], "write_without_where");
+    assert_eq!(findings[0]["level"], "high");
+    let idor = findings
+        .iter()
+        .find(|f| f["kind"] == "row_chosen_by_url")
+        .expect("the missing owner is reported");
+    assert_eq!(idor["route"], "PATCH /tasks/:id");
+    assert_eq!(idor["file"], "app/tasks/service.irq");
+    assert!(idor["line"].is_u64());
+    let _ = std::fs::remove_dir_all(&app);
+}
+
+#[test]
+fn openapi_describes_paths_bodies_errors_and_security() {
+    let (ok, doc) = json_of(&["web", "openapi", tasks().to_str().unwrap()]);
+    assert!(ok, "{doc}");
+    assert_eq!(doc["openapi"], "3.1.0");
+    let patch = &doc["paths"]["/tasks/{id}"]["patch"];
+    assert_eq!(patch["parameters"][0]["name"], "id");
+    assert_eq!(patch["security"], serde_json::json!([{"bearer": []}]));
+    assert_eq!(
+        patch["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/tasks.Task"
+    );
+    assert!(patch["responses"]["401"].is_object());
+    // A public route has no security; its body schema lists the required fields.
+    let register = &doc["paths"]["/accounts"]["post"];
+    assert!(register.get("security").is_none());
+    let body = &register["requestBody"]["content"]["application/json"]["schema"];
+    assert_eq!(body["required"], serde_json::json!(["email", "password"]));
+    assert_eq!(body["additionalProperties"], false);
+    assert!(
+        register["responses"]["409"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("EmailTaken")
+    );
+    // Admin-only routes say so.
+    assert!(doc["paths"]["/tasks/all"]["get"]["responses"]["403"].is_object());
+    let task = &doc["components"]["schemas"]["tasks.Task"];
+    assert_eq!(
+        task["properties"]["id"]["$ref"],
+        "#/components/schemas/tasks.TaskId"
+    );
+    assert_eq!(task["properties"]["done"]["type"], "boolean");
+}

@@ -1015,7 +1015,7 @@ fn web_command(args: &[String]) -> ExitCode {
             &[Diagnostic::error(
                 codes::INVALID_USAGE,
                 "usage_error",
-                "usage: irq web check <app> | irq web routes <app> | irq web build <app> <output> | irq web serve <app> [--port N] [--host ADDRESS] | irq web dev <app> [--port N] [--host ADDRESS] | irq web map <app> [feature] | irq web explain <app> <METHOD> <url> | irq web test <app> [--cover] | irq web new <dir> | irq web add feature <app> <name> | irq web add route <app> <feature/path> [method]",
+                "usage: irq web check <app> | irq web routes <app> | irq web build <app> <output> | irq web serve <app> [--port N] [--host ADDRESS] | irq web dev <app> [--port N] [--host ADDRESS] | irq web map <app> [feature] | irq web explain <app> <METHOD> <url> | irq web test <app> [--cover] | irq web audit <app> [--markdown] | irq web openapi <app> | irq web new <dir> | irq web add feature <app> <name> | irq web add route <app> <feature/path> [method]",
             )],
             &SourceMap::default(),
         );
@@ -1073,6 +1073,8 @@ fn web_command(args: &[String]) -> ExitCode {
         "map" => args.len() == 4 || args.len() == 5,
         "explain" => args.len() == 6,
         "test" => args.len() == 4 || (args.len() == 5 && args[4] == "--cover"),
+        "audit" => args.len() == 4 || (args.len() == 5 && args[4] == "--markdown"),
+        "openapi" => args.len() == 4,
         _ => false,
     };
     if !valid {
@@ -1104,6 +1106,45 @@ fn web_command(args: &[String]) -> ExitCode {
             ExitCode::SUCCESS
         }
         "test" => web_test(&app, args.len() == 5),
+        "openapi" => match irq_web::lower(&app) {
+            Ok(modules) => {
+                println!("{}", irq_web::openapi::openapi_json(&app, &modules));
+                ExitCode::SUCCESS
+            }
+            Err(message) => {
+                emit_error(
+                    &[Diagnostic::error(
+                        codes::CODEGEN_ERROR,
+                        "web_error",
+                        message,
+                    )],
+                    &SourceMap::default(),
+                );
+                ExitCode::FAILURE
+            }
+        },
+        "audit" => match irq_web::lower(&app) {
+            Ok(modules) => {
+                let report = irq_web::audit::audit(&app, &modules);
+                if args.len() == 5 {
+                    print!("{}", irq_web::audit::audit_markdown(&app, &report));
+                } else {
+                    println!("{}", irq_web::audit::audit_json(&app, &report));
+                }
+                ExitCode::SUCCESS
+            }
+            Err(message) => {
+                emit_error(
+                    &[Diagnostic::error(
+                        codes::CODEGEN_ERROR,
+                        "web_error",
+                        message,
+                    )],
+                    &SourceMap::default(),
+                );
+                ExitCode::FAILURE
+            }
+        },
         "map" | "explain" => {
             let answer = irq_web::lower(&app).and_then(|modules| {
                 if sub == "map" {

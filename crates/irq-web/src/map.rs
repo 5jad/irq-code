@@ -10,13 +10,13 @@ use irq_interp::{Outcome, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A JSON string literal.
-fn s(text: &str) -> String {
+pub(crate) fn s(text: &str) -> String {
     let mut out = String::new();
     crate::http_runtime::__rt_http_str(text, &mut out);
     out
 }
 
-fn list(items: impl IntoIterator<Item = String>) -> String {
+pub(crate) fn list(items: impl IntoIterator<Item = String>) -> String {
     format!("[{}]", items.into_iter().collect::<Vec<_>>().join(","))
 }
 
@@ -53,7 +53,7 @@ pub(crate) fn statuses(modules: &[Module], index: usize, errors: &[String]) -> V
 
 /// Every user function a route reaches, qualified (`products.find_product`),
 /// in first-call order.
-fn calls(modules: &[Module], index: usize, function: &str) -> Vec<String> {
+pub(crate) fn calls(modules: &[Module], index: usize, function: &str) -> Vec<String> {
     let mut seen: Vec<String> = Vec::new();
     let mut queue: Vec<(usize, String)> = vec![(index, function.to_owned())];
     while let Some((m, name)) = queue.pop() {
