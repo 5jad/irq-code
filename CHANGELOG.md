@@ -5,6 +5,10 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **Fix:** a struct of another module inside `opt<...>` or `map<..., ...>` (for example
+  `opt<accounts.Account>` returned by `accounts.by_email`) kept its unqualified name,
+  so the caller's correct type annotation was refused. Only `list<...>` was handled.
+
 - **`db: fresh` tests:** a `test` in an irq-web app can start with `db: fresh` to get
   `db: Db`, a new database with every migration (a temporary SQLite file, or a new
   PostgreSQL schema), removed afterwards. `irq web test` runs it; plain `irq test` fails it

@@ -1113,3 +1113,36 @@ fn cli_examples_build_and_run_as_programs() {
     assert_eq!(stdout, "4 6 35\n{\"status\":\"ok\",\"value\":null}\n");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// A struct of another module reaches the caller inside `opt<...>` and
+/// `map<..., ...>` with its qualified name, as it already did inside `list<...>`.
+#[test]
+fn opt_and_map_of_another_modules_struct_keep_its_name() {
+    let root = temp_project();
+    std::fs::write(
+        root.join("src/math.irq"),
+        "mod math\n\npub struct P\n  x: i64\n\npub fn find(n: i64) -> opt<P>\n  body:\n    if n > 0:\n      return some(P(x: n))\n    return none\n\npub fn index() -> map<str, P>\n  body:\n    let mut m: map<str, P> = {}\n    m = put(m, \"a\", P(x: 7))\n    return m\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/main.irq"),
+        "mod main\n\nuse math\n\npub fn demo() -> i64\n  body:\n    let found: opt<math.P> = math.find(3)\n    let m: map<str, math.P> = math.index()\n    let mut total: i64 = 0\n    match found:\n      some(p):\n        total = p.x\n      none:\n        total = 0\n    match lookup(m, \"a\"):\n      some(q):\n        total = total + q.x\n      none:\n        total = total\n    return total\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .arg("check-project")
+        .arg(&root)
+        .output()
+        .unwrap();
+    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(output.status.success(), "{response}");
+    let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .arg("run-project")
+        .arg(&root)
+        .args(["main", "demo"])
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(response["value"], 10, "{response}");
+}

@@ -233,6 +233,16 @@ pub fn qualify_type(ty: &str, module: &Module) -> String {
     if let Some(elem) = list_element(ty) {
         return format!("list<{}>", qualify_type(elem, module));
     }
+    if let Some(inner) = opt_element(ty) {
+        return format!("opt<{}>", qualify_type(inner, module));
+    }
+    if let Some((key, value)) = map_types(ty) {
+        return format!(
+            "map<{}, {}>",
+            qualify_type(key, module),
+            qualify_type(value, module)
+        );
+    }
     if module.structs.iter().any(|s| s.name == ty) || module.enums.iter().any(|e| e.name == ty) {
         format!("{}.{ty}", module.name)
     } else {
