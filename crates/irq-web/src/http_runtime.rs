@@ -9,13 +9,48 @@
 // referring to anything outside itself.
 
 const __MAX_HEAD: usize = 16 * 1024;
-const __MAX_BODY: usize = 1024 * 1024;
-const __MAX_CONNECTIONS: usize = 256;
+
+/// The settings from `[web]` in irq.toml; the defaults are the safe ones.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct __RtConfig {
+    pub(crate) max_body: usize,
+    pub(crate) timeout_ms: u64,
+    pub(crate) max_connections: usize,
+    /// Origins allowed to call the API from a browser (CORS); empty = none.
+    pub(crate) cors: Vec<String>,
+}
+
+impl Default for __RtConfig {
+    fn default() -> Self {
+        __RtConfig {
+            max_body: 1024 * 1024,
+            timeout_ms: 10_000,
+            max_connections: 256,
+            cors: Vec::new(),
+        }
+    }
+}
+
+static __RT_CONFIG: std::sync::Mutex<Option<__RtConfig>> = std::sync::Mutex::new(None);
+
+pub(crate) fn __rt_configure(config: __RtConfig) {
+    *__RT_CONFIG.lock().unwrap_or_else(|e| e.into_inner()) = Some(config);
+}
+
+fn __rt_config() -> __RtConfig {
+    __RT_CONFIG
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .unwrap_or_default()
+}
 
 pub(crate) struct __RtResponse {
     pub(crate) status: u16,
     pub(crate) body: String,
     pub(crate) allow: Option<String>,
+    /// More headers (CORS).
+    pub(crate) headers: Vec<(String, String)>,
 }
 
 impl __RtResponse {
@@ -24,6 +59,7 @@ impl __RtResponse {
             status,
             body,
             allow: None,
+            headers: Vec::new(),
         }
     }
     pub(crate) fn no_content() -> Self {
@@ -31,6 +67,7 @@ impl __RtResponse {
             status: 204,
             body: String::new(),
             allow: None,
+            headers: Vec::new(),
         }
     }
     pub(crate) fn error(status: u16, name: &str, field: Option<&str>) -> Self {
@@ -45,6 +82,7 @@ impl __RtResponse {
             status,
             body,
             allow: None,
+            headers: Vec::new(),
         }
     }
 }
@@ -161,8 +199,9 @@ fn __rt_reason(status: u16) -> &'static str {
 
 fn __rt_write(stream: &mut std::net::TcpStream, r: &__RtResponse) {
     use std::io::Write;
+    // An API answers JSON only: nothing in it may run, be framed or leak a referrer.
     let mut head = format!(
-        "HTTP/1.1 {} {}\r\nContent-Length: {}\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\n",
+        "HTTP/1.1 {} {}\r\nContent-Length: {}\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nContent-Security-Policy: default-src 'none'; frame-ancestors 'none'\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\n",
         r.status,
         __rt_reason(r.status),
         r.body.len()
@@ -172,6 +211,9 @@ fn __rt_write(stream: &mut std::net::TcpStream, r: &__RtResponse) {
     }
     if let Some(allow) = &r.allow {
         head.push_str(&format!("Allow: {allow}\r\n"));
+    }
+    for (name, value) in &r.headers {
+        head.push_str(&format!("{name}: {value}\r\n"));
     }
     head.push_str("\r\n");
     let _ = stream.write_all(head.as_bytes());
@@ -187,7 +229,8 @@ fn __rt_fail(stream: &mut std::net::TcpStream, status: u16, name: &str) -> (Stri
 /// Reads and answers one request; returns (method, path, status) for the log.
 fn __rt_serve(stream: &mut std::net::TcpStream, router: &__RtRouter) -> (String, String, u16) {
     use std::io::Read;
-    let timeout = Some(std::time::Duration::from_secs(10));
+    let config = __rt_config();
+    let timeout = Some(std::time::Duration::from_millis(config.timeout_ms));
     let _ = stream.set_read_timeout(timeout);
     let _ = stream.set_write_timeout(timeout);
     let mut buf: Vec<u8> = Vec::new();
@@ -226,6 +269,8 @@ fn __rt_serve(stream: &mut std::net::TcpStream, router: &__RtRouter) -> (String,
     let mut json_body = false;
     let mut has_content_type = false;
     let mut bearer: Option<String> = None;
+    let mut origin: Option<String> = None;
+    let mut preflight = false;
     for line in lines {
         let (name, value) = match line.split_once(':') {
             Some(pair) => pair,
@@ -242,6 +287,8 @@ fn __rt_serve(stream: &mut std::net::TcpStream, router: &__RtRouter) -> (String,
                 has_content_type = true;
                 json_body = value.to_ascii_lowercase().starts_with("application/json");
             }
+            "origin" => origin = Some(value.to_string()),
+            "access-control-request-method" => preflight = true,
             "authorization" => {
                 bearer = value
                     .strip_prefix("Bearer ")
@@ -251,7 +298,7 @@ fn __rt_serve(stream: &mut std::net::TcpStream, router: &__RtRouter) -> (String,
             _ => {}
         }
     }
-    if length > __MAX_BODY {
+    if length > config.max_body {
         return __rt_fail(stream, 413, "PayloadTooLarge");
     }
     let mut body: Vec<u8> = buf[head_end + 4..].to_vec();
@@ -273,7 +320,7 @@ fn __rt_serve(stream: &mut std::net::TcpStream, router: &__RtRouter) -> (String,
         .split_once('?')
         .map_or(target.as_str(), |(p, _)| p)
         .to_string();
-    let response = __rt_dispatch(
+    let mut response = __rt_dispatch(
         &method,
         &target,
         &body,
@@ -281,6 +328,28 @@ fn __rt_serve(stream: &mut std::net::TcpStream, router: &__RtRouter) -> (String,
         bearer.as_deref(),
         router,
     );
+    // CORS: only the origins irq.toml lists, exactly. A preflight is answered
+    // from the route table (no route runs): its methods are the URL's `Allow`.
+    if let Some(origin) = origin.filter(|o| config.cors.iter().any(|c| c == o)) {
+        if method == "OPTIONS" && preflight && response.status == 405 {
+            let methods = response.allow.take().unwrap_or_default();
+            response = __RtResponse::no_content();
+            response
+                .headers
+                .push(("Access-Control-Allow-Methods".into(), methods));
+            response.headers.push((
+                "Access-Control-Allow-Headers".into(),
+                "Content-Type, Authorization".into(),
+            ));
+            response
+                .headers
+                .push(("Access-Control-Max-Age".into(), "600".into()));
+        }
+        response
+            .headers
+            .push(("Access-Control-Allow-Origin".into(), origin));
+        response.headers.push(("Vary".into(), "Origin".into()));
+    }
     __rt_write(stream, &response);
     (method, path, response.status)
 }
@@ -334,7 +403,7 @@ where
 }
 
 /// Serves until the process ends: a thread per connection, at most
-/// `__MAX_CONNECTIONS` at once, and one JSON log line per request on stderr.
+/// `max_connections` at once, and one JSON log line per request on stderr.
 pub(crate) fn __rt_listen(host: &str, port: u16, router: std::sync::Arc<__RtRouter>) {
     let listener = std::net::TcpListener::bind((host, port)).unwrap_or_else(|e| {
         eprintln!("cannot listen on {host}:{port}: {e}");
@@ -351,7 +420,7 @@ pub(crate) fn __rt_listen(host: &str, port: u16, router: std::sync::Arc<__RtRout
             Ok(stream) => stream,
             Err(_) => continue,
         };
-        if active.load(std::sync::atomic::Ordering::SeqCst) >= __MAX_CONNECTIONS {
+        if active.load(std::sync::atomic::Ordering::SeqCst) >= __rt_config().max_connections {
             __rt_write(
                 &mut stream,
                 &__RtResponse::error(503, "ServiceUnavailable", None),

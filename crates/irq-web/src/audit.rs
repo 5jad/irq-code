@@ -11,6 +11,7 @@
 //!   rate limit, so guessing passwords must be limited elsewhere;
 //! - **secrets**: routes that read one (the value must not reach a response);
 //! - **unconditional writes**: `UPDATE`/`DELETE` without `WHERE`;
+//! - **settings**: limits raised above the defaults, and CORS origins;
 //! - **rows chosen by the URL alone**: a route with `[id]` whose SQL selects
 //!   or changes a row with one condition only. With a signed-in user that is
 //!   the classic "edit another user's record" bug (IDOR). It is a heuristic: a
@@ -216,6 +217,48 @@ pub fn audit(app: &WebApp, modules: &[Module]) -> Audit {
                 ),
             });
         }
+    }
+    // Settings above the safe defaults, and browsers allowed in.
+    let defaults = crate::WebSettings::default();
+    let manifest = PathBuf::from("irq.toml");
+    for (key, value, default) in [
+        (
+            "max_body_bytes",
+            app.web.max_body_bytes as u64,
+            defaults.max_body_bytes as u64,
+        ),
+        ("timeout_ms", app.web.timeout_ms, defaults.timeout_ms),
+        (
+            "max_connections",
+            app.web.max_connections as u64,
+            defaults.max_connections as u64,
+        ),
+    ] {
+        if value > default {
+            findings.push(Finding {
+                level: "review",
+                kind: "raised_limit",
+                route: None,
+                file: manifest.clone(),
+                line: None,
+                message: format!(
+                    "`{key} = {value}` is above the default {default}: larger limits make a slow or huge request cheaper to send"
+                ),
+            });
+        }
+    }
+    if !app.web.cors.is_empty() {
+        findings.push(Finding {
+            level: "review",
+            kind: "cors_origins",
+            route: None,
+            file: manifest,
+            line: None,
+            message: format!(
+                "browsers on {} may call this API with the user's token; are they all yours?",
+                app.web.cors.join(", ")
+            ),
+        });
     }
     findings.sort_by_key(|f| (f.level != "high", f.file.clone(), f.line));
     Audit {

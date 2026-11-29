@@ -5,6 +5,14 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **Server settings (W4.2c):**
+  - **Limits:** `[web] max_body_bytes`, `timeout_ms` and `max_connections`, with safe
+    defaults and bounds.
+  - **CORS:** closed by default. `cors` lists exact origins, and preflights are answered
+    from the route table.
+  - **Headers:** every response adds `Content-Security-Policy`, `X-Frame-Options` and
+    `Referrer-Policy`.
+  - **Audit:** raised limits and CORS origins appear in `irq web audit`.
 - **Secrets:** the `Secrets` capability, the `secrets` effect resource, and
   `read_secret(secrets, "NAME") -> opt<str>`. Values come from the environment.
   - **Names:** `[secrets] names` in `irq.toml` lists them, and `irq web check` requires

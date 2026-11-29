@@ -136,6 +136,8 @@ pub struct WebApp {
     pub migrations: Vec<Migration>,
     /// `[secrets] names`: the only secrets the app may read.
     pub secrets: Vec<String>,
+    /// The other `[web]` settings.
+    pub web: WebSettings,
 }
 
 /// One file of `db/migrations/`: `NNNN_<feature>_<what>.sql`. The feature owns
@@ -157,6 +159,60 @@ struct Manifest {
     port: u16,
     database: Option<String>,
     secrets: Vec<String>,
+    web: WebSettings,
+}
+
+/// `[web]` settings past the port. The defaults are the safe ones; `irq web
+/// audit` lists any that is raised.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebSettings {
+    pub max_body_bytes: usize,
+    pub timeout_ms: u64,
+    pub max_connections: usize,
+    /// Origins allowed to call the API from a browser, exactly (`https://app.example`).
+    pub cors: Vec<String>,
+}
+
+impl Default for WebSettings {
+    fn default() -> Self {
+        WebSettings {
+            max_body_bytes: 1024 * 1024,
+            timeout_ms: 10_000,
+            max_connections: 256,
+            cors: Vec::new(),
+        }
+    }
+}
+
+/// `["a", "b"]` on one line.
+fn string_list(value: &str) -> Option<Vec<String>> {
+    let inner = value.strip_prefix('[')?.strip_suffix(']')?;
+    inner
+        .split(',')
+        .map(str::trim)
+        .filter(|i| !i.is_empty())
+        .map(|item| {
+            item.strip_prefix('"')
+                .and_then(|v| v.strip_suffix('"'))
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
+/// `https://host` or `http://host:port`: a scheme and a host, nothing else.
+fn origin_ok(origin: &str) -> bool {
+    let Some(rest) = origin
+        .strip_prefix("https://")
+        .or_else(|| origin.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let (host, port) = rest.split_once(':').unwrap_or((rest, ""));
+    !host.is_empty()
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+        && (port.is_empty() || port.parse::<u16>().is_ok_and(|p| p > 0))
 }
 
 /// `[package]` with `name`, an optional `[web]` with `port`, and an optional
@@ -167,6 +223,14 @@ fn parse_manifest(text: &str) -> Result<Manifest, String> {
     let mut port = 8080u16;
     let mut database = None;
     let mut secrets: Vec<String> = Vec::new();
+    let mut web = WebSettings::default();
+    let number = |value: &str, key: &str, low: u64, high: u64| -> Result<u64, String> {
+        value
+            .parse::<u64>()
+            .ok()
+            .filter(|n| (low..=high).contains(n))
+            .ok_or_else(|| format!("`{key}` must be a number from {low} to {high}"))
+    };
     for (index, raw) in text.lines().enumerate() {
         let line = raw.trim();
         let at = index + 1;
@@ -237,6 +301,31 @@ fn parse_manifest(text: &str) -> Result<Manifest, String> {
                     secrets.push(name.to_owned());
                 }
             }
+            ("web", "max_body_bytes") => {
+                web.max_body_bytes = number(value, key, 1, 64 * 1024 * 1024)
+                    .map_err(|m| format!("irq.toml line {at}: {m}"))?
+                    as usize;
+            }
+            ("web", "timeout_ms") => {
+                web.timeout_ms = number(value, key, 100, 300_000)
+                    .map_err(|m| format!("irq.toml line {at}: {m}"))?;
+            }
+            ("web", "max_connections") => {
+                web.max_connections = number(value, key, 1, 65_535)
+                    .map_err(|m| format!("irq.toml line {at}: {m}"))?
+                    as usize;
+            }
+            ("web", "cors") => {
+                let origins = string_list(value).ok_or_else(|| {
+                    format!("irq.toml line {at}: `cors` is a list: [\"https://app.example\"]")
+                })?;
+                if let Some(bad) = origins.iter().find(|o| !origin_ok(o)) {
+                    return Err(format!(
+                        "irq.toml line {at}: {bad:?}: an origin is a scheme and a host, such as \"https://app.example\" (no `*`, no path)"
+                    ));
+                }
+                web.cors = origins;
+            }
             ("web", "port") => {
                 port = value
                     .parse()
@@ -256,6 +345,7 @@ fn parse_manifest(text: &str) -> Result<Manifest, String> {
         port,
         database,
         secrets,
+        web,
     })
 }
 
@@ -418,6 +508,7 @@ pub fn load(root: &Path) -> Result<WebApp, Vec<WebDiagnostic>> {
         port,
         database,
         secrets,
+        web,
     } = parse_manifest(&manifest)
         .map_err(|m| vec![WebDiagnostic::web(Some("irq.toml".into()), None, m)])?;
     let app_dir = Path::new("app");
@@ -536,6 +627,7 @@ pub fn load(root: &Path) -> Result<WebApp, Vec<WebDiagnostic>> {
         routes,
         migrations,
         secrets,
+        web,
     };
     // Every SQL literal, prepared against the schema the migrations build.
     let schema = database::build_schema(&app.migrations)?;
@@ -1369,6 +1461,7 @@ mod tests {
             port,
             database: database.map(str::to_owned),
             secrets: Vec::new(),
+            web: WebSettings::default(),
         };
         assert_eq!(
             parse_manifest("[package]\nname = \"shop\"\n"),
@@ -1385,6 +1478,33 @@ mod tests {
         assert!(parse_manifest("[package]\nname = \"shop\"\nsources = []\n").is_err());
         assert!(parse_manifest("[web]\nport = 1\n").is_err());
         assert!(parse_manifest("[package]\nname = \"a\"\n[web]\nport = 70000\n").is_err());
+        let web = parse_manifest(
+            "[package]\nname = \"a\"\n[web]\nmax_body_bytes = 4096\ntimeout_ms = 2000\ncors = [\"https://app.example\", \"http://localhost:5173\"]\n",
+        )
+        .unwrap()
+        .web;
+        assert_eq!(
+            web,
+            WebSettings {
+                max_body_bytes: 4096,
+                timeout_ms: 2000,
+                max_connections: 256,
+                cors: vec!["https://app.example".into(), "http://localhost:5173".into()],
+            }
+        );
+        for bad in [
+            "max_body_bytes = 0",
+            "timeout_ms = 5",
+            "max_connections = 100000",
+            "cors = [\"*\"]",
+            "cors = [\"https://app.example/path\"]",
+            "cors = [\"app.example\"]",
+        ] {
+            assert!(
+                parse_manifest(&format!("[package]\nname = \"a\"\n[web]\n{bad}\n")).is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

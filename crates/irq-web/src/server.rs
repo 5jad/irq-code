@@ -254,6 +254,20 @@ pub fn emit_server(app: &WebApp, modules: &[irq_hir::Module]) -> Result<String, 
     writeln!(out, "const __DEFAULT_PORT: u16 = {};", app.port).unwrap();
     writeln!(
         out,
+        "fn __rt_settings() {{ __rt_configure(__RtConfig {{ max_body: {}, timeout_ms: {}, max_connections: {}, cors: vec![{}] }}); }}",
+        app.web.max_body_bytes,
+        app.web.timeout_ms,
+        app.web.max_connections,
+        app.web
+            .cors
+            .iter()
+            .map(|o| format!("{o:?}.to_string()"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
+    .unwrap();
+    writeln!(
+        out,
         "const __SECRETS: &[&str] = &[{}];\n/// Names only: a secret's value is never printed.\nfn __rt_check_secrets() {{ for name in __SECRETS {{ if std::env::var(name).is_err() {{ eprintln!(\"{{{{\\\"level\\\":\\\"warn\\\",\\\"secret_missing\\\":{{:?}}}}}}\", name); }} }} }}",
         app.secrets
             .iter()
@@ -292,6 +306,7 @@ const DB_RUNTIME: &str = include_str!("db_runtime.rs");
 const DB_MAIN: &str = r#"
 fn main() {
     __rt_check_secrets();
+    __rt_settings();
     let (host, port, db) = __rt_args(__DEFAULT_PORT, true);
     let db = db.unwrap_or_else(|| __DEFAULT_DB.to_string());
     if let Some(dir) = std::path::Path::new(&db).parent() {
@@ -317,6 +332,7 @@ fn main() {
 const MAIN: &str = "
 fn main() {
     __rt_check_secrets();
+    __rt_settings();
     let router: std::sync::Arc<__RtRouter> = std::sync::Arc::new(__route);
     __rt_main(__DEFAULT_PORT, router);
 }

@@ -1196,3 +1196,85 @@ fn secrets_are_named_in_the_manifest_and_read_from_the_environment() {
     );
     let _ = std::fs::remove_dir_all(&app);
 }
+
+#[test]
+fn settings_limits_cors_and_security_headers() {
+    let app = temp_dir("settings");
+    copy_tree(&shop(), &app);
+    std::fs::write(
+        app.join("irq.toml"),
+        "[package]\nname = \"shop\"\n\n[web]\nport = 8080\nmax_body_bytes = 64\ncors = [\"https://app.example\"]\n",
+    )
+    .unwrap();
+    let app_s = app.to_str().unwrap();
+    let binary = app.join(format!("shop{}", std::env::consts::EXE_SUFFIX));
+    let built = irq()
+        .args(["web", "build", app_s])
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stdout)
+    );
+    let built = start(&binary);
+    let dev = start_dev(&app);
+    for port in [built.port, dev.port] {
+        // Every response carries the security headers.
+        let (_, head, _) = raw(port, b"GET /health HTTP/1.1\r\n\r\n");
+        for header in [
+            "X-Content-Type-Options: nosniff",
+            "Content-Security-Policy: default-src 'none'; frame-ancestors 'none'",
+            "X-Frame-Options: DENY",
+            "Referrer-Policy: no-referrer",
+        ] {
+            assert!(head.contains(header), "{header} in {head}");
+        }
+        assert!(!head.contains("Access-Control"), "{head}");
+        // The listed origin is allowed, exactly; others get no CORS headers.
+        let (_, head, _) = raw(
+            port,
+            b"GET /health HTTP/1.1\r\nOrigin: https://app.example\r\n\r\n",
+        );
+        assert!(
+            head.contains("Access-Control-Allow-Origin: https://app.example"),
+            "{head}"
+        );
+        let (_, head, _) = raw(
+            port,
+            b"GET /health HTTP/1.1\r\nOrigin: https://evil.example\r\n\r\n",
+        );
+        assert!(!head.contains("Access-Control"), "{head}");
+        // A preflight is answered from the route table.
+        let preflight = b"OPTIONS /orders/quote HTTP/1.1\r\nOrigin: https://app.example\r\nAccess-Control-Request-Method: POST\r\n\r\n";
+        let (status, head, _) = raw(port, preflight);
+        assert_eq!(status, 204, "{head}");
+        assert!(
+            head.contains("Access-Control-Allow-Methods: POST"),
+            "{head}"
+        );
+        assert!(head.contains("Access-Control-Allow-Headers: Content-Type, Authorization"));
+        let (status, _, _) = raw(port, b"OPTIONS /orders/quote HTTP/1.1\r\nOrigin: https://evil.example\r\nAccess-Control-Request-Method: POST\r\n\r\n");
+        assert_eq!(status, 405);
+        // The body limit comes from irq.toml.
+        let big = format!(
+            "POST /orders/quote HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 65\r\n\r\n{}",
+            "x".repeat(65)
+        );
+        assert_eq!(raw(port, big.as_bytes()).0, 413);
+    }
+    // Both servers answer the same.
+    let request = b"OPTIONS /products HTTP/1.1\r\nOrigin: https://app.example\r\nAccess-Control-Request-Method: GET\r\n\r\n";
+    assert_eq!(raw(dev.port, request), raw(built.port, request));
+    drop((built, dev));
+    let (_, audit) = json_of(&["web", "audit", app_s]);
+    let kinds: Vec<&str> = audit["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["cors_origins"]);
+    let _ = std::fs::remove_dir_all(&app);
+}

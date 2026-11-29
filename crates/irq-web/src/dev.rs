@@ -75,6 +75,13 @@ fn load(root: &Path) -> Result<Loaded, Vec<WebDiagnostic>> {
 
 /// Points requests at `path` and applies the migrations not applied yet.
 pub(crate) fn open_database(loaded: &Loaded, path: &Path) -> Result<(), Vec<WebDiagnostic>> {
+    let web = &loaded.app.web;
+    crate::http_runtime::__rt_configure(crate::http_runtime::__RtConfig {
+        max_body: web.max_body_bytes,
+        timeout_ms: web.timeout_ms,
+        max_connections: web.max_connections,
+        cors: web.cors.clone(),
+    });
     if !crate::needs_native(&loaded.app, &loaded.modules) {
         return Ok(());
     }

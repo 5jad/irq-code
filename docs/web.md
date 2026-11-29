@@ -402,6 +402,8 @@ file and line:
 | high | `write_without_where` | `UPDATE`/`DELETE` with no `WHERE` changes every row |
 | review | `public_write` | an `auth: none` route changes data. Sign-up is one: are the others meant to be public? |
 | review | `public_session` | a public route starts sessions (a login). There is no rate limit in the framework; limit attempts at the proxy |
+| review | `raised_limit` | a `[web]` limit is above its default |
+| review | `cors_origins` | browsers on these origins may call the API with the user's token |
 | review | `reads_secret` | a route reads a secret: check that its value never reaches a response or a log |
 | review | `row_chosen_by_url` | a route with `[id]` reads or changes a row with a single `WHERE` condition. If rows belong to users, add the owner (`AND owner = ?`) |
 
@@ -427,12 +429,38 @@ It prints an OpenAPI 3.1 document. Nothing in it is written by hand:
 
 ## What the server enforces
 
-- Headers up to 16 KiB (431), and a body up to 1 MiB (413). `Content-Length` is required
-  for a body; chunked bodies get 411.
-- A 10-second read and write timeout (408), and at most 256 concurrent connections (503).
+- Headers up to 16 KiB (431), and a body up to `max_body_bytes` (413). `Content-Length` is
+  required for a body; chunked bodies get 411.
+- A read and write timeout of `timeout_ms` (408), and at most `max_connections`
+  concurrent connections (503).
 - HTTP/1.0 and HTTP/1.1 only (505). Each response closes the connection.
 - No route gives 404. A known URL with another method gives 405 with `Allow`.
-- `X-Content-Type-Options: nosniff` and `Cache-Control: no-store` are sent on every response.
+- Every response carries `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`,
+  `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`,
+  `X-Frame-Options: DENY` and `Referrer-Policy: no-referrer`. An API answers JSON, so
+  nothing in it may run, be framed or leak a referrer.
+
+### Settings
+
+```toml
+[web]
+port = 8080
+max_body_bytes = 1048576      # 1 .. 64 MiB; default 1 MiB
+timeout_ms = 10000            # 100 .. 300000; default 10 s
+max_connections = 256         # 1 .. 65535; default 256
+cors = ["https://app.example"]
+```
+
+- **Defaults are the safe values**, and an unknown key is an error.
+- **`irq web audit` lists every limit raised above its default.**
+- **CORS is closed** unless `cors` lists origins, each exactly: a scheme and a host, no
+  `*` and no path.
+- **An allowed origin** gets `Access-Control-Allow-Origin` with its own value and
+  `Vary: Origin`.
+- **A preflight** (`OPTIONS` with `Access-Control-Request-Method`) is answered from the
+  route table without running a route. It returns 204 with the URL's methods and
+  `Content-Type, Authorization`.
+- **Any other origin** gets no CORS headers, so the browser blocks it.
 - Request state is isolated: IRQ values have no shared memory, and a trap affects only its
   own request.
 
