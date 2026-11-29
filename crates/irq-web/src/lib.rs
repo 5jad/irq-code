@@ -145,6 +145,39 @@ pub struct WebApp {
     pub postgres: Option<String>,
     /// The files of `static/`, served at `/static/...`.
     pub statics: Vec<statics::StaticFile>,
+    /// `[uploads]`: where files sent with forms are kept, and which.
+    pub uploads: UploadSettings,
+}
+
+/// `[uploads]` in irq.toml.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UploadSettings {
+    /// The folder (relative to where the server runs; to the app with `irq web dev`).
+    pub dir: String,
+    /// The largest request with files, in bytes.
+    pub max_bytes: usize,
+    /// Content types a file may have, read from its content.
+    pub types: Vec<String>,
+}
+
+/// File types `[uploads] types` may list (see `__rt_sniff`).
+pub const UPLOAD_TYPES: &[&str] = &[
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "application/pdf",
+    "text/plain",
+];
+
+impl Default for UploadSettings {
+    fn default() -> Self {
+        UploadSettings {
+            dir: "data/uploads".into(),
+            max_bytes: 10 * 1024 * 1024,
+            types: UPLOAD_TYPES[..4].iter().map(|t| t.to_string()).collect(),
+        }
+    }
 }
 
 /// One file of `db/migrations/`: `NNNN_<feature>_<what>.sql`. The feature owns
@@ -169,6 +202,7 @@ struct Manifest {
     web: WebSettings,
     http: Vec<String>,
     postgres: Option<String>,
+    uploads: UploadSettings,
 }
 
 /// `[web]` settings past the port. The defaults are the safe ones; `irq web
@@ -236,6 +270,7 @@ fn parse_manifest(text: &str) -> Result<Manifest, String> {
     let mut secrets: Vec<String> = Vec::new();
     let mut web = WebSettings::default();
     let mut http: Vec<String> = Vec::new();
+    let mut uploads = UploadSettings::default();
     let number = |value: &str, key: &str, low: u64, high: u64| -> Result<u64, String> {
         value
             .parse::<u64>()
@@ -249,7 +284,7 @@ fn parse_manifest(text: &str) -> Result<Manifest, String> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if let Some(t) = ["package", "web", "database", "secrets", "http"]
+        if let Some(t) = ["package", "web", "database", "secrets", "http", "uploads"]
             .into_iter()
             .find(|t| line == format!("[{t}]"))
         {
@@ -350,6 +385,35 @@ fn parse_manifest(text: &str) -> Result<Manifest, String> {
                 }
                 http = hosts.iter().map(|h| h.to_ascii_lowercase()).collect();
             }
+            ("uploads", "dir") => {
+                uploads.dir = value
+                    .strip_prefix('"')
+                    .and_then(|v| v.strip_suffix('"'))
+                    .filter(|v| !v.is_empty() && !v.contains(['"', '\\']))
+                    .ok_or_else(|| {
+                        format!("irq.toml line {at}: `dir` must be a quoted folder path")
+                    })?
+                    .to_owned();
+            }
+            ("uploads", "max_bytes") => {
+                uploads.max_bytes = number(value, key, 1, 1024 * 1024 * 1024)
+                    .map_err(|m| format!("irq.toml line {at}: {m}"))?
+                    as usize;
+            }
+            ("uploads", "types") => {
+                let types = string_list(value).ok_or_else(|| {
+                    format!(
+                        "irq.toml line {at}: `types` is a list: [\"image/png\", \"image/jpeg\"]"
+                    )
+                })?;
+                if let Some(bad) = types.iter().find(|t| !UPLOAD_TYPES.contains(&t.as_str())) {
+                    return Err(format!(
+                        "irq.toml line {at}: {bad:?} is not a type uploads can have; the types are {}",
+                        UPLOAD_TYPES.join(", ")
+                    ));
+                }
+                uploads.types = types;
+            }
             ("web", "max_body_bytes") => {
                 web.max_body_bytes = number(value, key, 1, 64 * 1024 * 1024)
                     .map_err(|m| format!("irq.toml line {at}: {m}"))?
@@ -416,6 +480,7 @@ fn parse_manifest(text: &str) -> Result<Manifest, String> {
         web,
         http,
         postgres,
+        uploads,
     })
 }
 
@@ -599,6 +664,7 @@ pub fn load(root: &Path) -> Result<WebApp, Vec<WebDiagnostic>> {
         web,
         http,
         postgres,
+        uploads,
     } = parse_manifest(&manifest)
         .map_err(|m| vec![WebDiagnostic::web(Some("irq.toml".into()), None, m)])?;
     let app_dir = Path::new("app");
@@ -730,6 +796,7 @@ pub fn load(root: &Path) -> Result<WebApp, Vec<WebDiagnostic>> {
         http,
         postgres,
         statics,
+        uploads,
     };
     // Every SQL literal, prepared against the schema the migrations build.
     let schema = database::build_schema(&app.migrations)?;
@@ -1188,7 +1255,8 @@ fn build_feature(
         {
             let mut inputs = Vec::new();
             let order = [
-                "path", "query", "payload", "user", "clock", "env", "secrets", "http", "db",
+                "path", "query", "payload", "user", "clock", "env", "secrets", "http", "uploads",
+                "db",
             ];
             let mut last = 0;
             for p in &f.parameters {
@@ -1240,13 +1308,14 @@ fn build_feature(
                     "db" => ("Db", Input::Capability("Db".into())),
                     "secrets" => ("Secrets", Input::Capability("Secrets".into())),
                     "http" => ("Http", Input::Capability("Http".into())),
+                    "uploads" => ("Uploads", Input::Capability("Uploads".into())),
                     "user" => ("CurrentUser", Input::Capability("CurrentUser".into())),
                     other => {
                         problems.push(WebDiagnostic::web(
                             Some(relative.clone()),
                             Some(f.line),
                             format!(
-                                "`{}` parameter `{other}`: a route takes `path: Path`, `query: Query`, `payload: Payload`, `user: CurrentUser`, `clock: Clock`, `env: Env`, `secrets: Secrets`, `http: Http` and `db: Db`, in that order",
+                                "`{}` parameter `{other}`: a route takes `path: Path`, `query: Query`, `payload: Payload`, `user: CurrentUser`, `clock: Clock`, `env: Env`, `secrets: Secrets`, `http: Http`, `uploads: Uploads` and `db: Db`, in that order",
                                 f.name
                             ),
                         ));
@@ -1259,7 +1328,7 @@ fn build_feature(
                         Some(relative.clone()),
                         Some(f.line),
                         format!(
-                            "`{}`: parameters go in the order path, query, payload, user, clock, env, secrets, http, db",
+                            "`{}`: parameters go in the order path, query, payload, user, clock, env, secrets, http, uploads, db",
                             f.name
                         ),
                     ));
@@ -1627,6 +1696,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn uploads_settings_are_checked() {
+        let parsed = parse_manifest(
+            "[package]\nname = \"a\"\n[uploads]\ndir = \"files\"\nmax_bytes = 2048\ntypes = [\"image/png\", \"application/pdf\"]\n",
+        )
+        .unwrap();
+        assert_eq!(
+            parsed.uploads,
+            UploadSettings {
+                dir: "files".into(),
+                max_bytes: 2048,
+                types: vec!["image/png".into(), "application/pdf".into()],
+            }
+        );
+        for bad in [
+            "types = [\"text/html\"]",
+            "types = [\"image/svg+xml\"]",
+            "max_bytes = 0",
+            "dir = \"\"",
+            "folder = \"x\"",
+        ] {
+            assert!(
+                parse_manifest(&format!("[package]\nname = \"a\"\n[uploads]\n{bad}\n")).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
     fn manifest_is_strict() {
         let m = |name: &str, port, database: Option<&str>| Manifest {
             name: name.into(),
@@ -1636,6 +1733,7 @@ mod tests {
             web: WebSettings::default(),
             http: Vec::new(),
             postgres: None,
+            uploads: UploadSettings::default(),
         };
         assert_eq!(
             parse_manifest("[package]\nname = \"shop\"\n"),

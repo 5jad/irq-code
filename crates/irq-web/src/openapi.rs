@@ -43,6 +43,7 @@ impl<'m> Schemas<'m> {
             Type::U64 => "{\"type\":\"integer\",\"minimum\":0}".into(),
             Type::Bool => "{\"type\":\"boolean\"}".into(),
             Type::Str => "{\"type\":\"string\"}".into(),
+            Type::Upload => "{\"type\":\"string\",\"format\":\"binary\"}".into(),
             Type::List(inner) => format!(
                 "{{\"type\":\"array\",\"items\":{}}}",
                 self.of(module, inner)
@@ -219,16 +220,38 @@ pub fn openapi_json(app: &WebApp, modules: &[Module]) -> String {
                 Input::Payload(_) => {
                     let fields = route_struct(module, route, "Payload").to_vec();
                     let schema = schemas.object(module, &fields);
-                    // A Payload of scalars also comes from HTML forms.
+                    // A Payload of scalars also comes from HTML forms; one with
+                    // files comes only as a form with files.
+                    let files = matches!(input, Input::Payload(d) if crate::dev::takes_files(d));
                     let form = match input {
-                        Input::Payload(declared) if crate::dev::form_fields(declared) => format!(
-                            ",\"application/x-www-form-urlencoded\":{{\"schema\":{schema}}}"
-                        ),
+                        Input::Payload(declared) if crate::dev::form_fields(declared) && !files => {
+                            format!(
+                                ",\"application/x-www-form-urlencoded\":{{\"schema\":{schema}}}"
+                            )
+                        }
                         _ => String::new(),
                     };
-                    body = Some(format!(
-                        "{{\"required\":true,\"content\":{{\"application/json\":{{\"schema\":{schema}}}{form}}}}}"
-                    ));
+                    body = Some(if files {
+                        format!(
+                            "{{\"required\":true,\"content\":{{\"multipart/form-data\":{{\"schema\":{schema}}}}}}}"
+                        )
+                    } else {
+                        format!(
+                            "{{\"required\":true,\"content\":{{\"application/json\":{{\"schema\":{schema}}}{form}}}}}"
+                        )
+                    });
+                    if files {
+                        respond(
+                            413,
+                            "the form is larger than `[uploads] max_bytes`".into(),
+                            Some(ERROR.into()),
+                        );
+                        respond(
+                            415,
+                            "not multipart/form-data, or a file of a type `[uploads] types` does not allow (`field` says which)".into(),
+                            Some(ERROR.into()),
+                        );
+                    }
                     respond(
                         400,
                         "the body is not valid JSON of this shape (`field` says where)".into(),
@@ -245,6 +268,7 @@ pub fn openapi_json(app: &WebApp, modules: &[Module]) -> String {
         }
         let output = output_type(module, route);
         let mut page = false;
+        let mut download = false;
         if output == Type::Unit {
             respond(204, "done".into(), None);
         } else if output == Type::Html {
@@ -252,6 +276,9 @@ pub fn openapi_json(app: &WebApp, modules: &[Module]) -> String {
             respond(200, "an HTML page".into(), None);
         } else if output == Type::Redirect {
             respond(303, "a redirect within the app (Location)".into(), None);
+        } else if output == Type::Download {
+            download = true;
+            respond(200, "a stored file".into(), None);
         } else {
             respond(200, "success".into(), Some(schemas.of(module, &output)));
         }
@@ -304,7 +331,12 @@ pub fn openapi_json(app: &WebApp, modules: &[Module]) -> String {
         let responses: Vec<String> = responses
             .into_iter()
             .map(|(code, (why, schema))| {
-                let body = if code == 200 && page {
+                let body = if code == 200 && download {
+                    format!(
+                        "{{\"description\":{},\"content\":{{\"application/octet-stream\":{{\"schema\":{{\"type\":\"string\",\"format\":\"binary\"}}}}}}}}",
+                        s(&why.join("; "))
+                    )
+                } else if code == 200 && page {
                     format!(
                         "{{\"description\":{},\"content\":{{\"text/html\":{{\"schema\":{{\"type\":\"string\"}}}}}}}}",
                         s(&why.join("; "))

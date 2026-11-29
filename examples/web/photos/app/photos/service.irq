@@ -1,0 +1,29 @@
+pub fn mine(db: Db, owner: i64) -> list<Photo> | err(DbError)
+  reads: db
+  body:
+    let found: list<Photo> = try query(db, "SELECT id, title, file, name, type, size FROM photos WHERE owner = ? ORDER BY id", [owner])
+    return ok(found)
+
+pub fn find(db: Db, id: i64) -> Photo | err(NotFound, DbError)
+  reads: db
+  body:
+    let found: Photo = try query_one(db, "SELECT id, title, file, name, type, size FROM photos WHERE id = ?", [id])
+    return ok(found)
+
+# Keeps the file and records it. Both happen only if the request succeeds.
+pub fn add(db: Db, uploads: Uploads, owner: i64, t: str, f: Upload) -> Photo | err(DbError)
+  writes: db, uploads
+  body:
+    let file: str = save_upload(uploads, f)
+    let id: i64 = try insert(db, "INSERT INTO photos (owner, title, file, name, type, size) VALUES (?, ?, ?, ?, ?, ?)", [owner, t, file, upload_name(f), upload_type(f), upload_size(f)])
+    return ok(Photo(id: id, title: t, file: file, name: upload_name(f), type: upload_type(f), size: upload_size(f)))
+
+# Only the owner removes a photo; another user's photo is not found.
+pub fn remove_photo(db: Db, uploads: Uploads, owner: i64, id: i64) -> () | err(NotFound, DbError)
+  reads: db
+  writes: db, uploads
+  body:
+    let photo: Photo = try query_one(db, "SELECT id, title, file, name, type, size FROM photos WHERE id = ? AND owner = ?", [id, owner])
+    let gone: u64 = try execute(db, "DELETE FROM photos WHERE id = ?", [id])
+    try delete_upload(uploads, photo.file)
+    return ok(())

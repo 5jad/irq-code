@@ -843,6 +843,10 @@ impl<'m, 'h> Machine<'m, 'h> {
                     .unwrap_or_default(),
             )],
             "http_get" => vec![DbValue::Text(text(&values[1]))],
+            "upload_name" | "upload_type" | "upload_size" => vec![DbValue::Text(text(&values[0]))],
+            "save_upload" | "download" | "delete_upload" => {
+                vec![DbValue::Text(text(&values[1]))]
+            }
             "http_post" => vec![
                 DbValue::Text(text(&values[1])),
                 DbValue::Text(text(&values[2])),
@@ -857,9 +861,11 @@ impl<'m, 'h> Machine<'m, 'h> {
         let error = match name {
             "start_session" | "end_session" => Some("DbError"),
             "http_get" | "http_post" => Some("HttpError"),
+            "download" | "delete_upload" => Some("NotFound"),
             _ => None,
         };
         Some(match host.native(name, &args) {
+            Ok(DbValue::Int(n)) if name == "upload_size" => Ok(Ok(Value::Int(i128::from(n)))),
             Ok(DbValue::Text(s)) => Ok(Ok(Value::Str(s))),
             Ok(DbValue::Int(n)) => Ok(Ok(Value::Bool(n != 0))),
             Ok(DbValue::Null) => Ok(Ok(Value::Unit)),

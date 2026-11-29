@@ -426,6 +426,7 @@ fn __rt_serve(stream: &mut std::net::TcpStream, router: &__RtRouter) -> (String,
     let (method, target) = (parts[0].to_string(), parts[1].to_string());
     let mut length: usize = 0;
     let mut media = String::new();
+    let mut content_type = String::new();
     let mut has_content_type = false;
     let mut bearer: Option<String> = None;
     let mut origin: Option<String> = None;
@@ -448,6 +449,7 @@ fn __rt_serve(stream: &mut std::net::TcpStream, router: &__RtRouter) -> (String,
             "transfer-encoding" => return __rt_fail(stream, 411, "LengthRequired"),
             "content-type" => {
                 has_content_type = true;
+                content_type = value.to_string();
                 media = value
                     .split(';')
                     .next()
@@ -477,7 +479,14 @@ fn __rt_serve(stream: &mut std::net::TcpStream, router: &__RtRouter) -> (String,
             _ => {}
         }
     }
-    if length > config.max_body {
+    // A form with files may be as large as `[uploads] max_bytes`.
+    let uploads = __rt_uploads();
+    let multipart = media == "multipart/form-data";
+    let limit = match (&uploads, multipart) {
+        (Some(u), true) => u.max_bytes.max(config.max_body),
+        _ => config.max_body,
+    };
+    if length > limit {
         return __rt_fail(stream, 413, "PayloadTooLarge");
     }
     let mut body: Vec<u8> = buf[head_end + 4..].to_vec();
@@ -489,9 +498,24 @@ fn __rt_serve(stream: &mut std::net::TcpStream, router: &__RtRouter) -> (String,
         }
     }
     body.truncate(length);
-    let body = match String::from_utf8(body) {
-        Ok(body) => body,
-        Err(_) => return __rt_fail(stream, 400, "InvalidData"),
+    __rt_uploads_finish(false);
+    let body = if multipart {
+        let Some(config) = &uploads else {
+            return __rt_fail(stream, 415, "UnsupportedMediaType");
+        };
+        match __rt_multipart(&body, &content_type, config) {
+            Ok(fields) => __rt_form_encode(&fields),
+            Err((status, name, field)) => {
+                __rt_uploads_finish(false);
+                __rt_write(stream, &__RtResponse::error(status, name, field.as_deref()));
+                return (String::new(), String::new(), status);
+            }
+        }
+    } else {
+        match String::from_utf8(body) {
+            Ok(body) => body,
+            Err(_) => return __rt_fail(stream, 400, "InvalidData"),
+        }
     };
     // No Content-Type with an empty body is fine; a body must say it is JSON.
     let media = if !has_content_type && body.is_empty() {
@@ -556,6 +580,8 @@ fn __rt_serve(stream: &mut std::net::TcpStream, router: &__RtRouter) -> (String,
             .headers
             .retain(|(n, _)| n == "ETag" || n == "Cache-Control");
     }
+    // Saves happen before the answer, so the next request finds the file.
+    __rt_uploads_finish(response.status < 400);
     __rt_write_as(stream, &response, method == "HEAD");
     (method, path, response.status)
 }
@@ -659,23 +685,24 @@ pub(crate) fn __rt_listen(host: &str, port: u16, router: std::sync::Arc<__RtRout
     }
 }
 
-/// `[--port N] [--host ADDRESS]`, then serve.
+/// `[--port N] [--host ADDRESS] [--uploads DIR]`, then serve.
 pub(crate) fn __rt_main(default_port: u16, router: std::sync::Arc<__RtRouter>) {
     let (host, port, _) = __rt_args(default_port, false);
     __rt_listen(&host, port, router);
 }
 
-/// The server's options: `[--port N] [--host ADDRESS]`, and `[--db PATH]` when
-/// the app has a database. Returns (host, port, database path).
+/// The server's options: `[--port N] [--host ADDRESS] [--uploads DIR]`, and
+/// `[--db PATH]` when the app has a database. Returns (host, port, database
+/// path); `--uploads` replaces the uploads folder at once.
 pub(crate) fn __rt_args(default_port: u16, database: bool) -> (String, u16, Option<String>) {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut port = default_port;
     let mut host = String::from("127.0.0.1");
     let mut db = None;
     let usage = if database {
-        "usage: [--port N] [--host ADDRESS] [--db PATH]"
+        "usage: [--port N] [--host ADDRESS] [--db PATH] [--uploads DIR]"
     } else {
-        "usage: [--port N] [--host ADDRESS]"
+        "usage: [--port N] [--host ADDRESS] [--uploads DIR]"
     };
     let mut i = 0;
     while i < args.len() {
@@ -688,6 +715,12 @@ pub(crate) fn __rt_args(default_port: u16, database: bool) -> (String, u16, Opti
             }
             ("--host", Some(h)) => host = h.clone(),
             ("--db", Some(path)) if database => db = Some(path.clone()),
+            // Only an app that takes files has an uploads folder.
+            ("--uploads", Some(dir)) => {
+                if let Some(c) = __rt_uploads() {
+                    __rt_set_uploads(dir, c.max_bytes, c.types.clone());
+                }
+            }
             _ => {
                 eprintln!("{usage}");
                 std::process::exit(2);
@@ -707,4 +740,472 @@ pub(crate) fn __rt_form(body: &str) -> Option<Vec<(String, String)>> {
         pairs.push((__rt_decode(k, true)?, __rt_decode(v, true)?));
     }
     Some(pairs)
+}
+
+// ---------------------------------------------------------------- uploads
+//
+// A form with files (`multipart/form-data`) is read here, before any route
+// runs. Each file goes to `<uploads>/.incoming/` under a random name and is
+// known only to this request, by a handle the route's `Upload` field holds: a
+// text field cannot pose as a file. A file's type is read from its first
+// bytes, never from what the browser says, and must be one irq.toml allows.
+// `save_upload` and `delete_upload` take effect only when the request
+// succeeds (a status below 400), like a database transaction; files nobody
+// saved are deleted once the answer is sent.
+
+/// `[uploads]` in irq.toml.
+pub(crate) struct __RtUploadConfig {
+    pub(crate) dir: std::path::PathBuf,
+    /// The largest request with files, in bytes.
+    pub(crate) max_bytes: usize,
+    /// The content types a file may have (from its content).
+    pub(crate) types: Vec<String>,
+}
+
+static __RT_UPLOADS: std::sync::Mutex<Option<std::sync::Arc<__RtUploadConfig>>> =
+    std::sync::Mutex::new(None);
+
+#[allow(dead_code)]
+pub(crate) fn __rt_set_uploads(dir: &str, max_bytes: usize, types: Vec<String>) {
+    // The folder is made when the first file arrives.
+    let dir = std::path::PathBuf::from(dir);
+    *__RT_UPLOADS.lock().unwrap_or_else(|e| e.into_inner()) =
+        Some(std::sync::Arc::new(__RtUploadConfig {
+            dir,
+            max_bytes,
+            types,
+        }));
+}
+
+fn __rt_uploads() -> Option<std::sync::Arc<__RtUploadConfig>> {
+    __RT_UPLOADS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+struct __RtIncoming {
+    handle: String,
+    path: std::path::PathBuf,
+    name: String,
+    kind: &'static str,
+    extension: &'static str,
+    size: u64,
+}
+
+enum __RtUploadChange {
+    Save(std::path::PathBuf, std::path::PathBuf),
+    Delete(std::path::PathBuf),
+}
+
+thread_local! {
+    static __RT_INCOMING: std::cell::RefCell<Vec<__RtIncoming>> = const { std::cell::RefCell::new(Vec::new()) };
+    static __RT_CHANGES: std::cell::RefCell<Vec<__RtUploadChange>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// 128 random bits as hex, from the standard library's OS-seeded hasher keys.
+fn __rt_random_hex() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let mut out = String::new();
+    for part in 0..2u64 {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u128(nanos);
+        h.write_u64(n);
+        h.write_u64(part);
+        out.push_str(&format!("{:016x}", h.finish()));
+    }
+    out
+}
+
+/// A file's type from its content: (content type, extension).
+fn __rt_sniff(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]) {
+        Some(("image/png", "png"))
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some(("image/jpeg", "jpg"))
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some(("image/gif", "gif"))
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some(("image/webp", "webp"))
+    } else if bytes.starts_with(b"%PDF-") {
+        Some(("application/pdf", "pdf"))
+    } else if std::str::from_utf8(bytes).is_ok_and(|text| {
+        !text.is_empty()
+            && !text
+                .chars()
+                .any(|c| c.is_control() && c != '\n' && c != '\r' && c != '\t')
+    }) {
+        Some(("text/plain", "txt"))
+    } else {
+        None
+    }
+}
+
+fn __rt_type_of_extension(extension: &str) -> Option<&'static str> {
+    Some(match extension {
+        "png" => "image/png",
+        "jpg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "pdf" => "application/pdf",
+        "txt" => "text/plain; charset=utf-8",
+        _ => return None,
+    })
+}
+
+/// The name the browser gave, made safe to show: no folders, no control
+/// characters, at most 255 characters.
+fn __rt_file_name(raw: &str) -> String {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or("");
+    let clean: String = base
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(255)
+        .collect::<String>()
+        .trim()
+        .to_string();
+    if clean.is_empty() || clean == "." || clean == ".." {
+        "file".to_string()
+    } else {
+        clean
+    }
+}
+
+/// `form-data; name="x"; filename="y"` → (name, filename).
+fn __rt_disposition(value: &str) -> Option<(String, Option<String>)> {
+    let mut parts = value.split(';');
+    if !parts.next()?.trim().eq_ignore_ascii_case("form-data") {
+        return None;
+    }
+    let mut name = None;
+    let mut file = None;
+    for part in parts {
+        let (key, raw) = part.trim().split_once('=')?;
+        let text = raw
+            .trim()
+            .strip_prefix('"')
+            .and_then(|r| r.strip_suffix('"'))
+            .unwrap_or(raw.trim())
+            .replace("%22", "\"");
+        match key.trim().to_ascii_lowercase().as_str() {
+            "name" => name = Some(text),
+            "filename" => file = Some(text),
+            _ => {}
+        }
+    }
+    Some((name.filter(|n| !n.is_empty())?, file))
+}
+
+fn __rt_find(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    (from..=haystack.len() - needle.len()).find(|&i| &haystack[i..i + needle.len()] == needle)
+}
+
+/// Reads a `multipart/form-data` body: text fields as they are, each file
+/// stored under `.incoming/` and named by its handle. An error is
+/// (status, error name, field).
+fn __rt_multipart(
+    body: &[u8],
+    content_type: &str,
+    config: &__RtUploadConfig,
+) -> Result<Vec<(String, String)>, (u16, &'static str, Option<String>)> {
+    let bad = || (400, "InvalidData", None);
+    let boundary = content_type
+        .split(';')
+        .skip(1)
+        .find_map(|p| {
+            let (k, v) = p.trim().split_once('=')?;
+            k.trim()
+                .eq_ignore_ascii_case("boundary")
+                .then(|| v.trim().trim_matches('"').to_string())
+        })
+        .filter(|b| !b.is_empty() && b.len() <= 70)
+        .ok_or_else(bad)?;
+    let delimiter = format!("--{boundary}").into_bytes();
+    let mut at = __rt_find(body, &delimiter, 0).ok_or_else(bad)? + delimiter.len();
+    let next = format!("\r\n--{boundary}").into_bytes();
+    let mut fields = Vec::new();
+    loop {
+        if body[at..].starts_with(b"--") {
+            return Ok(fields);
+        }
+        if !body[at..].starts_with(b"\r\n") {
+            return Err(bad());
+        }
+        at += 2;
+        let head_end = __rt_find(body, b"\r\n\r\n", at).ok_or_else(bad)?;
+        let head = std::str::from_utf8(&body[at..head_end]).map_err(|_| bad())?;
+        let content_start = head_end + 4;
+        let content_end = __rt_find(body, &next, content_start).ok_or_else(bad)?;
+        let content = &body[content_start..content_end];
+        at = content_end + next.len();
+        if fields.len() >= 100 {
+            return Err(bad());
+        }
+        let disposition = head
+            .split("\r\n")
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.trim()
+                    .eq_ignore_ascii_case("content-disposition")
+                    .then(|| value.trim().to_string())
+            })
+            .ok_or_else(bad)?;
+        let (name, file) = __rt_disposition(&disposition).ok_or_else(bad)?;
+        match file {
+            None => {
+                let text = std::str::from_utf8(content)
+                    .map_err(|_| (400, "InvalidData", Some(name.clone())))?;
+                fields.push((name, text.to_string()));
+            }
+            // An empty file input sends a part with no name and no bytes: no file.
+            Some(file) if file.is_empty() && content.is_empty() => {}
+            Some(file) => {
+                let handle = __rt_accept_file(&name, &file, content, config)?;
+                fields.push((name, handle));
+            }
+        }
+    }
+}
+
+/// Keeps one file of this request under `.incoming/` and returns its handle,
+/// if its content is a type irq.toml allows.
+fn __rt_accept_file(
+    field: &str,
+    file: &str,
+    content: &[u8],
+    config: &__RtUploadConfig,
+) -> Result<String, (u16, &'static str, Option<String>)> {
+    let (kind, extension) = __rt_sniff(content)
+        .filter(|(kind, _)| config.types.iter().any(|t| t == kind))
+        .ok_or((415, "UnsupportedFileType", Some(field.to_string())))?;
+    let handle = __rt_random_hex();
+    let path = config.dir.join(".incoming").join(&handle);
+    std::fs::create_dir_all(config.dir.join(".incoming"))
+        .and_then(|()| std::fs::write(&path, content))
+        .map_err(|_| (500, "UploadFailed", None))?;
+    __RT_INCOMING.with(|list| {
+        list.borrow_mut().push(__RtIncoming {
+            handle: handle.clone(),
+            path,
+            name: __rt_file_name(file),
+            kind,
+            extension,
+            size: content.len() as u64,
+        })
+    });
+    Ok(handle)
+}
+
+/// A form with files, given as its parts rather than as bytes (`irq web
+/// test`): the body the routes decode, or the error a server would answer.
+#[allow(dead_code)]
+pub(crate) fn __rt_accept_form(
+    texts: &[(String, String)],
+    files: &[(String, String, Vec<u8>)],
+) -> Result<String, __RtResponse> {
+    __rt_uploads_finish(false);
+    let Some(config) = __rt_uploads() else {
+        return Err(__RtResponse::error(415, "UnsupportedMediaType", None));
+    };
+    let mut fields = texts.to_vec();
+    for (field, file, content) in files {
+        match __rt_accept_file(field, file, content, &config) {
+            Ok(handle) => fields.push((field.clone(), handle)),
+            Err((status, name, at)) => {
+                __rt_uploads_finish(false);
+                return Err(__RtResponse::error(status, name, at.as_deref()));
+            }
+        }
+    }
+    Ok(__rt_form_encode(&fields))
+}
+
+/// The end of a request that `__rt_serve` did not read (`irq web test`).
+#[allow(dead_code)]
+pub(crate) fn __rt_uploads_done(success: bool) {
+    __rt_uploads_finish(success);
+}
+
+/// `application/x-www-form-urlencoded` text of the fields: what the routes
+/// decode, with each file field holding its handle.
+fn __rt_form_encode(fields: &[(String, String)]) -> String {
+    let encode = |s: &str| {
+        let mut out = String::new();
+        for b in s.bytes() {
+            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                out.push(b as char);
+            } else {
+                out.push_str(&format!("%{b:02X}"));
+            }
+        }
+        out
+    };
+    fields
+        .iter()
+        .map(|(k, v)| format!("{}={}", encode(k), encode(v)))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+fn __rt_incoming<T>(handle: &str, read: impl FnOnce(&__RtIncoming) -> T) -> Option<T> {
+    __RT_INCOMING.with(|list| list.borrow().iter().find(|f| f.handle == handle).map(read))
+}
+
+/// Whether `handle` names a file of this request (an `Upload` field's value).
+#[allow(dead_code)]
+pub(crate) fn __rt_upload_known(handle: &str) -> bool {
+    __rt_incoming(handle, |_| ()).is_some()
+}
+
+#[allow(dead_code)]
+pub(crate) fn __rt_upload_name(handle: &str) -> String {
+    __rt_incoming(handle, |f| f.name.clone()).unwrap_or_default()
+}
+
+#[allow(dead_code)]
+pub(crate) fn __rt_upload_type(handle: &str) -> String {
+    __rt_incoming(handle, |f| f.kind.to_string()).unwrap_or_default()
+}
+
+#[allow(dead_code)]
+pub(crate) fn __rt_upload_size(handle: &str) -> u64 {
+    __rt_incoming(handle, |f| f.size).unwrap_or(0)
+}
+
+/// The id a saved file will have: 32 hex digits and its extension. The file
+/// is moved in place when the request succeeds.
+#[allow(dead_code)]
+pub(crate) fn __rt_upload_save(handle: &str) -> String {
+    let Some(config) = __rt_uploads() else {
+        return String::new();
+    };
+    let Some((from, extension)) = __rt_incoming(handle, |f| (f.path.clone(), f.extension)) else {
+        return String::new();
+    };
+    let id = format!("{}.{extension}", __rt_random_hex());
+    let to = config.dir.join(&id);
+    __RT_CHANGES.with(|c| c.borrow_mut().push(__RtUploadChange::Save(from, to)));
+    id
+}
+
+/// An id as `save_upload` makes them; anything else names no file.
+fn __rt_upload_id_ok(id: &str) -> bool {
+    match id.split_once('.') {
+        Some((hex, extension)) => {
+            hex.len() == 32
+                && hex.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
+                && __rt_type_of_extension(extension).is_some()
+        }
+        None => false,
+    }
+}
+
+/// Where a stored file's bytes are now: the folder, or a file this request saved.
+fn __rt_upload_source(id: &str) -> Option<std::path::PathBuf> {
+    if !__rt_upload_id_ok(id) {
+        return None;
+    }
+    let config = __rt_uploads()?;
+    let path = config.dir.join(id);
+    let pending = __RT_CHANGES.with(|c| {
+        let mut found = None;
+        for change in c.borrow().iter() {
+            match change {
+                __RtUploadChange::Save(from, to) if *to == path => found = Some(Some(from.clone())),
+                __RtUploadChange::Delete(gone) if *gone == path => found = Some(None),
+                _ => {}
+            }
+        }
+        found
+    });
+    match pending {
+        Some(source) => source,
+        None => path.is_file().then_some(path),
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn __rt_upload_exists(id: &str) -> bool {
+    __rt_upload_source(id).is_some()
+}
+
+#[allow(dead_code)]
+pub(crate) fn __rt_upload_delete(id: &str) -> bool {
+    if __rt_upload_source(id).is_none() {
+        return false;
+    }
+    if let Some(config) = __rt_uploads() {
+        let path = config.dir.join(id);
+        __RT_CHANGES.with(|c| c.borrow_mut().push(__RtUploadChange::Delete(path)));
+    }
+    true
+}
+
+/// A route's `Download`: the stored file. Images and plain text show in the
+/// browser; anything else (a PDF) is saved as a file. Nothing in it can run.
+#[allow(dead_code)]
+pub(crate) fn __rt_upload_response(id: &str) -> __RtResponse {
+    let extension = id.rsplit('.').next().unwrap_or("");
+    let (Some(path), Some(kind)) = (__rt_upload_source(id), __rt_type_of_extension(extension))
+    else {
+        return __RtResponse::error(404, "NotFound", None);
+    };
+    let Ok(bytes) = std::fs::read(&path) else {
+        return __RtResponse::error(404, "NotFound", None);
+    };
+    let inline = kind.starts_with("image/") || kind.starts_with("text/plain");
+    __RtResponse {
+        status: 200,
+        body: String::new(),
+        allow: None,
+        headers: vec![
+            ("Content-Type".into(), kind.into()),
+            (
+                "Content-Disposition".into(),
+                format!(
+                    "{}; filename=\"{id}\"",
+                    if inline { "inline" } else { "attachment" }
+                ),
+            ),
+            ("Cache-Control".into(), "private, no-cache".into()),
+            (
+                "Content-Security-Policy".into(),
+                "default-src 'none'; frame-ancestors 'none'; sandbox".into(),
+            ),
+        ],
+        bytes: Some(std::sync::Arc::new(bytes)),
+    }
+}
+
+/// After the answer: a success applies this request's saves and deletes; then
+/// files nobody saved are removed.
+fn __rt_uploads_finish(success: bool) {
+    let changes = __RT_CHANGES.with(|c| std::mem::take(&mut *c.borrow_mut()));
+    if success {
+        for change in changes {
+            match change {
+                __RtUploadChange::Save(from, to) => {
+                    if std::fs::rename(&from, &to).is_err() {
+                        let _ = std::fs::copy(&from, &to);
+                    }
+                }
+                __RtUploadChange::Delete(path) => {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+        }
+    }
+    let incoming = __RT_INCOMING.with(|list| std::mem::take(&mut *list.borrow_mut()));
+    for file in incoming {
+        let _ = std::fs::remove_file(file.path);
+    }
 }

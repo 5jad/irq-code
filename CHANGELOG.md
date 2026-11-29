@@ -5,6 +5,16 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **File uploads and downloads:** a `Payload` field of type `Upload` takes a file from a
+  `multipart/form-data` form; `save_upload`, `download`, `delete_upload` and
+  `upload_name`/`upload_type`/`upload_size` work with the `Uploads` capability. A file's
+  type is read from its content and must be one `[uploads] types` allows; a handle
+  cannot be typed in; saves and deletes take effect only when the request succeeds;
+  `[uploads] max_bytes` caps a form; `Download` answers with the file's type,
+  `nosniff` and a sandbox policy. Both servers take `--uploads DIR`. `tests.http.toml`
+  cases send files with `files`. OpenAPI describes multipart bodies and binary answers;
+  `irq web audit` lists routes that take files. Example: `examples/web/photos`.
+
 - **Static files, stylesheets and scripts:** an app's `static/` folder is served at
   `/static/...` with a fixed type per extension, an `ETag` and `304`, and is carried inside
   a built server. `stylesheet("/static/x.css")` and `script("/static/x.js")` add them to a

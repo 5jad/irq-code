@@ -146,6 +146,10 @@ names, a map written in place, `{}` for none), `fragment([..])`, `page(title, [b
 page; returning `Redirect` answers 303: `redirect("/path")`, `sign_in("/path", token)` (sets
 the session cookie), `sign_out("/")`. A `Payload` of scalars also accepts HTML forms.
 Never use `trusted_html` with user text. `Html` cannot be a struct field.
+Files: a `Payload` field `file: Upload` (form with files); route takes `uploads: Uploads`;
+`save_upload(uploads, f) -> str` (id; `writes: uploads`), `upload_name/upload_type/upload_size(f)`,
+`download(uploads, id) -> Download | err(NotFound)` (`reads: uploads`, a route's answer),
+`delete_upload(uploads, id) -> () | err(NotFound)`. Keep the id (`str`) in the database.
 
 ## JSON
 `encode_json(v) -> str` writes any value. `decode_json(text)` reads the type the context

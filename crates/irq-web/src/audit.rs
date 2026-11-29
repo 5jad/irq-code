@@ -203,6 +203,24 @@ pub fn audit(app: &WebApp, modules: &[Module]) -> Audit {
             }
         }
         let public_route = route.auth == "none";
+        let takes_files = route.inputs.iter().any(
+            |(_, input)| matches!(input, crate::Input::Payload(fields) if crate::dev::takes_files(fields)),
+        );
+        if takes_files {
+            findings.push(Finding {
+                level: if public_route { "review" } else { "info" },
+                kind: "accepts_files",
+                route: Some(label.clone()),
+                file: route.file.clone(),
+                line: Some(route.line),
+                message: format!(
+                    "{} files of the types [uploads] allows ({}), up to {} bytes a request: who may fill the disk, and does anything delete them?",
+                    if public_route { "anyone may send" } else { "signed-in users send" },
+                    app.uploads.types.join(", "),
+                    app.uploads.max_bytes
+                ),
+            });
+        }
         if public_route && route.writes_db {
             findings.push(Finding {
                 level: "review",

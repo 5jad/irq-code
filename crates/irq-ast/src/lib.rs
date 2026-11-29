@@ -619,6 +619,12 @@ pub const INTRINSICS: &[(&str, &[&str])] = &[
     ("trusted_html", &[]),
     ("stylesheet", &[]),
     ("script", &[]),
+    ("upload_name", &[]),
+    ("upload_type", &[]),
+    ("upload_size", &[]),
+    ("save_upload", &[]),
+    ("download", &["NotFound"]),
+    ("delete_upload", &["NotFound"]),
     ("redirect", &[]),
     ("sign_in", &[]),
     ("sign_out", &[]),
@@ -768,6 +774,21 @@ pub fn html_attribute(name: &str) -> bool {
         })
 }
 
+/// Built-ins of file uploads (irq-web): their runtime is in every web server.
+pub const UPLOAD_INTRINSICS: &[&str] = &[
+    "upload_name",
+    "upload_type",
+    "upload_size",
+    "save_upload",
+    "download",
+    "delete_upload",
+];
+
+/// Whether a type is or holds `Upload` (a file sent with a form).
+pub fn mentions_upload(ty: &str) -> bool {
+    ty == "Upload" || opt_element(ty).is_some_and(mentions_upload)
+}
+
 /// Whether a type is or holds `Html`.
 pub fn mentions_html(ty: &str) -> bool {
     ty == "Html"
@@ -811,6 +832,7 @@ pub const CAPABILITIES: &[&str] = &[
     "CurrentUser",
     "Secrets",
     "Http",
+    "Uploads",
 ];
 
 pub fn is_capability(ty: &str) -> bool {
@@ -840,9 +862,11 @@ pub const BUILTIN_ERROR_TAGS: &[&str] = &[
 ];
 
 /// Resources a function may declare in `reads:`.
-pub const READ_RESOURCES: &[&str] = &["clock", "db", "env", "fs", "io", "net", "secrets"];
+pub const READ_RESOURCES: &[&str] = &[
+    "clock", "db", "env", "fs", "io", "net", "secrets", "uploads",
+];
 /// Resources a function may declare in `writes:`.
-pub const WRITE_RESOURCES: &[&str] = &["db", "fs", "io", "net"];
+pub const WRITE_RESOURCES: &[&str] = &["db", "fs", "io", "net", "uploads"];
 
 /// Effects of an intrinsic: `(reads, writes)` resources.
 pub fn intrinsic_effects(name: &str) -> (&'static [&'static str], &'static [&'static str]) {
@@ -858,6 +882,8 @@ pub fn intrinsic_effects(name: &str) -> (&'static [&'static str], &'static [&'st
         "now_ms" => (&["clock"], &[]),
         "query" | "query_one" | "query_opt" => (&["db"], &[]),
         "execute" | "insert" | "start_session" | "end_session" => (&[], &["db"]),
+        "download" => (&["uploads"], &[]),
+        "save_upload" | "delete_upload" => (&[], &["uploads"]),
         _ => (&[], &[]),
     }
 }

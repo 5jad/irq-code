@@ -142,7 +142,7 @@ A route's parameters must use these names and types, in this order:
 | `query: Query` | `?a=1&b=x`; fields are `str`, `bool`, integers or `opt` of one (missing = `none`) | `400` with `"field"`; unknown and repeated keys are rejected |
 | `payload: Payload` | the JSON body, decoded strictly ([guide §13](guide.md#13-strings-and-json)) | `415` without `Content-Type: application/json`; `400` with the `"field"` where decoding stopped, such as `items[1].quantity` |
 | `user: CurrentUser` | the session of the request (`auth: user` or `role(...)` only) | `401`/`403` before anything else ([below](#who-may-call-a-route)) |
-| `clock: Clock`, `env: Env`, `secrets: Secrets`, `http: Http`, `db: Db` | granted by the server | — |
+| `clock: Clock`, `env: Env`, `secrets: Secrets`, `http: Http`, `uploads: Uploads`, `db: Db` | granted by the server | — |
 
 (`body` is reserved by the language for the `body:` section, hence `payload`.)
 
@@ -553,6 +553,98 @@ the user's task list with an add form, and sign-out. Its tests post a task title
 `<script>alert(1)</script>` and find it shown as text, and they post the same form from
 another origin and get `401`.
 
+## Files: uploads and downloads
+
+A form can send files. A `Payload` field of type `Upload` (or `opt<Upload>` for an
+optional one) takes a file, and the route gets `uploads: Uploads` to keep it:
+
+```text
+pub struct Payload
+  title: str
+  file: Upload
+
+# POST /photos: a form with `title` and `file` (multipart/form-data).
+pub fn post(payload: Payload, user: CurrentUser, uploads: Uploads, db: Db) -> Photo | err(InvalidTitle, DbError)
+  auth: user
+  writes: db, uploads
+  body:
+    let t: str = try title(payload.title)
+    let id: str = save_upload(uploads, payload.file)
+    ...
+```
+
+| Built-in | Gives |
+| --- | --- |
+| `upload_name(f)` | the file's name as the browser sent it, without folders or control characters |
+| `upload_type(f)` | its type, **read from its content** (`image/png`, ...) |
+| `upload_size(f)` | its size in bytes (`u64`) |
+| `save_upload(uploads, f)` | keeps it and gives its id (`str`), such as `3f9c...e1.png`. Declare `writes: uploads` |
+| `download(uploads, id)` | `Download` for a route to answer, or `err(NotFound)`. Declare `reads: uploads` |
+| `delete_upload(uploads, id)` | removes it, or `err(NotFound)`. Declare `writes: uploads` |
+
+Keep the id in your table and send the file back from a route that returns `Download`:
+
+```text
+# GET /photos/:id/file
+pub fn get(path: Path, uploads: Uploads, db: Db) -> Download | err(NotFound, DbError)
+  auth: none
+  reads: db, uploads
+  body:
+    let photo: Photo = try find(db, path.id)
+    let file: Download = try download(uploads, photo.file)
+    return ok(file)
+```
+
+`examples/web/photos` is a whole app: upload, list, download and delete, with tests.
+
+### What is checked
+
+- **The type comes from the file's content**, never from its name or what the browser
+  says. A program named `photo.png` is refused: `415 UnsupportedFileType` with the field.
+  `[uploads] types` lists the types allowed: `image/png`, `image/jpeg`, `image/gif` and
+  `image/webp` by default; `application/pdf` and `text/plain` may be added. There is no
+  SVG and no HTML: they can carry scripts.
+- **A file field cannot be faked.** Each file of a request gets a random handle that
+  only this request knows. A text field holding a handle is `400`, and a `Payload` with
+  files takes `multipart/form-data` only: JSON and plain forms are `415`.
+- **A file is kept only when the request succeeds** (a status below 400), like a
+  database transaction. `save_upload` and `delete_upload` take effect then. If a later
+  check fails, nothing is kept, and files nobody saved are removed.
+- **Size**: a form with files may be up to `[uploads] max_bytes` (10 MiB by default);
+  more is `413`, refused before it is read.
+- **`Upload` is a `Payload` field only, and `Download` a route's answer only.** Neither
+  can be stored in a struct, a list or JSON. Keep the id (`str`).
+- **Sending a file back** uses its type, `nosniff`, a sandbox policy, and `inline` for
+  images and plain text or `attachment` for anything else. Nothing in it can run.
+- Ids are 128 random bits: they cannot be guessed. Who may download a file is still
+  the route's `auth:`.
+
+### Settings
+
+```toml
+[uploads]
+dir = "data/uploads"     # relative to where the server runs (to the app with `irq web dev`)
+max_bytes = 10485760
+types = ["image/png", "image/jpeg", "image/gif", "image/webp"]
+```
+
+A server takes `--uploads DIR` to use another folder, like `--db`.
+`irq web audit` lists every route that takes files.
+
+### Tests
+
+A case in `tests.http.toml` sends files with `files`, and the text fields with `body`:
+
+```toml
+[[case]]
+name = "Ada uploads a photo"
+request = { method = "POST", path = "/photos", token = "{ada}", body = { title = "Sunset" }, files = { file = "tests/fixtures/sunset.png" } }
+expect = { status = 200, body = { type = "image/png" } }
+```
+
+The paths are relative to the app. The files go through the same checks as on a
+server, into a folder of the test run's own.
+
 ## Calling other services: `Http`
 
 ```toml
@@ -616,6 +708,7 @@ file and line:
 | review | `trusted_html` | text sent as HTML without escaping: it must never contain anything a user wrote |
 | review | `calls_network` | a route calls another service: check what it sends, and to which host |
 | review | `reads_secret` | a route reads a secret: check that its value never reaches a response or a log |
+| review / info | `accepts_files` | a route takes files: who may send them (review when anyone may), and whether anything deletes them |
 | review | `row_chosen_by_url` | a route with `[id]` reads or changes a row with a single `WHERE` condition. If rows belong to users, add the owner (`AND owner = ?`) |
 
 The last one is a heuristic. It catches the common "edit another user's record" bug
@@ -712,6 +805,5 @@ cors = ["https://app.example"]
 
 | Missing | Phase |
 | --- | --- |
-| file uploads (`multipart/form-data`) | next |
 | sending email, background jobs | after 1.0 |
 | keep-alive, TLS, HTTP/2 | after 1.0 (use a reverse proxy) |

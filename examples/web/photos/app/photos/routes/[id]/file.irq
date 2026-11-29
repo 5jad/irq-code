@@ -1,0 +1,11 @@
+pub struct Path
+  id: i64
+
+# GET /photos/:id/file: the image itself, for an <img>.
+pub fn get(path: Path, uploads: Uploads, db: Db) -> Download | err(NotFound, DbError)
+  auth: none
+  reads: db, uploads
+  body:
+    let photo: Photo = try find(db, path.id)
+    let file: Download = try download(uploads, photo.file)
+    return ok(file)

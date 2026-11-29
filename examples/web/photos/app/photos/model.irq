@@ -1,0 +1,15 @@
+# A photo: the file is kept by the server under `file` (its id); `name`, `type`
+# and `size` describe what was sent.
+pub struct Photo
+  id: i64
+  title: str
+  file: str
+  name: str
+  type: str
+  size: u64
+
+pub fn title(text: str) -> str | err(InvalidTitle)
+  body:
+    if len(text) == 0 or len(text) > 100:
+      return err(InvalidTitle)
+    return ok(text)

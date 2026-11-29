@@ -39,7 +39,11 @@ pub trait DbHost {
     /// - `start_session [Int(user id), Text(roles, comma-separated)]` gives `Text(token)`;
     /// - `end_session [Text(session)]` gives `Null`;
     /// - `http_get [Text(url)]` and `http_post [Text(url), Text(json)]` give
-    ///   `Text(body)` (an `Err` is `HttpError`).
+    ///   `Text(body)` (an `Err` is `HttpError`);
+    /// - `upload_name`, `upload_type` `[Text(handle)]` give `Text`, `upload_size`
+    ///   gives `Int`; `save_upload [Text(handle)]` gives `Text(id)`;
+    ///   `download [Text(id)]` gives `Text(id)` and `delete_upload [Text(id)]`
+    ///   gives `Null` (an `Err` is `NotFound`).
     fn native(&mut self, op: &str, args: &[DbValue]) -> Result<DbValue, String> {
         let _ = args;
         Err(format!("`{op}` is not available here"))

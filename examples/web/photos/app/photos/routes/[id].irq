@@ -1,0 +1,11 @@
+pub struct Path
+  id: i64
+
+# DELETE /photos/:id, by its owner: the row and the file.
+pub fn delete(path: Path, user: CurrentUser, uploads: Uploads, db: Db) -> () | err(NotFound, DbError)
+  auth: user
+  reads: db
+  writes: db, uploads
+  body:
+    try remove_photo(db, uploads, user_id(user), path.id)
+    return ok(())

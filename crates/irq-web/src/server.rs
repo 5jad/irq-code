@@ -154,7 +154,14 @@ fn emit_handler(index: usize, route: &Route, out: &mut String) {
                                 "match {raw}.as_str() {{ \"on\" | \"true\" => true, \"false\" => false, _ => {bad} }}"
                             )
                         };
+                        // A file field holds a handle the server made for this request.
                         let value = match irq_ast::opt_element(ty) {
+                            Some("Upload") => format!(
+                                "match {lookup} {{ None => None, Some(raw) if raw.is_empty() => None, Some(raw) => Some(if __rt_upload_known(&raw) {{ raw }} else {{ {bad} }}) }}"
+                            ),
+                            None if ty == "Upload" => format!(
+                                "match {lookup} {{ Some(raw) if __rt_upload_known(&raw) => raw, _ => {bad} }}"
+                            ),
                             Some(inner) => format!(
                                 "match {lookup} {{ None => None, Some(raw) if raw.is_empty() => None, Some(raw) => Some({}) }}",
                                 if inner == "bool" { flag("raw") } else { parse_scalar("raw", inner, &bad) }
@@ -170,12 +177,20 @@ fn emit_handler(index: usize, route: &Route, out: &mut String) {
                         values.push(format!("__irq_{field}: {value}"));
                     }
                     format!(
-                        "if media == \"application/x-www-form-urlencoded\" {{ let __form = match __rt_form(body) {{ Some(f) => f, None => return __RtResponse::error(400, \"InvalidData\", None) }}; for (k, _) in &__form {{ if ![{}].contains(&k.as_str()) {{ return __RtResponse::error(400, \"InvalidData\", Some(k)); }} }} {path} {{ {} }} }} else ",
+                        "if media == \"application/x-www-form-urlencoded\" || media == \"multipart/form-data\" {{ let __form = match __rt_form(body) {{ Some(f) => f, None => return __RtResponse::error(400, \"InvalidData\", None) }}; for (k, _) in &__form {{ if ![{}].contains(&k.as_str()) {{ return __RtResponse::error(400, \"InvalidData\", Some(k)); }} }} {path} {{ {} }} }} else ",
                         known.join(", "),
                         values.join(", ")
                     )
                 } else {
                     String::new()
+                };
+                // A payload with files never comes as JSON: a handle cannot be typed in.
+                let form = if crate::dev::takes_files(fields) {
+                    format!(
+                        "if media != \"multipart/form-data\" {{ return __RtResponse::error(415, \"UnsupportedMediaType\", None); }} else {form}"
+                    )
+                } else {
+                    form
                 };
                 writeln!(
                     out,
@@ -217,6 +232,8 @@ fn emit_handler(index: usize, route: &Route, out: &mut String) {
         "__RtResponse::html(200, v)".to_owned()
     } else if route.output == "Redirect" {
         "__RtResponse::redirect(&v)".to_owned()
+    } else if route.output == "Download" {
+        "__rt_upload_response(&v)".to_owned()
     } else {
         "__RtResponse::json(200, __rt_json_encode(&v))".to_owned()
     };
@@ -309,9 +326,25 @@ pub fn emit_server(app: &WebApp, modules: &[irq_hir::Module]) -> Result<String, 
         ));
     }
     let statics = embedded.join(", ");
+    // Only an app that takes files gets an uploads folder.
+    let uploads = if irq_codegen_rust::needs_uploads(modules) {
+        format!(
+            "__rt_set_uploads({:?}, {}, vec![{}]);",
+            app.uploads.dir,
+            app.uploads.max_bytes,
+            app.uploads
+                .types
+                .iter()
+                .map(|t| format!("{t:?}.to_string()"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    } else {
+        String::new()
+    };
     writeln!(
         out,
-        "fn __rt_settings() {{ __rt_configure(__RtConfig {{ max_body: {}, timeout_ms: {}, max_connections: {}, cors: vec![{}] }}); __rt_set_static(vec![{}]); }}",
+        "fn __rt_settings() {{ __rt_configure(__RtConfig {{ max_body: {}, timeout_ms: {}, max_connections: {}, cors: vec![{}] }}); __rt_set_static(vec![{}]); {} }}",
         app.web.max_body_bytes,
         app.web.timeout_ms,
         app.web.max_connections,
@@ -321,7 +354,8 @@ pub fn emit_server(app: &WebApp, modules: &[irq_hir::Module]) -> Result<String, 
             .map(|o| format!("{o:?}.to_string()"))
             .collect::<Vec<_>>()
             .join(", "),
-        statics
+        statics,
+        uploads
     )
     .unwrap();
     writeln!(

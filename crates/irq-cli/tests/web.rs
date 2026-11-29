@@ -2128,3 +2128,312 @@ fn static_files_and_their_links_are_checked() {
         "name this feature otherwise",
     );
 }
+
+fn photos() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/web/photos")
+}
+
+/// A `multipart/form-data` request: text fields, then files as
+/// (field, file name, bytes).
+fn multipart(
+    path: &str,
+    token: &str,
+    texts: &[(&str, &str)],
+    files: &[(&str, &str, &[u8])],
+) -> Vec<u8> {
+    let boundary = "irqBoundary7MA4YWxk";
+    let mut body = Vec::new();
+    for (name, value) in texts {
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+            )
+            .as_bytes(),
+        );
+    }
+    for (name, file, bytes) in files {
+        body.extend_from_slice(
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"{file}\"\r\nContent-Type: image/png\r\n\r\n").as_bytes(),
+        );
+        body.extend_from_slice(bytes);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    let mut request = format!(
+        "POST {path} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\nContent-Type: multipart/form-data; boundary={boundary}\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    request.extend_from_slice(&body);
+    request
+}
+
+fn send_bytes(port: u16, request: &[u8]) -> (u16, String, Vec<u8>) {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream.write_all(request).unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).unwrap();
+    let at = response
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .unwrap_or(response.len());
+    let head = String::from_utf8_lossy(&response[..at]).into_owned();
+    let body = response.get(at + 4..).unwrap_or_default().to_vec();
+    let status = head
+        .split(' ')
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    (status, head, body)
+}
+
+/// Files sent with a form: the type comes from the content and must be one
+/// irq.toml allows, a handle cannot be typed in, a file is kept only when the
+/// request succeeds, and a download cannot run. Both servers alike.
+#[test]
+fn uploads_are_checked_kept_only_on_success_and_sent_back_safely() {
+    let dir = temp_dir("uploads");
+    let binary = dir.join(format!("photos{}", std::env::consts::EXE_SUFFIX));
+    let built = irq()
+        .args(["web", "build"])
+        .arg(photos())
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&built.stdout),
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let mut command = Command::new(&binary);
+    command
+        .args(["--port", "0", "--db"])
+        .arg(dir.join("built.db"))
+        .arg("--uploads")
+        .arg(dir.join("built-files"));
+    let built = launch(command);
+    let mut command = irq();
+    command
+        .args(["web", "dev"])
+        .arg(photos())
+        .args(["--port", "0", "--db"])
+        .arg(dir.join("dev.db"))
+        .arg("--uploads")
+        .arg(dir.join("dev-files"));
+    let dev = launch(command);
+    let png: Vec<u8> = [
+        &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a][..],
+        &[0, 1, 2, 0xff, 0xfe][..],
+    ]
+    .concat();
+    for (server, files) in [
+        (&dev, dir.join("dev-files")),
+        (&built, dir.join("built-files")),
+    ] {
+        let p = server.port;
+        let stored = || -> Vec<String> {
+            let mut names: Vec<String> = std::fs::read_dir(&files)
+                .unwrap()
+                .filter_map(Result::ok)
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| !n.starts_with('.'))
+                .collect();
+            names.sort();
+            names
+        };
+        let incoming = || std::fs::read_dir(files.join(".incoming")).unwrap().count();
+        request(
+            p,
+            "POST",
+            "/accounts",
+            Some(r#"{"email":"ada@example.com","password":"correct horse"}"#),
+        );
+        let token = request(
+            p,
+            "POST",
+            "/accounts/login",
+            Some(r#"{"email":"ada@example.com","password":"correct horse"}"#),
+        )
+        .1["token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let up = |texts: &[(&str, &str)], files: &[(&str, &str, &[u8])]| {
+            let (status, _, body) = send_bytes(p, &multipart("/photos", &token, texts, files));
+            (
+                status,
+                serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null),
+            )
+        };
+        // A PNG is kept under a random id; the name the browser gave is cleaned.
+        let (status, photo) = up(
+            &[("title", "Sunset")],
+            &[("file", "../../sun\u{1}set.png", &png)],
+        );
+        assert_eq!(status, 200, "{photo}");
+        assert_eq!(photo["name"], "sunset.png");
+        assert_eq!(photo["type"], "image/png");
+        assert_eq!(photo["size"], png.len());
+        let id = photo["file"].as_str().unwrap().to_owned();
+        assert!(id.len() == 36 && id.ends_with(".png"), "{id}");
+        assert_eq!(stored(), vec![id.clone()]);
+        // The type is read from the content, whatever the name and header say.
+        for bad in [
+            &b"MZ\x90\x00 a program"[..],
+            b"<svg onload=alert(1)>",
+            b"<html><script>",
+        ] {
+            let (status, body) = up(&[("title", "x")], &[("file", "x.png", bad)]);
+            assert_eq!(
+                (status, body["error"].as_str()),
+                (415, Some("UnsupportedFileType"))
+            );
+        }
+        // An error after the file arrived: nothing is kept.
+        assert_eq!(up(&[("title", "")], &[("file", "a.png", &png)]).0, 400);
+        // A handle cannot be typed in, and files come only as multipart.
+        let (status, body) = up(
+            &[("title", "x"), ("file", "0123456789abcdef0123456789abcdef")],
+            &[],
+        );
+        assert_eq!((status, body["field"].as_str()), (400, Some("file")));
+        assert_eq!(up(&[("title", "x")], &[]).0, 400);
+        let body = r#"{"title":"x","file":"ab"}"#;
+        let json = format!(
+            "POST /photos HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        assert_eq!(send_bytes(p, json.as_bytes()).0, 415);
+        assert_eq!(stored(), vec![id.clone()]);
+        assert_eq!(incoming(), 0, "files nobody saved are removed");
+        // Sent back as it was, shown inline, and unable to run anything.
+        let (status, head, body) = send_bytes(p, b"GET /photos/1/file HTTP/1.1\r\nHost: x\r\n\r\n");
+        assert_eq!(status, 200);
+        assert_eq!(body, png);
+        assert_eq!(header(&head, "content-type"), Some("image/png"));
+        assert_eq!(header(&head, "x-content-type-options"), Some("nosniff"));
+        assert!(
+            header(&head, "content-security-policy")
+                .unwrap()
+                .contains("sandbox")
+        );
+        assert!(
+            header(&head, "content-disposition")
+                .unwrap()
+                .starts_with("inline")
+        );
+        // Deleting the photo deletes its file.
+        let delete = format!(
+            "DELETE /photos/1 HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\n\r\n"
+        );
+        assert_eq!(send_bytes(p, delete.as_bytes()).0, 204);
+        assert!(stored().is_empty());
+        assert_eq!(
+            send_bytes(p, b"GET /photos/1/file HTTP/1.1\r\nHost: x\r\n\r\n").0,
+            404
+        );
+    }
+    // Too large a form (over `[uploads] max_bytes`) is refused before it is read.
+    for p in [dev.port, built.port] {
+        let head = format!(
+            "POST /photos HTTP/1.1\r\nHost: x\r\nContent-Type: multipart/form-data; boundary=b\r\nContent-Length: {}\r\n\r\n",
+            6 * 1024 * 1024
+        );
+        assert_eq!(send_bytes(p, head.as_bytes()).0, 413);
+    }
+    drop((built, dev));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn photos_app_tests_pass_with_files() {
+    let (ok, report) = json_of(&["web", "test", photos().to_str().unwrap()]);
+    assert!(ok, "{report}");
+    assert_eq!(report["failed"], 0);
+    assert!(report["passed"].as_u64().unwrap() >= 24, "{report}");
+    assert!(
+        !photos().join("data").exists(),
+        "tests keep their files elsewhere"
+    );
+}
+
+#[test]
+fn files_are_payload_fields_and_downloads_are_answers_only() {
+    let route = |payload: &str, sig: &str, body: &str| {
+        format!("pub struct Payload\n{payload}\n\n{sig}\n  auth: user\n{body}")
+    };
+    // A file in a struct other than a route's Payload.
+    assert_rejects(
+        &[
+            ("app/items/model.irq", "pub struct Item\n  photo: Upload\n"),
+            ("app/items/routes/index.irq", GET_OK),
+        ],
+        "`Upload` is a field of a route's `Payload` only",
+    );
+    assert_rejects(
+        &[
+            ("app/items/model.irq", "pub struct Item\n  file: Download\n"),
+            ("app/items/routes/index.irq", GET_OK),
+        ],
+        "`Download` a route's answer only",
+    );
+    // Saving declares `writes: uploads`, downloading `reads: uploads`.
+    assert_rejects(
+        &[(
+            "app/items/routes/index.irq",
+            &route(
+                "  file: Upload",
+                "pub fn post(payload: Payload, user: CurrentUser, uploads: Uploads) -> str",
+                "  body:\n    return save_upload(uploads, payload.file)\n",
+            ),
+        )],
+        "uploads",
+    );
+    assert!(
+        check(&[(
+            "app/items/routes/index.irq",
+            &route(
+                "  file: Upload\n  note: opt<str>",
+                "pub fn post(payload: Payload, user: CurrentUser, uploads: Uploads) -> str",
+                "  writes: uploads\n  body:\n    return save_upload(uploads, payload.file)\n",
+            ),
+        )])
+        .is_empty()
+    );
+    // `uploads: Uploads` comes after `http` and before `db`.
+    assert_rejects(
+        &[(
+            "app/items/routes/index.irq",
+            "pub fn get(db: Db, uploads: Uploads) -> i64\n  auth: none\n  reads: db\n  body:\n    return 1\n",
+        )],
+        "secrets, http, uploads, db",
+    );
+    // A text field cannot become a file.
+    assert_rejects(
+        &[(
+            "app/items/routes/index.irq",
+            "pub fn get(uploads: Uploads) -> str\n  auth: none\n  writes: uploads\n  body:\n    return save_upload(uploads, \"0123456789abcdef0123456789abcdef\")\n",
+        )],
+        "Upload",
+    );
+    // Outside irq-web there is no request to bring files.
+    let dir = temp_dir("upload_module");
+    let module = dir.join("m.irq");
+    std::fs::write(
+        &module,
+        "mod m\n\npub fn name(f: Upload) -> str\n  body:\n    return upload_name(f)\n",
+    )
+    .unwrap();
+    let (ok, report) = json_of(&[
+        "build",
+        module.to_str().unwrap(),
+        dir.join("m").to_str().unwrap(),
+    ]);
+    assert!(!ok);
+    assert!(
+        report.to_string().contains("runs inside an irq-web app"),
+        "{report}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

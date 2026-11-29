@@ -1,0 +1,120 @@
+# Photos: files go through the same checks as on a server. These cases share
+# one fresh database and one empty uploads folder, in order.
+
+[[case]]
+name = "Ada registers"
+request = { method = "POST", path = "/accounts", body = { email = "ada@example.com", password = "correct horse" } }
+expect = { status = 200 }
+
+[[case]]
+name = "Bob registers"
+request = { method = "POST", path = "/accounts", body = { email = "bob@example.com", password = "battery staple" } }
+expect = { status = 200 }
+
+[[case]]
+name = "an email is registered once"
+request = { method = "POST", path = "/accounts", body = { email = "ada@example.com", password = "another one" } }
+expect = { status = 409, body = { error = "EmailTaken" } }
+
+[[case]]
+name = "an email needs an @"
+request = { method = "POST", path = "/accounts", body = { email = "ada.example.com", password = "long enough" } }
+expect = { status = 400, body = { error = "InvalidEmail" } }
+
+[[case]]
+name = "a password has 8 characters or more"
+request = { method = "POST", path = "/accounts", body = { email = "eve@example.com", password = "short" } }
+expect = { status = 400, body = { error = "WeakPassword" } }
+
+[[case]]
+name = "a wrong password does not log in"
+request = { method = "POST", path = "/accounts/login", body = { email = "ada@example.com", password = "wrong horse" } }
+expect = { status = 401, body = { error = "WrongPassword" } }
+
+[[case]]
+name = "logging in needs a valid email"
+request = { method = "POST", path = "/accounts/login", body = { email = "ada", password = "correct horse" } }
+expect = { status = 400, body = { error = "InvalidEmail" } }
+
+[[case]]
+name = "Ada logs in"
+request = { method = "POST", path = "/accounts/login", body = { email = "ada@example.com", password = "correct horse" } }
+expect = { status = 200 }
+save = { ada = "token" }
+
+[[case]]
+name = "Bob logs in"
+request = { method = "POST", path = "/accounts/login", body = { email = "bob@example.com", password = "battery staple" } }
+expect = { status = 200 }
+save = { bob = "token" }
+
+[[case]]
+name = "the token says who is calling"
+request = { method = "GET", path = "/accounts/me", token = "{ada}" }
+expect = { status = 200, body = { id = 1 } }
+
+[[case]]
+name = "uploading needs a session"
+request = { method = "POST", path = "/photos", body = { title = "Sunset" }, files = { file = "tests/fixtures/sunset.png" } }
+expect = { status = 401 }
+
+[[case]]
+name = "Ada uploads a photo"
+request = { method = "POST", path = "/photos", token = "{ada}", body = { title = "Sunset" }, files = { file = "tests/fixtures/sunset.png" } }
+expect = { status = 200, body = { id = 1, title = "Sunset", name = "sunset.png", type = "image/png" } }
+save = { file = "file" }
+
+[[case]]
+name = "anyone can see it"
+request = { method = "GET", path = "/photos/1/file" }
+expect = { status = 200 }
+
+[[case]]
+name = "a text file is not an image"
+request = { method = "POST", path = "/photos", token = "{ada}", body = { title = "Notes" }, files = { file = "tests/fixtures/notes.txt" } }
+expect = { status = 415, body = { error = "UnsupportedFileType", field = "file" } }
+
+[[case]]
+name = "a name ending in .png does not make an image"
+request = { method = "POST", path = "/photos", token = "{ada}", body = { title = "Fake" }, files = { file = "tests/fixtures/fake.png" } }
+expect = { status = 415, body = { error = "UnsupportedFileType" } }
+
+[[case]]
+name = "a photo needs a title"
+request = { method = "POST", path = "/photos", token = "{ada}", body = { title = "" }, files = { file = "tests/fixtures/sunset.png" } }
+expect = { status = 400, body = { error = "InvalidTitle" } }
+
+[[case]]
+name = "and a file"
+request = { method = "POST", path = "/photos", token = "{ada}", body = { title = "Nothing" }, files = {} }
+expect = { status = 415, body = { error = "UnsupportedMediaType" } }
+
+[[case]]
+name = "a file is not sent as JSON"
+request = { method = "POST", path = "/photos", token = "{ada}", body = { title = "x", file = "{file}" } }
+expect = { status = 415 }
+
+[[case]]
+name = "so Ada has one photo"
+request = { method = "GET", path = "/photos", token = "{ada}" }
+expect = { status = 200, body = [{ id = 1, title = "Sunset" }] }
+
+[[case]]
+name = "Bob has none"
+request = { method = "GET", path = "/photos", token = "{bob}" }
+expect = { status = 200, body = [] }
+
+[[case]]
+name = "Bob cannot delete Ada's photo"
+request = { method = "DELETE", path = "/photos/1", token = "{bob}" }
+expect = { status = 404, body = { error = "NotFound" } }
+
+[[case]]
+name = "Ada deletes it"
+request = { method = "DELETE", path = "/photos/1", token = "{ada}" }
+expect = { status = 204 }
+
+[[case]]
+name = "and its file is gone"
+request = { method = "GET", path = "/photos/1/file" }
+expect = { status = 404 }

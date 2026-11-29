@@ -46,7 +46,7 @@ fn error_tags<'a>(modules: impl Iterator<Item = &'a Module>) -> BTreeSet<String>
     tags
 }
 
-fn emit_prelude(tags: BTreeSet<String>, db: bool, out: &mut String) {
+fn emit_prelude(tags: BTreeSet<String>, db: bool, uploads: bool, out: &mut String) {
     out.push_str("#[derive(Debug, Clone, Copy, PartialEq, Eq)]\n");
     out.push_str(
         "pub enum IrqTrap { Overflow, DivisionByZero, ContractViolation, OutOfBounds }\n\n",
@@ -65,7 +65,45 @@ fn emit_prelude(tags: BTreeSet<String>, db: bool, out: &mut String) {
     if db {
         out.push_str(DB_RUNTIME);
     }
+    if uploads {
+        out.push_str(UPLOAD_RUNTIME);
+    }
 }
+
+/// Whether the program uses file uploads: it then needs irq-web's HTTP runtime,
+/// which holds the request's files.
+pub fn needs_uploads(modules: &[Module]) -> bool {
+    modules.iter().any(|m| {
+        m.functions.iter().any(|f| {
+            let mut found = f.parameters.iter().any(|(_, t)| {
+                matches!(t, Type::Upload | Type::Download) || *t == Type::Cap("Uploads".into())
+            }) || matches!(f.return_type, Type::Upload | Type::Download);
+            irq_hir::visit_expressions(f, &mut |e| {
+                if let ExpressionKind::Intrinsic { name, .. } = &e.kind
+                    && irq_ast::UPLOAD_INTRINSICS.contains(&name.as_str())
+                {
+                    found = true;
+                }
+            });
+            found
+        })
+    })
+}
+
+/// The typed side of the upload built-ins. `__rt_upload_*` come from irq-web's
+/// `http_runtime.rs`, which every web server carries.
+const UPLOAD_RUNTIME: &str = r#"
+#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct IrqUploads;
+
+#[allow(dead_code)]
+fn __rt_irq_download(id: &str) -> Result<String, IrqError> {
+    if __rt_upload_exists(id) { Ok(id.to_string()) } else { Err(IrqError::NotFound) }
+}
+#[allow(dead_code)]
+fn __rt_irq_delete_upload(id: &str) -> Result<(), IrqError> {
+    if __rt_upload_delete(id) { Ok(()) } else { Err(IrqError::NotFound) }
+}
+"#;
 
 /// The HTML builder, shared with the reference interpreter.
 const HTML_RUNTIME: &str = include_str!("html_runtime.rs");
@@ -906,7 +944,13 @@ fn emit_items(module: &Module, db: &DbIds, out: &mut String) -> Result<(), Codeg
 pub fn emit(module: &Module) -> Result<String, CodegenError> {
     let mut out = String::new();
     let db = uses_db(&[module]);
-    emit_prelude(error_tags(std::iter::once(module)), db.is_some(), &mut out);
+    let uploads = needs_uploads(std::slice::from_ref(module));
+    emit_prelude(
+        error_tags(std::iter::once(module)),
+        db.is_some(),
+        uploads,
+        &mut out,
+    );
     emit_items(module, &db, &mut out)?;
     Ok(out)
 }
@@ -916,7 +960,12 @@ pub fn emit(module: &Module) -> Result<String, CodegenError> {
 pub fn emit_project(modules: &[Module]) -> Result<String, CodegenError> {
     let mut out = String::new();
     let db = uses_db(&modules.iter().collect::<Vec<_>>());
-    emit_prelude(error_tags(modules.iter()), db.is_some(), &mut out);
+    emit_prelude(
+        error_tags(modules.iter()),
+        db.is_some(),
+        needs_uploads(modules),
+        &mut out,
+    );
     for module in modules {
         writeln!(
             out,
@@ -1131,6 +1180,8 @@ fn runner(
             Type::Error
             | Type::Html
             | Type::Redirect
+            | Type::Upload
+            | Type::Download
             | Type::List(_)
             | Type::Struct(_)
             | Type::Enum(_)
@@ -1611,7 +1662,13 @@ fn emit_expr(expr: &Expression) -> Result<String, CodegenError> {
             if user
                 || matches!(
                     expr.ty,
-                    Type::Str | Type::Html | Type::List(_) | Type::Struct(_) | Type::Dir
+                    Type::Str
+                        | Type::Html
+                        | Type::Upload
+                        | Type::Download
+                        | Type::List(_)
+                        | Type::Struct(_)
+                        | Type::Dir
                 )
             {
                 Ok(format!("__irq_{name}.clone()"))
@@ -1739,7 +1796,7 @@ fn rust_type(ty: &Type) -> String {
         Type::U32 => "u32".into(),
         Type::U64 => "u64".into(),
         Type::Bool => "bool".into(),
-        Type::Str | Type::Html | Type::Redirect => "String".into(),
+        Type::Str | Type::Html | Type::Redirect | Type::Upload | Type::Download => "String".into(),
         Type::Error => "IrqError".into(),
         Type::List(elem) => format!("Vec<{}>", rust_type(elem)),
         Type::Struct(name) => struct_path(name),
@@ -1863,6 +1920,12 @@ fn emit_intrinsic(name: &str, args: &[Expression], ty: &Type) -> Result<String, 
         "sign_out" => format!("__rt_redirect({}, Some(\"-\"))", emit_borrow(&args[0])?),
         "trusted_html" => format!("String::from({})", emit_expr(&args[0])?),
         "stylesheet" => format!("__rt_html_stylesheet({})", emit_borrow(&args[0])?),
+        "upload_name" => format!("__rt_upload_name({})", emit_borrow(&args[0])?),
+        "upload_type" => format!("__rt_upload_type({})", emit_borrow(&args[0])?),
+        "upload_size" => format!("__rt_upload_size({})", emit_borrow(&args[0])?),
+        "save_upload" => format!("__rt_upload_save({})", emit_borrow(&args[1])?),
+        "download" => format!("__rt_irq_download({})", emit_borrow(&args[1])?),
+        "delete_upload" => format!("__rt_irq_delete_upload({})", emit_borrow(&args[1])?),
         "script" => format!("__rt_html_script({})", emit_borrow(&args[0])?),
         "fragment" => format!("({}).concat()", emit_borrow(&args[0])?),
         "page" => format!(

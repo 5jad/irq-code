@@ -67,6 +67,9 @@ fn fingerprint(root: &Path) -> u64 {
     hasher.finish()
 }
 
+/// The uploads folder: `--uploads DIR`, or `[uploads] dir` inside the app.
+pub(crate) static UPLOADS_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+
 fn load(root: &Path, db: Option<&Path>) -> Result<Loaded, Vec<WebDiagnostic>> {
     let app = crate::load(root)?;
     let modules = crate::lower(&app).map_err(|m| vec![WebDiagnostic::web(None, None, m)])?;
@@ -123,6 +126,18 @@ pub(crate) fn open_database(loaded: &Loaded, target: &DbTarget) -> Result<(), Ve
     let files = crate::statics::read_all(&loaded.app)
         .map_err(|m| vec![WebDiagnostic::web(Some(PathBuf::from("static")), None, m)])?;
     crate::http_runtime::__rt_set_static(files);
+    if irq_codegen_rust::needs_uploads(&loaded.modules) {
+        let dir = UPLOADS_DIR
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .unwrap_or_else(|| loaded.app.root.join(&loaded.app.uploads.dir));
+        crate::http_runtime::__rt_set_uploads(
+            &dir.to_string_lossy(),
+            loaded.app.uploads.max_bytes,
+            loaded.app.uploads.types.clone(),
+        );
+    }
     if !crate::needs_native(&loaded.app, &loaded.modules) {
         return Ok(());
     }
@@ -237,6 +252,33 @@ impl irq_interp::DbHost for Sqlite {
             "http_post" => {
                 crate::db_runtime::__rt_http("POST", &text(0), Some(&text(1))).map(DbValue::Text)
             }
+            "upload_name" => Ok(DbValue::Text(crate::http_runtime::__rt_upload_name(&text(
+                0,
+            )))),
+            "upload_type" => Ok(DbValue::Text(crate::http_runtime::__rt_upload_type(&text(
+                0,
+            )))),
+            "upload_size" => Ok(DbValue::Int(
+                i64::try_from(crate::http_runtime::__rt_upload_size(&text(0))).unwrap_or(i64::MAX),
+            )),
+            "save_upload" => Ok(DbValue::Text(crate::http_runtime::__rt_upload_save(&text(
+                0,
+            )))),
+            // Not a failure to log: a missing file is the route's `NotFound`.
+            "download" => {
+                return if crate::http_runtime::__rt_upload_exists(&text(0)) {
+                    Ok(DbValue::Text(text(0)))
+                } else {
+                    Err("NotFound".into())
+                };
+            }
+            "delete_upload" => {
+                return if crate::http_runtime::__rt_upload_delete(&text(0)) {
+                    Ok(DbValue::Null)
+                } else {
+                    Err("NotFound".into())
+                };
+            }
             other => Err(format!("`{other}` is not a native built-in")),
         };
         if let Err(e) = &result {
@@ -262,8 +304,10 @@ pub fn serve(
     host: &str,
     port: Option<u16>,
     db: Option<PathBuf>,
+    uploads: Option<PathBuf>,
     report: impl Fn(&[WebDiagnostic]) + Send + Sync + 'static,
 ) -> Result<(), Vec<WebDiagnostic>> {
+    *UPLOADS_DIR.lock().unwrap_or_else(|e| e.into_inner()) = uploads;
     let first = load(root, db.as_deref())?;
     for name in &first.app.secrets {
         if std::env::var(name).is_err() {
@@ -356,8 +400,16 @@ pub(crate) fn route(
 pub(crate) fn form_fields(fields: &[(String, String)]) -> bool {
     fields.iter().all(|(_, ty)| {
         let base = irq_ast::opt_element(ty).unwrap_or(ty);
-        matches!(base, "str" | "bool" | "i32" | "i64" | "u32" | "u64")
+        matches!(
+            base,
+            "str" | "bool" | "i32" | "i64" | "u32" | "u64" | "Upload"
+        )
     })
+}
+
+/// Whether a `Payload` takes files: it then comes only as `multipart/form-data`.
+pub(crate) fn takes_files(fields: &[(String, String)]) -> bool {
+    fields.iter().any(|(_, ty)| irq_ast::mentions_upload(ty))
 }
 
 /// A form body as a `Payload` value. The rules (the same in the built server):
@@ -386,8 +438,16 @@ fn form_payload(fields: &[(String, String)], body: &str) -> Result<Value, __RtRe
         if found.next().is_some() {
             return Err(bad());
         }
+        // A file field holds a handle the server made for this request.
+        let file = |raw: &str| {
+            crate::http_runtime::__rt_upload_known(raw)
+                .then(|| Value::Str(raw.to_owned()))
+                .ok_or_else(bad)
+        };
         let value = match (irq_ast::opt_element(ty), first) {
             (Some(_), None | Some("")) => Value::Opt(None),
+            (Some("Upload"), Some(raw)) => Value::Opt(Some(Box::new(file(raw)?))),
+            (None, Some(raw)) if ty == "Upload" => file(raw)?,
             (Some("bool"), Some(raw)) => Value::Opt(Some(Box::new(flag(raw).ok_or_else(bad)?))),
             (Some(inner), Some(raw)) => {
                 Value::Opt(Some(Box::new(scalar(raw, inner).ok_or_else(bad)?)))
@@ -498,7 +558,12 @@ fn handle(
                 args.push(Value::Struct(values));
             }
             Input::Payload(fields) => {
-                if media == "application/x-www-form-urlencoded" && form_fields(fields) {
+                if takes_files(fields) && media != "multipart/form-data" {
+                    return __RtResponse::error(415, "UnsupportedMediaType", None);
+                }
+                let form =
+                    media == "application/x-www-form-urlencoded" || media == "multipart/form-data";
+                if form && form_fields(fields) {
                     match form_payload(fields, body) {
                         Ok(v) => args.push(v),
                         Err(response) => return response,
@@ -564,6 +629,9 @@ fn handle(
         Outcome::Ok(_) if route.output == "()" => __RtResponse::no_content(),
         Outcome::Ok(Value::Str(page)) if route.output == "Html" => __RtResponse::html(200, page),
         Outcome::Ok(Value::Str(to)) if route.output == "Redirect" => __RtResponse::redirect(&to),
+        Outcome::Ok(Value::Str(id)) if route.output == "Download" => {
+            crate::http_runtime::__rt_upload_response(&id)
+        }
         Outcome::Ok(v) => __RtResponse::json(200, irq_interp::encode_json(&v)),
         Outcome::Err(name) => {
             let error = Value::Enum {

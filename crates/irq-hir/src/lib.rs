@@ -37,6 +37,10 @@ pub enum Type {
     Html,
     /// A route's answer that sends the browser to another page.
     Redirect,
+    /// A file sent with a form, for this request only (stored as a handle).
+    Upload,
+    /// A route's answer that sends a stored upload (stored as its id).
+    Download,
 }
 
 impl Type {
@@ -51,9 +55,11 @@ impl Type {
             "str" => Ok(Self::Str),
             "Html" => Ok(Self::Html),
             "Redirect" => Ok(Self::Redirect),
+            "Upload" => Ok(Self::Upload),
+            "Download" => Ok(Self::Download),
             "Dir" => Ok(Self::Dir),
             "Stdout" | "Stderr" | "Stdin" | "Env" | "Clock" | "Db" | "CurrentUser" | "Secrets"
-            | "Http" => Ok(Self::Cap(name.to_owned())),
+            | "Http" | "Uploads" => Ok(Self::Cap(name.to_owned())),
             other if irq_ast::map_types(other).is_some() => {
                 let (key, value) = irq_ast::map_types(other).unwrap_or_default();
                 Ok(Self::Map(
@@ -913,6 +919,8 @@ fn lower_expr(
                     ("start_session", 1) => Some(Type::I64),
                     ("element", 1) => Some(Type::Map(Box::new(Type::Str), Box::new(Type::Str))),
                     ("sign_in", 1) => Some(Type::Str),
+                    ("save_upload", 1) => Some(Type::Upload),
+                    ("download" | "delete_upload", 1) => Some(Type::Str),
                     ("element", 2) | ("page", 1) => Some(Type::List(Box::new(Type::Html))),
                     ("start_session", 2) => Some(Type::List(Box::new(Type::Str))),
                     ("put", 2) => map_value.clone(),
@@ -943,6 +951,10 @@ fn lower_expr(
                 "hash_password" | "start_session" | "http_get" | "http_post" => Type::Str,
                 "text" | "element" | "fragment" | "page" | "trusted_html" | "stylesheet"
                 | "script" => Type::Html,
+                "upload_name" | "upload_type" | "save_upload" => Type::Str,
+                "upload_size" => Type::U64,
+                "download" => Type::Download,
+                "delete_upload" => Type::Unit,
                 "redirect" | "sign_in" | "sign_out" => Type::Redirect,
                 "lookup" => Type::Opt(Box::new(
                     map_value.ok_or_else(|| LowerError("`lookup` needs a map".into()))?,
@@ -1115,6 +1127,8 @@ fn type_name(ty: &Type) -> &'static str {
         Type::Str => "str",
         Type::Html => "Html",
         Type::Redirect => "Redirect",
+        Type::Upload => "Upload",
+        Type::Download => "Download",
         Type::Error => "error",
         Type::List(_) => "list",
         Type::Struct(_) => "struct",
@@ -1207,6 +1221,10 @@ fn expression_type(
                 "hash_password" | "start_session" | "http_get" | "http_post" => Type::Str,
                 "text" | "element" | "fragment" | "page" | "trusted_html" | "stylesheet"
                 | "script" => Type::Html,
+                "upload_name" | "upload_type" | "save_upload" => Type::Str,
+                "upload_size" => Type::U64,
+                "download" => Type::Download,
+                "delete_upload" => Type::Unit,
                 "redirect" | "sign_in" | "sign_out" => Type::Redirect,
                 "lookup" | "keys" | "values" => {
                     match expression_type(&arguments[0], locals, signatures)? {

@@ -238,7 +238,7 @@ fn sort(ty: &Type) -> Result<&'static str, Unsupported> {
     match ty {
         Type::I32 | Type::I64 | Type::U32 | Type::U64 => Ok("Int"),
         Type::Bool => Ok("Bool"),
-        Type::Str | Type::Html | Type::Redirect => {
+        Type::Str | Type::Html | Type::Redirect | Type::Upload | Type::Download => {
             unsupported("uses `str`; only integer and bool code is verified")
         }
         Type::List(_) => unsupported("uses lists; only integer and bool code is verified"),

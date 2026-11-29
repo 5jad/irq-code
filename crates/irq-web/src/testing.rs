@@ -16,7 +16,7 @@
 //! every other value must be equal.
 
 use crate::dev::{Loaded, route};
-use crate::http_runtime::__rt_dispatch;
+use crate::http_runtime::{__RtResponse, __rt_dispatch};
 use crate::{WebApp, WebDiagnostic};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -253,6 +253,9 @@ pub struct Case {
     /// `save = { name = "field" }`: after the case passes, the response's
     /// top-level string `field` is kept as `{name}` for the next cases.
     pub save: Vec<(String, String)>,
+    /// `request.files = { field = "path" }`: a form with files, as a browser
+    /// sends it (`multipart/form-data`); the paths are relative to the app.
+    pub files: Vec<(String, String)>,
 }
 
 /// Parses the TOML subset cases are written in: `[[case]]` headers, `key =
@@ -413,7 +416,7 @@ fn case_of(line: usize, table: Json) -> Result<Case, String> {
     only(
         request,
         "request",
-        &["method", "path", "body", "content_type", "token"],
+        &["method", "path", "body", "content_type", "token", "files"],
     )?;
     let method = text(request.get("method"), "request.method")?.to_ascii_uppercase();
     if !["GET", "POST", "PUT", "PATCH", "DELETE"].contains(&method.as_str()) {
@@ -432,6 +435,48 @@ fn case_of(line: usize, table: Json) -> Result<Case, String> {
     let token = match request.get("token") {
         None => None,
         some => Some(text(some, "request.token")?),
+    };
+    let files = match request.get("files") {
+        None => Vec::new(),
+        Some(Json::Obj(entries)) => {
+            let files = entries
+                .iter()
+                .map(|(field, path)| match path {
+                    Json::Str(path)
+                        if !path.is_empty()
+                            && !path.starts_with(['/', '\\'])
+                            && !path.split(['/', '\\']).any(|p| p == "..") =>
+                    {
+                        Ok((field.clone(), path.clone()))
+                    }
+                    _ => Err(format!(
+                        "`request.files.{field}` is a file's path inside the app, such as \"tests/photo.png\""
+                    )),
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            if content_type.is_some() {
+                return Err(
+                    "a request with `files` is a form with files: leave out `content_type`".into(),
+                );
+            }
+            match request.get("body") {
+                None => {}
+                Some(Json::Obj(fields))
+                    if fields.iter().all(|(_, v)| matches!(v, Json::Str(_))) => {}
+                Some(_) => {
+                    return Err(
+                        "with `files`, `body` holds the form's text fields: `body = { title = \"Sunset\" }`"
+                            .into(),
+                    );
+                }
+            }
+            files
+        }
+        Some(_) => {
+            return Err(
+                "`request.files` is a table: `files = { file = \"tests/photo.png\" }`".into(),
+            );
+        }
     };
     let save = match table.get("save") {
         None => Vec::new(),
@@ -467,6 +512,7 @@ fn case_of(line: usize, table: Json) -> Result<Case, String> {
         expect_body: expect.get("body").cloned(),
         token,
         save,
+        files,
     })
 }
 
@@ -644,6 +690,16 @@ pub fn run_http_cases(
                 continue;
             }
         };
+        // Files saved by these cases go to a folder of their own, removed after.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let uploads = std::env::temp_dir().join(format!(
+            "irq_web_test_uploads_{}_{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        *crate::dev::UPLOADS_DIR
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(uploads.clone());
         if let Err(mut e) = crate::dev::open_database(&loaded, &target) {
             problems.append(&mut e);
             cleanup();
@@ -653,6 +709,7 @@ pub fn run_http_cases(
         for case in cases {
             results.push(run_case(&loaded, &case, &file, &mut saved));
         }
+        let _ = std::fs::remove_dir_all(&uploads);
         cleanup();
     }
     if !problems.is_empty() {
@@ -716,6 +773,37 @@ fn run_case(
             .to_ascii_lowercase(),
         None => "application/json".to_owned(),
     };
+    // A form with files: its files go through the same checks as on a server.
+    let (body, media) = if case.files.is_empty() {
+        (body, media)
+    } else {
+        let texts: Vec<(String, String)> = match &case.body {
+            Some(Json::Obj(fields)) => fields
+                .iter()
+                .map(|(k, v)| match v {
+                    Json::Str(v) => (k.clone(), v.clone()),
+                    other => (k.clone(), other.encode()),
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        let mut files = Vec::new();
+        for (field, path) in &case.files {
+            match std::fs::read(loaded.app.root.join(path)) {
+                Ok(bytes) => {
+                    let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned();
+                    files.push((field.clone(), name, bytes));
+                }
+                Err(e) => return failed(format!("request.files.{field}: {path}: {e}")),
+            }
+        }
+        match crate::http_runtime::__rt_accept_form(&texts, &files) {
+            Ok(body) => (body, "multipart/form-data".to_owned()),
+            Err(response) => {
+                return finish(case, file, saved, response, None);
+            }
+        }
+    };
     let answered = std::sync::Mutex::new(None);
     let router = |method: &str,
                   segs: &[String],
@@ -735,11 +823,24 @@ fn run_case(
         bearer.as_deref(),
         &router,
     );
+    // Saves of this request's files happen only when it succeeded.
+    crate::http_runtime::__rt_uploads_done(response.status < 400);
     let which = answered.into_inner().unwrap_or_else(|e| e.into_inner());
     let route_label = which.map(|i| {
         let r = &loaded.app.routes[i];
         format!("{} {}", r.method.to_uppercase(), r.path)
     });
+    finish(case, file, saved, response, route_label)
+}
+
+/// Compares the answer with `expect` and keeps what `save` names.
+fn finish(
+    case: &Case,
+    file: &Path,
+    saved: &mut std::collections::BTreeMap<String, String>,
+    response: __RtResponse,
+    route_label: Option<String>,
+) -> CaseResult {
     let mut failure = None;
     if response.status != case.status {
         failure = Some(format!(

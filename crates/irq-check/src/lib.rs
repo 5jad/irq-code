@@ -512,6 +512,8 @@ fn supported_type(ty: &str, ctx: &Ctx) -> bool {
     scalar_type(ty)
         || ty == "Html"
         || ty == "Redirect"
+        || ty == "Upload"
+        || ty == "Download"
         || irq_ast::is_capability(ty)
         || nameable_struct(ty, ctx)
         || list_element(ty).is_some_and(|elem| element_type(elem, ctx))
@@ -525,10 +527,12 @@ fn map_type(ty: &str, ctx: &Ctx) -> bool {
         .is_some_and(|(key, value)| irq_ast::map_key_type(key) && element_type(value, ctx))
 }
 
-/// `opt<T>` where `T` could be a list element and is not itself optional.
+/// `opt<T>` where `T` could be a list element and is not itself optional, or
+/// `opt<Upload>` (a file field left empty).
 fn optional_type(ty: &str, ctx: &Ctx) -> bool {
-    irq_ast::opt_element(ty)
-        .is_some_and(|inner| element_type(inner, ctx) && irq_ast::opt_element(inner).is_none())
+    irq_ast::opt_element(ty).is_some_and(|inner| {
+        inner == "Upload" || (element_type(inner, ctx) && irq_ast::opt_element(inner).is_none())
+    })
 }
 
 /// Types a list may hold: non-unit scalars, structs and (nested) lists.
@@ -780,6 +784,17 @@ fn check_structs(module: &Module, ctx: &Ctx, errors: &mut Vec<CheckError>) {
                 ));
                 continue;
             }
+            // A file is a `Payload` field (the form it came with), nothing else's.
+            let payload = def.name == "Payload" || def.name.ends_with("_Payload");
+            if (irq_ast::mentions_upload(ty) && !payload) || ty.contains("Download") {
+                errors.push(struct_error(
+                    &def.name,
+                    def.line,
+                    codes::TYPE_UNSUPPORTED,
+                    format!("field `{field}`: `Upload` is a field of a route's `Payload` only, and `Download` a route's answer only; save the file with `save_upload` and keep its id (`str`)"),
+                ));
+                continue;
+            }
             if irq_ast::mentions_html(ty) {
                 errors.push(struct_error(
                     &def.name,
@@ -909,6 +924,16 @@ fn check_enums(module: &Module, ctx: &Ctx, errors: &mut Vec<CheckError>) {
                         v.line,
                         codes::TYPE_UNSUPPORTED,
                         format!("field `{}.{}`: a `{}` capability cannot be stored in an enum; pass it as a parameter", v.name, field.name, field.ty),
+                    ));
+                } else if irq_ast::mentions_upload(&field.ty) || field.ty.contains("Download") {
+                    errors.push(struct_error(
+                        &def.name,
+                        v.line,
+                        codes::TYPE_UNSUPPORTED,
+                        format!(
+                            "field `{}.{}`: an enum cannot hold `Upload` or `Download`",
+                            v.name, field.name
+                        ),
                     ));
                 } else if irq_ast::mentions_html(&field.ty) {
                     errors.push(struct_error(
@@ -1718,7 +1743,8 @@ fn intrinsic(
         "user_id" | "hash_password" | "end_session" => 1,
         "has_role" | "verify_password" | "read_secret" | "http_get" | "page" => 2,
         "text" | "fragment" | "trusted_html" | "redirect" | "sign_out" | "stylesheet"
-        | "script" => 1,
+        | "script" | "upload_name" | "upload_type" | "upload_size" => 1,
+        "save_upload" | "download" | "delete_upload" => 2,
         "sign_in" => 2,
         "element" => 3,
         "http_post" => 3,
@@ -1861,6 +1887,29 @@ fn intrinsic(
         "fragment" => {
             expect(0, "list<Html>")?;
             "Html".to_owned()
+        }
+        "upload_name" | "upload_type" => {
+            expect(0, "Upload")?;
+            "str".to_owned()
+        }
+        "upload_size" => {
+            expect(0, "Upload")?;
+            "u64".to_owned()
+        }
+        "save_upload" => {
+            expect(0, "Uploads")?;
+            expect(1, "Upload")?;
+            "str".to_owned()
+        }
+        "download" => {
+            expect(0, "Uploads")?;
+            expect(1, "str")?;
+            "Download".to_owned()
+        }
+        "delete_upload" => {
+            expect(0, "Uploads")?;
+            expect(1, "str")?;
+            "()".to_owned()
         }
         "stylesheet" | "script" => {
             let extension = if name == "stylesheet" { ".css" } else { ".js" };
