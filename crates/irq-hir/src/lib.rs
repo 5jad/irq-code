@@ -889,7 +889,7 @@ fn lower_expr(
             let first = match callee.as_str() {
                 "char_at" | "code_at" | "slice" | "parse_i64" | "split" | "decode_json"
                 | "hash_password" | "verify_password" | "text" | "trusted_html" | "page"
-                | "element" | "redirect" | "sign_in" | "sign_out" => {
+                | "element" | "redirect" | "sign_in" | "sign_out" | "stylesheet" | "script" => {
                     lower(&arguments[0], Some(&Type::Str))?
                 }
                 "fragment" => lower(&arguments[0], Some(&Type::List(Box::new(Type::Html))))?,
@@ -941,7 +941,8 @@ fn lower_expr(
                 "assert" | "end_session" => Type::Unit,
                 "has_role" | "verify_password" => Type::Bool,
                 "hash_password" | "start_session" | "http_get" | "http_post" => Type::Str,
-                "text" | "element" | "fragment" | "page" | "trusted_html" => Type::Html,
+                "text" | "element" | "fragment" | "page" | "trusted_html" | "stylesheet"
+                | "script" => Type::Html,
                 "redirect" | "sign_in" | "sign_out" => Type::Redirect,
                 "lookup" => Type::Opt(Box::new(
                     map_value.ok_or_else(|| LowerError("`lookup` needs a map".into()))?,
@@ -1204,7 +1205,8 @@ fn expression_type(
                 "assert" | "end_session" => Type::Unit,
                 "has_role" | "verify_password" => Type::Bool,
                 "hash_password" | "start_session" | "http_get" | "http_post" => Type::Str,
-                "text" | "element" | "fragment" | "page" | "trusted_html" => Type::Html,
+                "text" | "element" | "fragment" | "page" | "trusted_html" | "stylesheet"
+                | "script" => Type::Html,
                 "redirect" | "sign_in" | "sign_out" => Type::Redirect,
                 "lookup" | "keys" | "values" => {
                     match expression_type(&arguments[0], locals, signatures)? {

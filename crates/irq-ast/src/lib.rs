@@ -617,10 +617,28 @@ pub const INTRINSICS: &[(&str, &[&str])] = &[
     ("fragment", &[]),
     ("page", &[]),
     ("trusted_html", &[]),
+    ("stylesheet", &[]),
+    ("script", &[]),
     ("redirect", &[]),
     ("sign_in", &[]),
     ("sign_out", &[]),
 ];
+
+/// A path the server answers from the app's `static/` folder: `/static/` and
+/// then segments of letters, digits, `-`, `_` and `.`, none starting with a dot.
+pub fn static_path(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("/static/") else {
+        return false;
+    };
+    !rest.is_empty()
+        && rest.split('/').all(|seg| {
+            !seg.is_empty()
+                && !seg.starts_with('.')
+                && seg
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        })
+}
 
 /// Elements `element(...)` may build. Nothing here runs code or loads other
 /// documents: no `script`, `style`, `iframe`, `object`, `embed` or `base`.

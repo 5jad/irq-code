@@ -25,6 +25,7 @@ pub mod dev;
 mod map;
 pub mod openapi;
 pub mod scaffold;
+pub mod statics;
 pub mod testing;
 pub use map::{explain_json, map_json};
 #[allow(non_camel_case_types, dead_code, clippy::all)]
@@ -142,6 +143,8 @@ pub struct WebApp {
     pub http: Vec<String>,
     /// For `engine = "postgres"`: the environment variable that holds the URL.
     pub postgres: Option<String>,
+    /// The files of `static/`, served at `/static/...`.
+    pub statics: Vec<statics::StaticFile>,
 }
 
 /// One file of `db/migrations/`: `NNNN_<feature>_<what>.sql`. The feature owns
@@ -617,6 +620,14 @@ pub fn load(root: &Path) -> Result<WebApp, Vec<WebDiagnostic>> {
     let mut routes = Vec::new();
     for feature in &feature_names {
         let dir = app_dir.join(feature);
+        if feature == "static" {
+            problems.push(WebDiagnostic::web(
+                Some(dir.clone()),
+                None,
+                "`/static/...` is the app's static/ folder; name this feature otherwise".into(),
+            ));
+            continue;
+        }
         if !is_ident(feature) {
             problems.push(WebDiagnostic::web(
                 Some(dir.clone()),
@@ -705,6 +716,7 @@ pub fn load(root: &Path) -> Result<WebApp, Vec<WebDiagnostic>> {
     });
     let names: Vec<String> = features.iter().map(|f| f.name.clone()).collect();
     let migrations = database::load_migrations(root, &names)?;
+    let statics = statics::load(root)?;
     let app = WebApp {
         root: root.to_owned(),
         database: database.unwrap_or_else(|| format!("data/{name}.db")),
@@ -717,6 +729,7 @@ pub fn load(root: &Path) -> Result<WebApp, Vec<WebDiagnostic>> {
         web,
         http,
         postgres,
+        statics,
     };
     // Every SQL literal, prepared against the schema the migrations build.
     let schema = database::build_schema(&app.migrations)?;
@@ -727,6 +740,7 @@ pub fn load(root: &Path) -> Result<WebApp, Vec<WebDiagnostic>> {
     let mut problems = database::check_sql(&app, &modules, &schema);
     problems.extend(check_secrets(&app, &modules));
     problems.extend(check_hosts(&app, &modules));
+    problems.extend(statics::check_references(&app, &modules));
     if problems.is_empty() {
         Ok(app)
     } else {

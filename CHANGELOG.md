@@ -5,6 +5,13 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **Static files, stylesheets and scripts:** an app's `static/` folder is served at
+  `/static/...` with a fixed type per extension, an `ETag` and `304`, and is carried inside
+  a built server. `stylesheet("/static/x.css")` and `script("/static/x.js")` add them to a
+  page: the path is a literal and the file must exist. A page's policy allows its own
+  styles, scripts, fonts and API calls; inline code still cannot run. `irq web new` starts
+  with `static/site.css`, and `examples/web/tasks` has a stylesheet.
+
 - **Framework benchmark (W5), `bench/web/`:** ten reference apps (tasks, blog, shop,
   bookings, library, polls, expenses, notes, links, guestbook) specified in text, with
   446 hidden HTTP cases each (134 of them security cases, tagged S1–S12). Reference

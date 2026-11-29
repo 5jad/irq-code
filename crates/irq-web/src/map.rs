@@ -273,6 +273,24 @@ pub fn explain_json(
     if !path.starts_with('/') {
         return Err(format!("`{target}`: a URL path starts with `/`"));
     }
+    // `/static/...` is the app's static/ folder, never a route.
+    if path.starts_with("/static/") {
+        let Some(file) = app.statics.iter().find(|f| f.url == path) else {
+            return Err(format!(
+                "{path} is not a file of static/ (404): add {}",
+                path.trim_start_matches('/')
+            ));
+        };
+        if method != "GET" && method != "HEAD" {
+            return Err(format!("{path} answers only GET, HEAD (405 for {method})"));
+        }
+        return Ok(format!(
+            "{{\"status\":\"ok\",\"kind\":\"web_explain\",\"request\":{},\"static\":{{\"file\":{},\"content_type\":{}}},\"responses\":{{\"200\":[\"the file, with an ETag\"],\"304\":[\"If-None-Match has the file's ETag: the browser has it\"]}}}}",
+            s(&format!("{method} {target}")),
+            s(&file.file.to_string_lossy().replace('\\', "/")),
+            s(file.content_type)
+        ));
+    }
     let segs: Vec<String> = path
         .split('/')
         .filter(|x| !x.is_empty())

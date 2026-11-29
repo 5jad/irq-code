@@ -295,9 +295,23 @@ pub fn emit_server(app: &WebApp, modules: &[irq_hir::Module]) -> Result<String, 
     }
     out.push_str("    if allowed.is_empty() { __RtResponse::error(404, \"NotFound\", None) } else { let mut r = __RtResponse::error(405, \"MethodNotAllowed\", None); r.allow = Some(allowed.join(\", \")); r }\n}\n\n");
     writeln!(out, "const __DEFAULT_PORT: u16 = {};", app.port).unwrap();
+    // The files of static/ go inside the binary: the server needs nothing beside it.
+    let mut embedded = Vec::new();
+    for file in &app.statics {
+        let path = app.root.join(&file.file);
+        let path = path.canonicalize().unwrap_or(path);
+        let path = path
+            .to_str()
+            .ok_or_else(|| format!("{}: the path is not UTF-8", file.file.display()))?;
+        embedded.push(format!(
+            "({:?}.to_string(), {:?}, include_bytes!({:?}).to_vec())",
+            file.url, file.content_type, path
+        ));
+    }
+    let statics = embedded.join(", ");
     writeln!(
         out,
-        "fn __rt_settings() {{ __rt_configure(__RtConfig {{ max_body: {}, timeout_ms: {}, max_connections: {}, cors: vec![{}] }}); }}",
+        "fn __rt_settings() {{ __rt_configure(__RtConfig {{ max_body: {}, timeout_ms: {}, max_connections: {}, cors: vec![{}] }}); __rt_set_static(vec![{}]); }}",
         app.web.max_body_bytes,
         app.web.timeout_ms,
         app.web.max_connections,
@@ -306,7 +320,8 @@ pub fn emit_server(app: &WebApp, modules: &[irq_hir::Module]) -> Result<String, 
             .iter()
             .map(|o| format!("{o:?}.to_string()"))
             .collect::<Vec<_>>()
-            .join(", ")
+            .join(", "),
+        statics
     )
     .unwrap();
     writeln!(

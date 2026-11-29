@@ -1,6 +1,7 @@
 // ---------------------------------------------------------------- HTML runtime
 //
-// Building HTML for `text`, `element`, `fragment`, `page` and `trusted_html`.
+// Building HTML for `text`, `element`, `fragment`, `page`, `trusted_html`,
+// `stylesheet` and `script`.
 // One file, used twice: the Rust backend pastes its text into every program,
 // and the reference interpreter compiles it (`include!`), so both escape
 // exactly alike. It must stay plain Rust that compiles under editions 2015,
@@ -143,6 +144,21 @@ pub fn __rt_html_page(title: &str, body: &[String]) -> String {
     }
     out.push_str("</body></html>");
     out
+}
+
+/// `<link rel="stylesheet">` for a file of the app's `static/` folder. The
+/// compiler only accepts a literal `/static/...css` path; the escape is a
+/// second guard.
+#[allow(dead_code)]
+pub fn __rt_html_stylesheet(path: &str) -> String {
+    format!("<link rel=\"stylesheet\" href=\"{}\">", __rt_html_escape(path))
+}
+
+/// `<script defer>` for a file of the app's `static/` folder (never inline code:
+/// the page's policy runs only scripts this server sends as files).
+#[allow(dead_code)]
+pub fn __rt_html_script(path: &str) -> String {
+    format!("<script src=\"{}\" defer></script>", __rt_html_escape(path))
 }
 
 /// A `Redirect` value: the target path on the first line, then what to do with

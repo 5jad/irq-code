@@ -76,8 +76,22 @@ pub fn new_app(dir: &Path) -> Result<Vec<PathBuf>, String> {
     )?;
     write_new(
         dir,
+        Path::new("app/root/routes/index.irq"),
+        &format!(
+            "# GET /: the home page. Its look is static/site.css.\npub fn get() -> Html\n  auth: none\n  body:\n    let heading: Html = element(\"h1\", {{}}, [text({name:?})])\n    return page({name:?}, [stylesheet(\"/static/site.css\"), element(\"main\", {{}}, [heading])])\n"
+        ),
+        &mut made,
+    )?;
+    write_new(
+        dir,
+        Path::new("static/site.css"),
+        "/* Served at /static/site.css. Pages link it with stylesheet(\"/static/site.css\"). */\nbody { margin: 0; font: 16px/1.5 system-ui, sans-serif; }\nmain { max-width: 40rem; margin: 2rem auto; padding: 0 1rem; }\n",
+        &mut made,
+    )?;
+    write_new(
+        dir,
         Path::new("app/root/tests.http.toml"),
-        "# HTTP cases, run by `irq web test`.\n[[case]]\nname = \"the app is healthy\"\nrequest = { method = \"GET\", path = \"/health\" }\nexpect = { status = 200, body = { status = \"ok\" } }\n",
+        "# HTTP cases, run by `irq web test`.\n[[case]]\nname = \"the app is healthy\"\nrequest = { method = \"GET\", path = \"/health\" }\nexpect = { status = 200, body = { status = \"ok\" } }\n\n[[case]]\nname = \"the home page is served\"\nrequest = { method = \"GET\", path = \"/\" }\nexpect = { status = 200 }\n",
         &mut made,
     )?;
     Ok(made)

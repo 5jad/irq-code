@@ -1717,7 +1717,8 @@ fn intrinsic(
         "execute" | "insert" | "start_session" => 3,
         "user_id" | "hash_password" | "end_session" => 1,
         "has_role" | "verify_password" | "read_secret" | "http_get" | "page" => 2,
-        "text" | "fragment" | "trusted_html" | "redirect" | "sign_out" => 1,
+        "text" | "fragment" | "trusted_html" | "redirect" | "sign_out" | "stylesheet"
+        | "script" => 1,
         "sign_in" => 2,
         "element" => 3,
         "http_post" => 3,
@@ -1859,6 +1860,19 @@ fn intrinsic(
         }
         "fragment" => {
             expect(0, "list<Html>")?;
+            "Html".to_owned()
+        }
+        "stylesheet" | "script" => {
+            let extension = if name == "stylesheet" { ".css" } else { ".js" };
+            match &arguments[0] {
+                Expression::String(path)
+                    if irq_ast::static_path(path) && path.ends_with(extension) => {}
+                _ => {
+                    return Err(format!(
+                        "`{name}` names a file of the app's `static/` folder as a literal: \"/static/site{extension}\""
+                    ));
+                }
+            }
             "Html".to_owned()
         }
         "redirect" | "sign_in" | "sign_out" => {

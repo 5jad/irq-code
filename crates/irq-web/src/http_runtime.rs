@@ -45,12 +45,102 @@ fn __rt_config() -> __RtConfig {
         .unwrap_or_default()
 }
 
+const __RT_PAGE_POLICY: &str = "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' https: data:; font-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+
+/// One file of the app's `static/` folder, served at its URL.
+pub(crate) struct __RtStatic {
+    pub(crate) url: String,
+    pub(crate) content_type: &'static str,
+    pub(crate) bytes: std::sync::Arc<Vec<u8>>,
+    pub(crate) etag: String,
+}
+
+static __RT_STATIC: std::sync::Mutex<Vec<std::sync::Arc<__RtStatic>>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Sets the files `/static/...` answers with: (URL, content type, bytes).
+pub(crate) fn __rt_set_static(files: Vec<(String, &'static str, Vec<u8>)>) {
+    let table = files
+        .into_iter()
+        .map(|(url, content_type, bytes)| {
+            // FNV-1a: a stable fingerprint of the content, for `ETag`.
+            let mut hash: u64 = 0xcbf29ce484222325;
+            for b in &bytes {
+                hash ^= u64::from(*b);
+                hash = hash.wrapping_mul(0x100000001b3);
+            }
+            std::sync::Arc::new(__RtStatic {
+                url,
+                content_type,
+                etag: format!("\"{hash:016x}-{}\"", bytes.len()),
+                bytes: std::sync::Arc::new(bytes),
+            })
+        })
+        .collect();
+    *__RT_STATIC.lock().unwrap_or_else(|e| e.into_inner()) = table;
+}
+
+/// Called before a file is looked up: `irq web dev` reloads the app here when a
+/// file changed, so an edited stylesheet is sent at once. A built server sets none.
+pub(crate) type __RtStaticHook = dyn Fn() + Send + Sync;
+static __RT_STATIC_HOOK: std::sync::Mutex<Option<std::sync::Arc<__RtStaticHook>>> =
+    std::sync::Mutex::new(None);
+
+#[allow(dead_code)]
+pub(crate) fn __rt_set_static_hook(hook: std::sync::Arc<__RtStaticHook>) {
+    *__RT_STATIC_HOOK.lock().unwrap_or_else(|e| e.into_inner()) = Some(hook);
+}
+
+/// `GET /static/...`: the file, or 404. Only `GET` and `HEAD` reach a file.
+fn __rt_static(method: &str, path: &str) -> __RtResponse {
+    let hook = __RT_STATIC_HOOK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if let Some(hook) = hook {
+        hook();
+    }
+    if method != "GET" && method != "HEAD" {
+        let mut r = __RtResponse::error(405, "MethodNotAllowed", None);
+        r.allow = Some("GET, HEAD".into());
+        return r;
+    }
+    let found = __RT_STATIC
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|f| f.url == path)
+        .cloned();
+    match found {
+        None => __RtResponse::error(404, "NotFound", None),
+        Some(file) => __RtResponse {
+            status: 200,
+            body: String::new(),
+            allow: None,
+            headers: vec![
+                ("Content-Type".into(), file.content_type.into()),
+                ("ETag".into(), file.etag.clone()),
+                // Asked again each time, answered 304 while unchanged.
+                ("Cache-Control".into(), "no-cache".into()),
+                // An SVG opened on its own runs nothing either.
+                (
+                    "Content-Security-Policy".into(),
+                    "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; sandbox".into(),
+                ),
+            ],
+            bytes: Some(file.bytes.clone()),
+        },
+    }
+}
+
 pub(crate) struct __RtResponse {
     pub(crate) status: u16,
     pub(crate) body: String,
     pub(crate) allow: Option<String>,
     /// More headers (CORS).
     pub(crate) headers: Vec<(String, String)>,
+    /// A file of `static/`, sent instead of `body`.
+    pub(crate) bytes: Option<std::sync::Arc<Vec<u8>>>,
 }
 
 impl __RtResponse {
@@ -60,21 +150,21 @@ impl __RtResponse {
             body,
             allow: None,
             headers: Vec::new(),
+            bytes: None,
         }
     }
-    /// A page: `Html` from a route. Its policy lets the page load its own
-    /// images and post its own forms, and nothing else (no scripts at all).
+    /// A page: `Html` from a route. Its policy lets the page use its own
+    /// stylesheets, scripts, fonts and images (files of `static/`), call its own
+    /// API, and post its own forms; nothing inline runs and nothing else loads.
     pub(crate) fn html(status: u16, body: String) -> Self {
         __RtResponse {
             status,
             body,
             allow: None,
+            bytes: None,
             headers: vec![
                 ("Content-Type".into(), "text/html; charset=utf-8".into()),
-                (
-                    "Content-Security-Policy".into(),
-                    "default-src 'none'; img-src 'self' https: data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'".into(),
-                ),
+                ("Content-Security-Policy".into(), __RT_PAGE_POLICY.into()),
             ],
         }
     }
@@ -100,6 +190,7 @@ impl __RtResponse {
             body: String::new(),
             allow: None,
             headers,
+            bytes: None,
         }
     }
     pub(crate) fn no_content() -> Self {
@@ -108,6 +199,7 @@ impl __RtResponse {
             body: String::new(),
             allow: None,
             headers: Vec::new(),
+            bytes: None,
         }
     }
     pub(crate) fn error(status: u16, name: &str, field: Option<&str>) -> Self {
@@ -123,6 +215,7 @@ impl __RtResponse {
             body,
             allow: None,
             headers: Vec::new(),
+            bytes: None,
         }
     }
 }
@@ -219,6 +312,7 @@ fn __rt_reason(status: u16) -> &'static str {
         200 => "OK",
         204 => "No Content",
         303 => "See Other",
+        304 => "Not Modified",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
@@ -240,19 +334,29 @@ fn __rt_reason(status: u16) -> &'static str {
 }
 
 fn __rt_write(stream: &mut std::net::TcpStream, r: &__RtResponse) {
+    __rt_write_as(stream, r, false);
+}
+
+/// Writes the response; `head_only` (a `HEAD` request) leaves the body out but
+/// keeps its `Content-Length`.
+fn __rt_write_as(stream: &mut std::net::TcpStream, r: &__RtResponse, head_only: bool) {
     use std::io::Write;
     // An API answers JSON only: nothing in it may run, be framed or leak a referrer.
+    let length = r.bytes.as_ref().map_or(r.body.len(), |b| b.len());
+    let has = |name: &str| r.headers.iter().any(|(n, _)| n == name);
     let mut head = format!(
-        "HTTP/1.1 {} {}\r\nContent-Length: {}\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\n",
+        "HTTP/1.1 {} {}\r\nContent-Length: {}\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\n",
         r.status,
         __rt_reason(r.status),
-        r.body.len()
+        length
     );
-    let has = |name: &str| r.headers.iter().any(|(n, _)| n == name);
+    if !has("Cache-Control") {
+        head.push_str("Cache-Control: no-store\r\n");
+    }
     if !has("Content-Security-Policy") {
         head.push_str("Content-Security-Policy: default-src 'none'; frame-ancestors 'none'\r\n");
     }
-    if !r.body.is_empty() && !has("Content-Type") {
+    if length > 0 && !has("Content-Type") {
         head.push_str("Content-Type: application/json\r\n");
     }
     if let Some(allow) = &r.allow {
@@ -263,7 +367,16 @@ fn __rt_write(stream: &mut std::net::TcpStream, r: &__RtResponse) {
     }
     head.push_str("\r\n");
     let _ = stream.write_all(head.as_bytes());
-    let _ = stream.write_all(r.body.as_bytes());
+    if !head_only {
+        match &r.bytes {
+            Some(bytes) => {
+                let _ = stream.write_all(bytes);
+            }
+            None => {
+                let _ = stream.write_all(r.body.as_bytes());
+            }
+        }
+    }
     let _ = stream.flush();
 }
 
@@ -320,6 +433,7 @@ fn __rt_serve(stream: &mut std::net::TcpStream, router: &__RtRouter) -> (String,
     let mut cookie: Option<String> = None;
     let mut cross_site = false;
     let mut preflight = false;
+    let mut if_none_match: Option<String> = None;
     for line in lines {
         let (name, value) = match line.split_once(':') {
             Some(pair) => pair,
@@ -353,6 +467,7 @@ fn __rt_serve(stream: &mut std::net::TcpStream, router: &__RtRouter) -> (String,
                     .filter(|t| !t.is_empty());
             }
             "access-control-request-method" => preflight = true,
+            "if-none-match" => if_none_match = Some(value.to_string()),
             "authorization" => {
                 bearer = value
                     .strip_prefix("Bearer ")
@@ -425,7 +540,23 @@ fn __rt_serve(stream: &mut std::net::TcpStream, router: &__RtRouter) -> (String,
             .push(("Access-Control-Allow-Origin".into(), origin));
         response.headers.push(("Vary".into(), "Origin".into()));
     }
-    __rt_write(stream, &response);
+    // A file the browser already has: `304`, without the file.
+    if response.bytes.is_some()
+        && if_none_match.is_some_and(|tags| {
+            response
+                .headers
+                .iter()
+                .find(|(n, _)| n == "ETag")
+                .is_some_and(|(_, etag)| tags.split(',').any(|t| t.trim() == etag))
+        })
+    {
+        response.status = 304;
+        response.bytes = None;
+        response
+            .headers
+            .retain(|(n, _)| n == "ETag" || n == "Cache-Control");
+    }
+    __rt_write_as(stream, &response, method == "HEAD");
     (method, path, response.status)
 }
 
@@ -447,6 +578,10 @@ where
         Some((p, q)) => (p, q),
         None => (target, ""),
     };
+    // The app's `static/` folder answers every URL under `/static/`; no route can.
+    if path.starts_with("/static/") {
+        return __rt_static(method, path);
+    }
     let trimmed = if path.len() > 1 {
         path.trim_end_matches('/')
     } else {

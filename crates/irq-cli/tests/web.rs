@@ -682,10 +682,11 @@ fn new_and_add_create_files_that_pass_check() {
     }
     let (ok, checked) = run(&["web", "check", app_s]);
     assert!(ok, "{checked}");
-    assert_eq!(checked["routes"], 7);
+    assert_eq!(checked["routes"], 8);
     let (ok, tested) = run(&["web", "test", app_s]);
     assert!(ok, "{tested}");
-    assert_eq!(tested["passed"], 2);
+    assert_eq!(tested["passed"], 3);
+    assert!(app.join("static/site.css").is_file());
     assert_eq!(
         std::fs::read_to_string(app.join("irq.toml")).unwrap(),
         "[package]\nname = \"my_app\"\n\n[web]\nport = 8080\n"
@@ -1630,7 +1631,7 @@ fn postgres_runs_the_tasks_app_like_sqlite() {
         .unwrap();
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert!(output.status.success(), "{report}");
-    assert_eq!(report["passed"], 53);
+    assert_eq!(report["passed"], 55);
     assert_eq!(report["uncovered"], serde_json::json!([]));
 
     // Two schemas, one per server.
@@ -1908,4 +1909,222 @@ fn dev_server_takes_its_database_file_from_db() {
     assert!(db.exists());
     assert!(!app.join("data").exists());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Sends `request` and returns (status, head, body bytes).
+fn raw_bytes(port: u16, request: &str) -> (u16, String, Vec<u8>) {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).unwrap();
+    let at = response
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .unwrap_or(response.len());
+    let head = String::from_utf8_lossy(&response[..at]).into_owned();
+    let body = response.get(at + 4..).unwrap_or_default().to_vec();
+    let status = head
+        .split(' ')
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    (status, head, body)
+}
+
+fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+    head.lines().find_map(|l| {
+        l.split_once(':')
+            .filter(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.trim())
+    })
+}
+
+/// `static/` is served at `/static/...` with its type, an ETag and `304`, the
+/// same bytes from the interpreter and from a built server (which carries the
+/// files inside it); pages link stylesheets and scripts only from there.
+#[test]
+fn static_files_and_styled_pages_are_served_alike_by_both_servers() {
+    let dir = temp_dir("static");
+    let app = dir.join("app");
+    copy_tree(&shop(), &app);
+    let css = "body { color: #123; }\n";
+    let js = "document.documentElement.dataset.ready = \"yes\";\n";
+    // Not UTF-8: a file is sent as bytes.
+    let png: Vec<u8> = vec![
+        0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0x00, 0xfe,
+    ];
+    std::fs::create_dir_all(app.join("static/img")).unwrap();
+    std::fs::write(app.join("static/site.css"), css).unwrap();
+    std::fs::write(app.join("static/app.js"), js).unwrap();
+    std::fs::write(app.join("static/img/logo.png"), &png).unwrap();
+    std::fs::write(
+        app.join("app/root/routes/about.irq"),
+        "# GET /about\npub fn get() -> Html\n  auth: none\n  body:\n    let logo: Html = element(\"img\", {\"src\": \"/static/img/logo.png\", \"alt\": \"logo\"}, [])\n    return page(\"About\", [stylesheet(\"/static/site.css\"), script(\"/static/app.js\"), logo])\n",
+    )
+    .unwrap();
+    let binary = dir.join(format!("shop{}", std::env::consts::EXE_SUFFIX));
+    let built = irq()
+        .args(["web", "build"])
+        .arg(&app)
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&built.stdout),
+        String::from_utf8_lossy(&built.stderr)
+    );
+    // The built server needs nothing beside it: the folder is gone.
+    std::fs::rename(app.join("static"), dir.join("moved")).unwrap();
+    let built = start(&binary);
+    std::fs::rename(dir.join("moved"), app.join("static")).unwrap();
+    let dev = start_dev(&app);
+    let get = |path: &str| format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n");
+    for server in [&dev, &built] {
+        let p = server.port;
+        for (path, bytes, kind) in [
+            (
+                "/static/site.css",
+                css.as_bytes(),
+                "text/css; charset=utf-8",
+            ),
+            (
+                "/static/app.js",
+                js.as_bytes(),
+                "text/javascript; charset=utf-8",
+            ),
+            ("/static/img/logo.png", &png[..], "image/png"),
+        ] {
+            let (status, head, body) = raw_bytes(p, &get(path));
+            assert_eq!(status, 200, "{path}: {head}");
+            assert_eq!(body, bytes, "{path}");
+            assert_eq!(header(&head, "content-type"), Some(kind));
+            assert_eq!(header(&head, "cache-control"), Some("no-cache"));
+            assert_eq!(header(&head, "x-content-type-options"), Some("nosniff"));
+            let etag = header(&head, "etag").unwrap().to_owned();
+            let (status, again, body) = raw_bytes(
+                p,
+                &format!("GET {path} HTTP/1.1\r\nHost: x\r\nIf-None-Match: {etag}\r\n\r\n"),
+            );
+            assert_eq!((status, body.len()), (304, 0), "{again}");
+            let (status, head_only, body) =
+                raw_bytes(p, &format!("HEAD {path} HTTP/1.1\r\nHost: x\r\n\r\n"));
+            assert_eq!(status, 200);
+            assert!(body.is_empty());
+            assert_eq!(
+                header(&head_only, "content-length"),
+                Some(bytes.len().to_string().as_str())
+            );
+        }
+        // Nothing outside the folder, nothing missing, and only reading.
+        for path in [
+            "/static/../irq.toml",
+            "/static/%2e%2e/irq.toml",
+            "/static/missing.css",
+            "/static/",
+        ] {
+            assert_eq!(raw_bytes(p, &get(path)).0, 404, "{path}");
+        }
+        assert_eq!(
+            raw_bytes(
+                p,
+                "POST /static/site.css HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n"
+            )
+            .0,
+            405
+        );
+        let (status, head, body) = raw_bytes(p, &get("/about"));
+        assert_eq!(status, 200);
+        let page = String::from_utf8(body).unwrap();
+        assert!(
+            page.contains("<link rel=\"stylesheet\" href=\"/static/site.css\">"),
+            "{page}"
+        );
+        assert!(
+            page.contains("<script src=\"/static/app.js\" defer></script>"),
+            "{page}"
+        );
+        let policy = header(&head, "content-security-policy").unwrap();
+        assert!(policy.contains("style-src 'self'") && policy.contains("script-src 'self'"));
+        assert!(!policy.contains("unsafe-inline"), "{policy}");
+    }
+    // The same bytes and headers from both servers.
+    for path in ["/static/site.css", "/static/img/logo.png", "/about"] {
+        assert_eq!(
+            raw_bytes(dev.port, &get(path)),
+            raw_bytes(built.port, &get(path)),
+            "{path}"
+        );
+    }
+    // The dev server sends an edited file at once.
+    std::fs::write(app.join("static/site.css"), "body { color: red; }\n").unwrap();
+    assert_eq!(
+        raw_bytes(dev.port, &get("/static/site.css")).2,
+        b"body { color: red; }\n"
+    );
+    drop((built, dev));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn static_files_and_their_links_are_checked() {
+    let page = |path: &str| {
+        format!(
+            "pub fn get() -> Html\n  auth: none\n  body:\n    return page(\"x\", [stylesheet({path:?})])\n"
+        )
+    };
+    assert!(
+        check(&[
+            ("static/site.css", "p {}"),
+            ("app/items/routes/index.irq", &page("/static/site.css")),
+        ])
+        .is_empty()
+    );
+    assert_rejects(
+        &[
+            ("static/tool.exe", "MZ"),
+            ("app/items/routes/index.irq", GET_OK),
+        ],
+        "not a static file type",
+    );
+    assert_rejects(
+        &[
+            ("static/.env", "SECRET=1"),
+            ("app/items/routes/index.irq", GET_OK),
+        ],
+        "does not start with `.`",
+    );
+    assert_rejects(
+        &[("app/items/routes/index.irq", &page("/static/missing.css"))],
+        "/static/missing.css is not a file of static/",
+    );
+    assert_rejects(
+        &[
+            ("static/site.css", "p {}"),
+            ("app/items/routes/index.irq", &page("/site.css")),
+        ],
+        "names a file of the app's `static/` folder",
+    );
+    assert_rejects(
+        &[
+            ("static/site.css", "p {}"),
+            ("app/items/routes/index.irq", &page("/static/site.js")),
+        ],
+        "names a file of the app's `static/` folder",
+    );
+    assert_rejects(
+        &[(
+            "app/items/routes/index.irq",
+            "pub fn get(query: Query) -> Html\n  auth: none\n  body:\n    return page(\"x\", [script(query.file)])\n\npub struct Query\n  file: str\n",
+        )],
+        "names a file of the app's `static/` folder",
+    );
+    assert_rejects(
+        &[
+            ("app/static/model.irq", "pub struct X\n  v: i64\n"),
+            ("app/items/routes/index.irq", GET_OK),
+        ],
+        "name this feature otherwise",
+    );
 }

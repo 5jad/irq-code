@@ -444,8 +444,9 @@ pub fn get(query: Query) -> Html
 What the compiler checks:
 
 - **Element names** are literals from a fixed list of 66. It has no `script`, `style`,
-  `iframe`, `object`, `embed` or `base`, so nothing on a page runs code or loads another
-  document.
+  `iframe`, `object`, `embed` or `base`, so no element runs code or loads another
+  document. Stylesheets and scripts come only from the app's own files
+  ([below](#styles-scripts-and-static-files)).
 - **Attributes** are a map written in place, with literal names from a fixed list, plus
   `aria-*` and `data-*`. There are no `on...` handlers and no `style`.
 - **Values** are always escaped.
@@ -461,11 +462,60 @@ What happens at run time:
   `JaVa	ScRiPt:` is caught too.
 - **A route returning `Html`** answers `200` with `Content-Type: text/html;
   charset=utf-8` and a strict policy:
-  `default-src 'none'; img-src 'self' https: data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`.
-  The page can show its own images and post its own forms, and nothing else.
+  `default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' https: data:; font-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`.
+  The page can use its own files, call its own API and post its own forms, and nothing
+  inline runs.
 
 The interpreter and compiled programs build HTML from one shared file, so `dev` and a
 built server send the same bytes.
+
+### Styles, scripts and static files
+
+Files in the app's `static/` folder are served at `/static/<path>`:
+`static/css/site.css` is `/static/css/site.css`. A page uses them with two built-ins:
+
+| Built-in | Gives |
+| --- | --- |
+| `stylesheet("/static/site.css")` | `<link rel="stylesheet" href="/static/site.css">` |
+| `script("/static/app.js")` | `<script src="/static/app.js" defer></script>` |
+
+```text
+pub fn get() -> Html
+  auth: none
+  body:
+    let logo: Html = element("img", {"src": "/static/logo.png", "alt": "Logo"}, [])
+    return page("Home", [stylesheet("/static/site.css"), script("/static/app.js"), logo])
+```
+
+What the compiler and `irq web check` enforce:
+
+- **The path is a literal** that starts with `/static/` and ends with `.css` (for
+  `stylesheet`) or `.js` (for `script`), and **the file exists**. A page cannot load a
+  stylesheet or a script named by a request or a database.
+- **No inline code.** There is still no `style` attribute, no `<style>`, no inline
+  `<script>` and no `on...` handler. The page's policy now reads
+  `style-src 'self'; script-src 'self'; font-src 'self'; connect-src 'self'`, so a script
+  of `static/` runs and may call the app's own API, and nothing injected into a page can
+  run.
+- **Known types only**, each sent with a fixed `Content-Type` and `nosniff`: css, js,
+  mjs, png, jpg, jpeg, gif, webp, avif, svg, ico, woff2, woff, txt and pdf.
+- **Plain names**: letters, digits, `-`, `_` and `.`. No hidden files (`.env`), and no
+  links that could lead out of the folder.
+- **Size**: at most 5 MiB a file and 50 MiB in all.
+- `/static/...` belongs to the folder: no feature may be named `static`.
+
+How they are served:
+
+- `GET` and `HEAD` only. Any other method is `405`, and a missing file is `404`. Only an
+  exact file name matches, so `..` and encoded tricks find nothing.
+- Every file has an `ETag` and `Cache-Control: no-cache`. The browser asks each time and
+  gets `304 Not Modified` while the file is unchanged.
+- A file is sent with `Content-Security-Policy: default-src 'none'; sandbox`, so an SVG
+  opened on its own runs nothing.
+- `irq web dev` reads the folder on every change, so an edited stylesheet shows on the
+  next request. **`irq web build` puts the files inside the binary**: the server needs
+  nothing beside it.
+- `irq web new` starts every app with `static/site.css` and a home page that uses it.
 
 ### Forms
 
@@ -662,7 +712,6 @@ cors = ["https://app.example"]
 
 | Missing | Phase |
 | --- | --- |
-| static files (CSS, images, scripts) and styled pages: a page has no `style`, `link` or `script` | next |
 | file uploads (`multipart/form-data`) | next |
 | sending email, background jobs | after 1.0 |
 | keep-alive, TLS, HTTP/2 | after 1.0 (use a reverse proxy) |

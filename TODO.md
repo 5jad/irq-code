@@ -192,6 +192,7 @@
 - [x] W3.2: قاعدة البيانات SQLite: قدرة `Db`، و`query`/`query_one`/`query_opt`/`execute`/`insert`، وSQL حرفي، وmigrations، وفحص كل استعلام مقابل المخطط، وملكية الجداول بالـauthorizer، وtransaction لكل طلب، وبناء بـcargo.
 - [x] PostgreSQL (W3.3): نفس الكود، وmigrations مشتركة، وتجمّع اتصالات، وTLS، وschema لكل ملف اختبار، وCI.
 - [x] `db: fresh` داخل `test`: قاعدة جديدة بالـmigrations لكل اختبار (SQLite وPostgreSQL)، تُحذف بعده.
+- [x] ملفات `static/` (CSS، وJS، وصور، وخطوط) مع `stylesheet()` و`script()`: مسار حرفي لملف موجود، و`ETag`/`304`، ومضمّنة بالخادم المبني، وبلا كود inline.
 - [x] W6: صفحات HTML (`Html` آمن بالبناء، ونماذج، و`Redirect`، وكوكي جلسات مع حماية CSRF).
 - [x] W4.1: `auth:` إجباري، و`CurrentUser`، وجلسات bearer، وArgon2، و401/403 بنفس الطريقة بكل مكان.
 - [x] W4.2a: `irq web audit`، و`irq web openapi`.

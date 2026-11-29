@@ -1046,6 +1046,8 @@ impl<'m, 'h> Machine<'m, 'h> {
             }
             "text" => Value::Str(html::__rt_html_escape(&text_of(&values[0]))),
             "trusted_html" => Value::Str(text_of(&values[0])),
+            "stylesheet" => Value::Str(html::__rt_html_stylesheet(&text_of(&values[0]))),
+            "script" => Value::Str(html::__rt_html_script(&text_of(&values[0]))),
             "redirect" => Value::Str(html::__rt_redirect(&text_of(&values[0]), None)),
             "sign_in" => Value::Str(html::__rt_redirect(
                 &text_of(&values[0]),

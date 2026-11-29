@@ -1862,6 +1862,8 @@ fn emit_intrinsic(name: &str, args: &[Expression], ty: &Type) -> Result<String, 
         ),
         "sign_out" => format!("__rt_redirect({}, Some(\"-\"))", emit_borrow(&args[0])?),
         "trusted_html" => format!("String::from({})", emit_expr(&args[0])?),
+        "stylesheet" => format!("__rt_html_stylesheet({})", emit_borrow(&args[0])?),
+        "script" => format!("__rt_html_script({})", emit_borrow(&args[0])?),
         "fragment" => format!("({}).concat()", emit_borrow(&args[0])?),
         "page" => format!(
             "__rt_html_page({}, {})",

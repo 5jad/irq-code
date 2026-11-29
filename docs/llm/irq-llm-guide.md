@@ -141,8 +141,8 @@ Other services: list hosts in irq.toml `[http] allow = ["api.example.com"]`; tak
 ## Web pages (HTML)
 `Html` is a type; a `str` is never `Html`. Build it with `text(s)` (escapes),
 `element("div", {"class": "x"}, [children])` (literal element names and attribute
-names, a map written in place, `{}` for none), `fragment([..])`, `page(title, [body])`. No
-`script`/`style` elements, no `on*`/`style` attributes. A route returning `Html` answers a
+names, a map written in place, `{}` for none), `fragment([..])`, `page(title, [body])`, `stylesheet("/static/x.css")` and `script("/static/x.js")` (literal paths of files in the app's `static/` folder, served at `/static/...`). No
+`script`/`style` elements (use `script(...)`/`stylesheet(...)`), no `on*`/`style` attributes. A route returning `Html` answers a
 page; returning `Redirect` answers 303: `redirect("/path")`, `sign_in("/path", token)` (sets
 the session cookie), `sign_out("/")`. A `Payload` of scalars also accepts HTML forms.
 Never use `trusted_html` with user text. `Html` cannot be a struct field.

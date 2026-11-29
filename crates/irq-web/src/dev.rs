@@ -56,6 +56,8 @@ fn fingerprint(root: &Path) -> u64 {
     }
     let mut files = Vec::new();
     walk(&root.join("app"), &mut files);
+    walk(&root.join("static"), &mut files);
+    walk(&root.join("db"), &mut files);
     if let Ok(meta) = std::fs::metadata(root.join("irq.toml")) {
         files.push((root.join("irq.toml"), meta.len(), meta.modified().ok()));
     }
@@ -118,6 +120,9 @@ pub(crate) fn open_database(loaded: &Loaded, target: &DbTarget) -> Result<(), Ve
         cors: web.cors.clone(),
     });
     crate::db_runtime::__rt_http_set_allow(&loaded.app.http);
+    let files = crate::statics::read_all(&loaded.app)
+        .map_err(|m| vec![WebDiagnostic::web(Some(PathBuf::from("static")), None, m)])?;
+    crate::http_runtime::__rt_set_static(files);
     if !crate::needs_native(&loaded.app, &loaded.modules) {
         return Ok(());
     }
@@ -272,25 +277,31 @@ pub fn serve(
         loaded: Ok(Arc::new(first)),
     });
     let root = root.to_owned();
+    // Reloads when a file changed; answers the app as it is now.
+    let current = Arc::new(move || {
+        let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
+        let now = fingerprint(&root);
+        if now != state.fingerprint {
+            state.fingerprint = now;
+            state.loaded = match load(&root, db.as_deref()) {
+                Ok(loaded) => {
+                    report(&[]);
+                    Ok(Arc::new(loaded))
+                }
+                Err(problems) => {
+                    report(&problems);
+                    Err(())
+                }
+            };
+        }
+        state.loaded.clone()
+    });
+    let reload = current.clone();
+    crate::http_runtime::__rt_set_static_hook(Arc::new(move || {
+        let _ = reload();
+    }));
     let router: Arc<__RtRouter> = Arc::new(move |method, segs, query, body, media, bearer| {
-        let current = {
-            let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
-            let now = fingerprint(&root);
-            if now != state.fingerprint {
-                state.fingerprint = now;
-                state.loaded = match load(&root, db.as_deref()) {
-                    Ok(loaded) => {
-                        report(&[]);
-                        Ok(Arc::new(loaded))
-                    }
-                    Err(problems) => {
-                        report(&problems);
-                        Err(())
-                    }
-                };
-            }
-            state.loaded.clone()
-        };
+        let current = current();
         match current {
             Ok(loaded) => route(&loaded, method, segs, query, body, media, bearer).0,
             Err(()) => __RtResponse::error(500, "AppHasErrors", None),

@@ -71,3 +71,13 @@ expect = { status = 303 }
 name = "so the token no longer works"
 request = { method = "GET", path = "/pages/tasks", token = "{ada}" }
 expect = { status = 401 }
+
+[[case]]
+name = "the pages' stylesheet is served from static/"
+request = { method = "GET", path = "/static/site.css" }
+expect = { status = 200 }
+
+[[case]]
+name = "a file that is not in static/ is not found"
+request = { method = "GET", path = "/static/../irq.toml" }
+expect = { status = 404 }
