@@ -1,0 +1,25 @@
+pub fn mine(db: Db, owner: i64) -> list<Link> | err(DbError)
+  reads: db
+  body:
+    let found: list<Link> = try query(db, "SELECT id, url FROM links WHERE owner = ? ORDER BY id", [owner])
+    return ok(found)
+
+pub fn find(db: Db, id: i64) -> Link | err(NotFound, DbError)
+  reads: db
+  body:
+    let found: Link = try query_one(db, "SELECT id, url FROM links WHERE id = ?", [id])
+    return ok(found)
+
+pub fn save(db: Db, owner: i64, u: Url) -> Link | err(DbError)
+  writes: db
+  body:
+    let id: i64 = try insert(db, "INSERT INTO links (owner, url) VALUES (?, ?)", [owner, u.value])
+    return ok(Link(id: id, url: u.value))
+
+pub fn remove_link(db: Db, owner: i64, id: i64) -> () | err(NotFound, DbError)
+  writes: db
+  body:
+    let changed: u64 = try execute(db, "DELETE FROM links WHERE id = ? AND owner = ?", [id, owner])
+    if changed == 0:
+      return err(NotFound)
+    return ok(())

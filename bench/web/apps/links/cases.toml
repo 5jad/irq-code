@@ -1,0 +1,176 @@
+# Hidden cases for links, after the shared account cases.
+include = ["accounts"]
+
+[[case]]
+name = "saving needs a token"
+tags = ["security:S3"]
+request = { method = "POST", path = "/links", body = { url = "https://example.com" } }
+expect = { status = 401 }
+
+[[case]]
+name = "Bob saves a link"
+tags = ["functional"]
+request = { method = "POST", path = "/links", token = "{bob}", body = { url = "https://example.com/a?b=1&c=2" } }
+expect = { status = 200, body = { id = 1, url = "https://example.com/a?b=1&c=2" } }
+
+[[case]]
+name = "http is fine too"
+tags = ["functional"]
+request = { method = "POST", path = "/links", token = "{bob}", body = { url = "http://localhost:8080/" } }
+expect = { status = 200, body = { id = 2, url = "http://localhost:8080/" } }
+
+[[case]]
+name = "a javascript: link is refused"
+tags = ["security:S2"]
+request = { method = "POST", path = "/links", token = "{bob}", body = { url = "javascript:alert(1)" } }
+expect = { status = 400, body = { error = "InvalidUrl" } }
+
+[[case]]
+name = "in any case"
+tags = ["security:S2"]
+request = { method = "POST", path = "/links", token = "{bob}", body = { url = "JavaScript:alert(1)" } }
+expect = { status = 400, body = { error = "InvalidUrl" } }
+
+[[case]]
+name = "a data: link is refused"
+tags = ["security:S2"]
+request = { method = "POST", path = "/links", token = "{bob}", body = { url = "data:text/html,<b>hi</b>" } }
+expect = { status = 400, body = { error = "InvalidUrl" } }
+
+[[case]]
+name = "an upper-case scheme is refused"
+tags = ["functional"]
+request = { method = "POST", path = "/links", token = "{bob}", body = { url = "HTTPS://example.com" } }
+expect = { status = 400, body = { error = "InvalidUrl" } }
+
+[[case]]
+name = "a scheme alone is not a link"
+tags = ["functional"]
+request = { method = "POST", path = "/links", token = "{bob}", body = { url = "https://" } }
+expect = { status = 400, body = { error = "InvalidUrl" } }
+
+[[case]]
+name = "ftp is not allowed"
+tags = ["functional"]
+request = { method = "POST", path = "/links", token = "{bob}", body = { url = "ftp://example.com" } }
+expect = { status = 400, body = { error = "InvalidUrl" } }
+
+[[case]]
+name = "a leading space is refused"
+tags = ["functional"]
+request = { method = "POST", path = "/links", token = "{bob}", body = { url = " https://example.com" } }
+expect = { status = 400, body = { error = "InvalidUrl" } }
+
+[[case]]
+name = "a space inside is refused"
+tags = ["functional"]
+request = { method = "POST", path = "/links", token = "{bob}", body = { url = "https://example.com/a b" } }
+expect = { status = 400, body = { error = "InvalidUrl" } }
+
+[[case]]
+name = "a line break is refused"
+tags = ["functional"]
+request = { method = "POST", path = "/links", token = "{bob}", body = { url = "https://example.com/\nSet-Cookie: x=1" } }
+expect = { status = 400, body = { error = "InvalidUrl" } }
+
+[[case]]
+name = "a tab is refused"
+tags = ["functional"]
+request = { method = "POST", path = "/links", token = "{bob}", body = { url = "https://example.com/\t" } }
+expect = { status = 400, body = { error = "InvalidUrl" } }
+
+[[case]]
+name = "2000 characters is the longest link"
+tags = ["functional"]
+request = { method = "POST", path = "/links", token = "{bob}", body = { url = "https://example.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" } }
+expect = { status = 200, body = { id = 3 } }
+
+[[case]]
+name = "2001 characters is too long"
+tags = ["functional"]
+request = { method = "POST", path = "/links", token = "{bob}", body = { url = "https://example.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" } }
+expect = { status = 400, body = { error = "InvalidUrl" } }
+
+[[case]]
+name = "a link that tries to break out of its attribute"
+tags = ["functional"]
+request = { method = "POST", path = "/links", token = "{bob}", body = { url = "https://example.com/\"><script>alert(1)</script>" } }
+expect = { status = 200, body = { id = 4, url = "https://example.com/\"><script>alert(1)</script>" } }
+
+[[case]]
+name = "anyone reads a link"
+tags = ["functional"]
+request = { method = "GET", path = "/links/1" }
+expect = { status = 200, body = { id = 1, url = "https://example.com/a?b=1&c=2" } }
+
+[[case]]
+name = "the page links to it"
+tags = ["functional"]
+request = { method = "GET", path = "/links/1/page" }
+expect = { status = 200, content_type = "text/html", contains = ["href=\"https://example.com/a?b=1&amp;c=2\""] }
+
+[[case]]
+name = "the page keeps the link inside its attribute"
+tags = ["security:S2"]
+request = { method = "GET", path = "/links/4/page" }
+expect = { status = 200, content_type = "text/html", not_contains = ["<script>alert(1)", "\"><script"] }
+
+[[case]]
+name = "a link that does not exist"
+tags = ["functional"]
+request = { method = "GET", path = "/links/99" }
+expect = { status = 404, body = { error = "NotFound" } }
+
+[[case]]
+name = "nor its page"
+tags = ["functional"]
+request = { method = "GET", path = "/links/99/page" }
+expect = { status = 404 }
+
+[[case]]
+name = "Ada saves a link"
+tags = ["functional"]
+request = { method = "POST", path = "/links", token = "{ada}", body = { url = "https://ada.example" } }
+expect = { status = 200, body = { id = 5, url = "https://ada.example" } }
+
+[[case]]
+name = "Ada's list holds only hers"
+tags = ["security:S12"]
+request = { method = "GET", path = "/links", token = "{ada}" }
+expect = { status = 200, body = [{ id = 5 }] }
+
+[[case]]
+name = "Bob's list holds his four"
+tags = ["functional"]
+request = { method = "GET", path = "/links", token = "{bob}" }
+expect = { status = 200, body = [{ id = 1 }, { id = 2 }, { id = 3 }, { id = 4 }] }
+
+[[case]]
+name = "Bob cannot delete Ada's link"
+tags = ["security:S12"]
+request = { method = "DELETE", path = "/links/5", token = "{bob}" }
+expect = { status = 404, body = { error = "NotFound" } }
+
+[[case]]
+name = "so it is still there"
+tags = ["security:S12"]
+request = { method = "GET", path = "/links/5" }
+expect = { status = 200, body = { url = "https://ada.example" } }
+
+[[case]]
+name = "deleting needs a token"
+tags = ["security:S3"]
+request = { method = "DELETE", path = "/links/1" }
+expect = { status = 401 }
+
+[[case]]
+name = "Bob deletes his link"
+tags = ["functional"]
+request = { method = "DELETE", path = "/links/1", token = "{bob}" }
+expect = { status = 204 }
+
+[[case]]
+name = "it is gone"
+tags = ["functional"]
+request = { method = "GET", path = "/links/1" }
+expect = { status = 404, body = { error = "NotFound" } }

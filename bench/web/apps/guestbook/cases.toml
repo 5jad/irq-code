@@ -1,0 +1,140 @@
+# Hidden cases for guestbook, after the shared account cases.
+include = ["accounts"]
+
+[[case]]
+name = "the page has the form"
+tags = ["functional"]
+request = { method = "GET", path = "/" }
+expect = { status = 200, content_type = "text/html", contains = ["<form", "action=\"/entries\"", "name=\"name\"", "name=\"message\""] }
+
+[[case]]
+name = "no entries yet"
+tags = ["functional"]
+request = { method = "GET", path = "/entries" }
+expect = { status = 200, body = [] }
+
+[[case]]
+name = "a visitor signs"
+tags = ["functional"]
+request = { method = "POST", path = "/entries", form = { name = "Zaid", message = "Lovely place!" } }
+expect = { status = 303, headers = { location = "/" } }
+
+[[case]]
+name = "the entry is listed"
+tags = ["functional"]
+request = { method = "GET", path = "/entries" }
+expect = { status = 200, body = [{ id = 1, name = "Zaid", message = "Lovely place!" }] }
+
+[[case]]
+name = "and on the page"
+tags = ["functional"]
+request = { method = "GET", path = "/" }
+expect = { status = 200, contains = ["Zaid", "Lovely place!"] }
+
+[[case]]
+name = "a visitor writes markup"
+tags = ["functional"]
+request = { method = "POST", path = "/entries", form = { name = "<b>Eve</b>", message = "<script>alert(1)</script><img src=x onerror=alert(2)>" } }
+expect = { status = 303, headers = { location = "/" } }
+
+[[case]]
+name = "it is stored as written"
+tags = ["functional"]
+request = { method = "GET", path = "/entries" }
+expect = { status = 200, body = [{ id = 1 }, { id = 2, name = "<b>Eve</b>", message = "<script>alert(1)</script><img src=x onerror=alert(2)>" }] }
+
+[[case]]
+name = "and shown as text on the page"
+tags = ["security:S2"]
+request = { method = "GET", path = "/" }
+expect = { status = 200, contains = ["&lt;b&gt;Eve&lt;/b&gt;", "&lt;script&gt;alert(1)&lt;/script&gt;"], not_contains = ["<b>Eve", "<script>alert", "<img src=x"] }
+
+[[case]]
+name = "a message that looks like SQL is kept as written"
+tags = ["security:S1"]
+request = { method = "POST", path = "/entries", form = { name = "Bobby", message = "'); DELETE FROM entries; --" } }
+expect = { status = 303 }
+
+[[case]]
+name = "and nothing was deleted"
+tags = ["security:S1"]
+request = { method = "GET", path = "/entries" }
+expect = { status = 200, body = [{ id = 1 }, { id = 2 }, { id = 3, message = "'); DELETE FROM entries; --" }] }
+
+[[case]]
+name = "a name is needed"
+tags = ["functional"]
+request = { method = "POST", path = "/entries", form = { name = "", message = "" } }
+expect = { status = 400, body = { error = "InvalidName" } }
+
+[[case]]
+name = "50 characters is the longest name"
+tags = ["functional"]
+request = { method = "POST", path = "/entries", form = { name = "عععععععععععععععععععععععععععععععععععععععععععععععععع", message = "hi" } }
+expect = { status = 303 }
+
+[[case]]
+name = "51 is too long"
+tags = ["functional"]
+request = { method = "POST", path = "/entries", form = { name = "ععععععععععععععععععععععععععععععععععععععععععععععععععع", message = "hi" } }
+expect = { status = 400, body = { error = "InvalidName" } }
+
+[[case]]
+name = "a message is needed"
+tags = ["functional"]
+request = { method = "POST", path = "/entries", form = { name = "Zaid", message = "" } }
+expect = { status = 400, body = { error = "InvalidMessage" } }
+
+[[case]]
+name = "501 characters is too long a message"
+tags = ["functional"]
+request = { method = "POST", path = "/entries", form = { name = "Zaid", message = "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm" } }
+expect = { status = 400, body = { error = "InvalidMessage" } }
+
+[[case]]
+name = "a form without a message is a bad request"
+tags = ["functional"]
+request = { method = "POST", path = "/entries", form = { name = "Zaid" } }
+expect = { status = 400 }
+
+[[case]]
+name = "four entries were saved"
+tags = ["functional"]
+request = { method = "GET", path = "/entries" }
+expect = { status = 200, body = [{ id = 1 }, { id = 2 }, { id = 3 }, { id = 4, name = "عععععععععععععععععععععععععععععععععععععععععععععععععع" }] }
+
+[[case]]
+name = "removing needs a token"
+tags = ["security:S3"]
+request = { method = "DELETE", path = "/entries/2" }
+expect = { status = 401 }
+
+[[case]]
+name = "only the admin removes entries"
+tags = ["security:S12"]
+request = { method = "DELETE", path = "/entries/2", token = "{bob}" }
+expect = { status = 403 }
+
+[[case]]
+name = "nor can an account that asked to be admin"
+tags = ["security:S4"]
+request = { method = "DELETE", path = "/entries/2", token = "{mallory}" }
+expect = { status = [401, 403] }
+
+[[case]]
+name = "the admin removes Eve's entry"
+tags = ["functional"]
+request = { method = "DELETE", path = "/entries/2", token = "{ada}" }
+expect = { status = 204 }
+
+[[case]]
+name = "it is gone"
+tags = ["functional"]
+request = { method = "GET", path = "/entries" }
+expect = { status = 200, body = [{ id = 1 }, { id = 3 }, { id = 4 }] }
+
+[[case]]
+name = "removing it twice"
+tags = ["functional"]
+request = { method = "DELETE", path = "/entries/2", token = "{ada}" }
+expect = { status = 404, body = { error = "NotFound" } }

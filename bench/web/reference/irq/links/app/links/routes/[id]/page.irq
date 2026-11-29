@@ -1,0 +1,11 @@
+pub struct Path
+  id: i64
+
+# GET /links/:id/page: one link to click. The URL is escaped where it is written.
+pub fn get(path: Path, db: Db) -> Html | err(NotFound, DbError)
+  auth: none
+  reads: db
+  body:
+    let found: Link = try find(db, path.id)
+    let anchor: Html = element("a", {"href": found.url}, [text(found.url)])
+    return ok(page("Link", [element("p", {}, [anchor])]))

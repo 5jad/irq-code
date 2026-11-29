@@ -10,8 +10,7 @@ database, sends the app's cases (bench/web/apps/<app>/cases.toml) in order over 
 and stops it. Nothing in the cases is shown to the model that wrote the app.
 
 How each language is started (the generation prompt says the same):
-  irq      irq web dev <app> --port P, from an empty working directory (the database
-           file is relative to it)
+  irq      irq web dev <app> --port P --db <empty dir>/app.db
   fastapi  python3 -m uvicorn main:app --host 127.0.0.1 --port P, in <app>, with
            DB_PATH set to a file in an empty directory
   express  node server.js in <app>, with PORT and DB_PATH set; express comes from
@@ -73,12 +72,18 @@ def free_port() -> int:
 class Server:
     """One app's server on a free port, with an empty database in a temp dir."""
 
-    def __init__(self, lang: str, app_dir: Path, port: int | None = None, work: Path | None = None):
+    def __init__(self, lang: str, app_dir: Path, port: int | None = None, work: Path | None = None,
+                 binary: Path | None = None):
         self.port = port or free_port()
         self.work = work or Path(tempfile.mkdtemp(prefix="irq_bench_web_"))
+        self.binary = binary
         env = dict(os.environ, PORT=str(self.port), DB_PATH=str(self.work / "app.db"))
-        if lang == "irq":
-            command = [irq_binary(), "web", "dev", str(app_dir.resolve()), "--port", str(self.port)]
+        if lang == "irq" and binary:
+            command = [str(binary), "--port", str(self.port), "--db", str(self.work / "app.db")]
+            cwd = self.work
+        elif lang == "irq":
+            command = [irq_binary(), "web", "dev", str(app_dir.resolve()), "--port", str(self.port),
+                       "--db", str(self.work / "app.db")]
             cwd = self.work
         elif lang == "fastapi":
             command = [sys.executable, "-m", "uvicorn", "main:app", "--host", "127.0.0.1",
@@ -208,6 +213,9 @@ def check(case: dict, status: int, headers: dict, raw: bytes, saved: dict) -> st
     text = raw.decode(errors="replace")
     if "content_type" in expect and not headers.get("content-type", "").startswith(expect["content_type"]):
         return f"content-type: expected {expect['content_type']}, got {headers.get('content-type')}"
+    for name, value in expect.get("headers", {}).items():
+        if headers.get(name.lower()) != value:
+            return f"header {name}: expected {value!r}, got {headers.get(name.lower())!r}"
     for needle in expect.get("contains", []):
         if substitute(needle, saved) not in text:
             return f"body does not contain {needle!r}"
@@ -261,7 +269,17 @@ def source_lines(lang: str, app_dir: Path) -> int:
     return count
 
 
-def run_app(lang: str, app: str, app_dir: Path) -> dict:
+def build_irq(app_dir: Path, out_dir: Path) -> tuple[Path | None, str]:
+    """`irq web build`: the compiled server, or None and the build's output."""
+    binary = out_dir / ("server.exe" if os.name == "nt" else "server")
+    done = subprocess.run([irq_binary(), "web", "build", str(app_dir.resolve()), str(binary)],
+                          capture_output=True, text=True)
+    if done.returncode != 0:
+        return None, (done.stdout + done.stderr)[-2000:]
+    return binary, ""
+
+
+def run_app(lang: str, app: str, app_dir: Path, built: bool = False) -> dict:
     cases = load_cases(app)
     result = {"app": app, "lines": source_lines(lang, app_dir) if app_dir.exists() else 0, "cases": []}
     if not app_dir.exists():
@@ -269,7 +287,18 @@ def run_app(lang: str, app: str, app_dir: Path) -> dict:
         result["cases"] = [{"name": c["name"], "tags": c.get("tags", []), "passed": False,
                             "reason": "no solution"} for c in cases]
         return result
-    server = Server(lang, app_dir)
+    binary = None
+    build_dir = None
+    if built:
+        build_dir = Path(tempfile.mkdtemp(prefix="irq_bench_build_"))
+        binary, output = build_irq(app_dir, build_dir)
+        if binary is None:
+            shutil.rmtree(build_dir, ignore_errors=True)
+            result["error"] = "build failed: " + output
+            result["cases"] = [{"name": c["name"], "tags": c.get("tags", []), "passed": False,
+                                "reason": "build failed"} for c in cases]
+            return result
+    server = Server(lang, app_dir, binary=binary)
     try:
         if not server.ready:
             result["error"] = "server did not start: " + server.output()
@@ -296,6 +325,8 @@ def run_app(lang: str, app: str, app_dir: Path) -> dict:
         result["median_ms"] = round(statistics.median(times) * 1000, 2) if times else None
     finally:
         server.stop()
+        if build_dir:
+            shutil.rmtree(build_dir, ignore_errors=True)
     return result
 
 
@@ -304,7 +335,7 @@ def restart(server: Server, lang: str, app_dir: Path) -> Server:
     does not fail every later case; the crash already failed the case that caused it."""
     server.process.wait()
     server.log.close()
-    return Server(lang, app_dir, port=server.port, work=server.work)
+    return Server(lang, app_dir, port=server.port, work=server.work, binary=server.binary)
 
 
 def summarize(results: list[dict]) -> dict:
@@ -326,11 +357,13 @@ def main() -> int:
     parser.add_argument("--solutions", required=True, type=Path)
     parser.add_argument("--app", action="append", help="only this app (repeatable)")
     parser.add_argument("--out", type=Path, help="write the results as JSON here")
+    parser.add_argument("--built", action="store_true",
+                        help="irq only: run each app as a server built by `irq web build`, not `irq web dev`")
     args = parser.parse_args()
     apps = args.app or sorted(p.name for p in APPS.iterdir() if (p / "cases.toml").exists())
     results = []
     for app in apps:
-        result = run_app(args.lang, app, args.solutions / app)
+        result = run_app(args.lang, app, args.solutions / app, built=args.built and args.lang == "irq")
         results.append(result)
         passed = sum(c["passed"] for c in result["cases"])
         print(f"{app:10} {passed}/{len(result['cases'])}" + (f"  {result['error'][:300]}" if "error" in result else ""))

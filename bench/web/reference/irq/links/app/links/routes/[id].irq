@@ -1,0 +1,18 @@
+pub struct Path
+  id: i64
+
+# GET /links/:id is public.
+pub fn get(path: Path, db: Db) -> Link | err(NotFound, DbError)
+  auth: none
+  reads: db
+  body:
+    let found: Link = try find(db, path.id)
+    return ok(found)
+
+# DELETE /links/:id (404 for another user's link)
+pub fn delete(path: Path, user: CurrentUser, db: Db) -> () | err(NotFound, DbError)
+  auth: user
+  writes: db
+  body:
+    try remove_link(db, user_id(user), path.id)
+    return ok(())

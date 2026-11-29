@@ -113,7 +113,7 @@ function createApp(schema) {
   const app = express();
   const db = openDatabase(schema);
   app.disable("x-powered-by");
-  app.use(express.json({ type: () => true, strict: false }));
+  app.use(express.json({ strict: false }));
 
   const user = (req, res, next) => {
     try {

@@ -1,0 +1,19 @@
+pub struct Payload
+  url: str
+
+# GET /links: the caller's links.
+pub fn get(user: CurrentUser, db: Db) -> list<Link> | err(DbError)
+  auth: user
+  reads: db
+  body:
+    let found: list<Link> = try mine(db, user_id(user))
+    return ok(found)
+
+# POST /links
+pub fn post(payload: Payload, user: CurrentUser, db: Db) -> Link | err(InvalidUrl, DbError)
+  auth: user
+  writes: db
+  body:
+    let u: Url = try url(payload.url)
+    let created: Link = try save(db, user_id(user), u)
+    return ok(created)

@@ -1,0 +1,16 @@
+use entries
+
+# GET /: every entry, oldest first, and the form to sign. Every text is escaped.
+pub fn get(db: Db) -> Html | err(DbError)
+  auth: none
+  reads: db
+  body:
+    let found: list<entries.Entry> = try entries.all(db)
+    let mut items: list<Html> = []
+    for e in found:
+      items = push(items, element("li", {}, [element("strong", {}, [text(e.name)]), text(": " + e.message)]))
+    let name: Html = element("input", {"type": "text", "name": "name", "required": ""}, [])
+    let message: Html = element("textarea", {"name": "message", "required": ""}, [])
+    let send: Html = element("button", {"type": "submit"}, [text("Sign")])
+    let form: Html = element("form", {"method": "post", "action": "/entries"}, [name, message, send])
+    return ok(page("Guestbook", [element("h1", {}, [text("Guestbook")]), element("ul", {}, items), form]))
