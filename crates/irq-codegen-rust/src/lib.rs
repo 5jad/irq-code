@@ -61,10 +61,14 @@ fn emit_prelude(tags: BTreeSet<String>, db: bool, out: &mut String) {
     out.push_str(FS_RUNTIME);
     out.push_str(JSON_RUNTIME);
     out.push_str(IO_RUNTIME);
+    out.push_str(HTML_RUNTIME);
     if db {
         out.push_str(DB_RUNTIME);
     }
 }
+
+/// The HTML builder, shared with the reference interpreter.
+const HTML_RUNTIME: &str = include_str!("html_runtime.rs");
 
 /// Whether the generated program uses the database: it then needs irq-web's
 /// `db_runtime.rs` (SQLite through rusqlite) and is built with cargo.
@@ -1125,6 +1129,8 @@ fn runner(
                 "IrqDir::grant(&args[{at}]).unwrap_or_else(|m| __rt_usage(&format!(\"argument `{name}`: {{m}}\")))"
             ),
             Type::Error
+            | Type::Html
+            | Type::Redirect
             | Type::List(_)
             | Type::Struct(_)
             | Type::Enum(_)
@@ -1605,7 +1611,7 @@ fn emit_expr(expr: &Expression) -> Result<String, CodegenError> {
             if user
                 || matches!(
                     expr.ty,
-                    Type::Str | Type::List(_) | Type::Struct(_) | Type::Dir
+                    Type::Str | Type::Html | Type::List(_) | Type::Struct(_) | Type::Dir
                 )
             {
                 Ok(format!("__irq_{name}.clone()"))
@@ -1718,6 +1724,8 @@ fn irq_type(ty: &Type) -> String {
         Type::Map(key, value) => format!("map<{}, {}>", irq_type(key), irq_type(value)),
         Type::Dir => "Dir".into(),
         Type::Str => "str".into(),
+        Type::Html => "Html".into(),
+        Type::Redirect => "Redirect".into(),
         Type::Error => "error".into(),
         other => rust_type(other),
     }
@@ -1731,7 +1739,7 @@ fn rust_type(ty: &Type) -> String {
         Type::U32 => "u32".into(),
         Type::U64 => "u64".into(),
         Type::Bool => "bool".into(),
-        Type::Str => "String".into(),
+        Type::Str | Type::Html | Type::Redirect => "String".into(),
         Type::Error => "IrqError".into(),
         Type::List(elem) => format!("Vec<{}>", rust_type(elem)),
         Type::Struct(name) => struct_path(name),
@@ -1845,6 +1853,27 @@ fn emit_intrinsic(name: &str, args: &[Expression], ty: &Type) -> Result<String, 
             emit_borrow(&args[2])?
         ),
         "end_session" => format!("__rt_session_end({})", emit_borrow(&args[0])?),
+        "text" => format!("__rt_html_escape({})", emit_borrow(&args[0])?),
+        "redirect" => format!("__rt_redirect({}, None)", emit_borrow(&args[0])?),
+        "sign_in" => format!(
+            "__rt_redirect({}, Some(&format!(\"+{{}}\", {})))",
+            emit_borrow(&args[0])?,
+            emit_expr(&args[1])?
+        ),
+        "sign_out" => format!("__rt_redirect({}, Some(\"-\"))", emit_borrow(&args[0])?),
+        "trusted_html" => format!("String::from({})", emit_expr(&args[0])?),
+        "fragment" => format!("({}).concat()", emit_borrow(&args[0])?),
+        "page" => format!(
+            "__rt_html_page({}, {})",
+            emit_borrow(&args[0])?,
+            emit_borrow(&args[1])?
+        ),
+        "element" => format!(
+            "__rt_html_element({}, &({}).into_iter().collect::<Vec<(String, String)>>(), {})",
+            emit_borrow(&args[0])?,
+            emit_expr(&args[1])?,
+            emit_borrow(&args[2])?
+        ),
         "http_get" => format!("__rt_http_get({})", emit_borrow(&args[1])?),
         "http_post" => format!(
             "__rt_http_post({}, {})",

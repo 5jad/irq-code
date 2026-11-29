@@ -585,7 +585,151 @@ pub const INTRINSICS: &[(&str, &[&str])] = &[
     ("read_secret", &[]),
     ("http_get", &["HttpError"]),
     ("http_post", &["HttpError"]),
+    ("text", &[]),
+    ("element", &[]),
+    ("fragment", &[]),
+    ("page", &[]),
+    ("trusted_html", &[]),
+    ("redirect", &[]),
+    ("sign_in", &[]),
+    ("sign_out", &[]),
 ];
+
+/// Elements `element(...)` may build. Nothing here runs code or loads other
+/// documents: no `script`, `style`, `iframe`, `object`, `embed` or `base`.
+pub const HTML_ELEMENTS: &[&str] = &[
+    "a",
+    "abbr",
+    "article",
+    "aside",
+    "b",
+    "blockquote",
+    "br",
+    "button",
+    "caption",
+    "code",
+    "dd",
+    "details",
+    "div",
+    "dl",
+    "dt",
+    "em",
+    "fieldset",
+    "figcaption",
+    "figure",
+    "footer",
+    "form",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "header",
+    "hr",
+    "i",
+    "img",
+    "input",
+    "label",
+    "legend",
+    "li",
+    "main",
+    "mark",
+    "nav",
+    "ol",
+    "optgroup",
+    "option",
+    "p",
+    "pre",
+    "q",
+    "s",
+    "section",
+    "select",
+    "small",
+    "span",
+    "strong",
+    "sub",
+    "summary",
+    "sup",
+    "table",
+    "tbody",
+    "td",
+    "textarea",
+    "tfoot",
+    "th",
+    "thead",
+    "time",
+    "tr",
+    "u",
+    "ul",
+];
+
+/// Elements that have no children (`<br>`).
+pub const HTML_VOID: &[&str] = &["br", "hr", "img", "input"];
+
+/// Attributes `element(...)` may set: no `on...` handlers and no `style`.
+/// `aria-*` and `data-*` are allowed too.
+pub const HTML_ATTRIBUTES: &[&str] = &[
+    "action",
+    "alt",
+    "autocomplete",
+    "checked",
+    "class",
+    "cols",
+    "colspan",
+    "datetime",
+    "dir",
+    "disabled",
+    "for",
+    "height",
+    "hidden",
+    "href",
+    "id",
+    "lang",
+    "max",
+    "maxlength",
+    "method",
+    "min",
+    "minlength",
+    "multiple",
+    "name",
+    "open",
+    "pattern",
+    "placeholder",
+    "readonly",
+    "required",
+    "role",
+    "rows",
+    "rowspan",
+    "selected",
+    "src",
+    "step",
+    "title",
+    "type",
+    "value",
+    "width",
+];
+
+/// Whether `element(...)` may set the attribute `name`.
+pub fn html_attribute(name: &str) -> bool {
+    HTML_ATTRIBUTES.contains(&name)
+        || ["aria-", "data-"].iter().any(|p| {
+            name.strip_prefix(p).is_some_and(|rest| {
+                !rest.is_empty()
+                    && rest
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+            })
+        })
+}
+
+/// Whether a type is or holds `Html`.
+pub fn mentions_html(ty: &str) -> bool {
+    ty == "Html"
+        || list_element(ty).is_some_and(mentions_html)
+        || opt_element(ty).is_some_and(mentions_html)
+        || map_types(ty).is_some_and(|(_, v)| mentions_html(v))
+}
 
 /// Built-ins that need irq-web's native runtime (SQLite, Argon2, sessions).
 pub const NATIVE_INTRINSICS: &[&str] = &[

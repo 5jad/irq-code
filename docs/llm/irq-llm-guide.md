@@ -138,6 +138,15 @@ Other services: list hosts in irq.toml `[http] allow = ["api.example.com"]`; tak
 `try http_get(http, "https://api.example.com/x")` (`reads: net`) or `try http_post(http, url, json)`
 (`writes: net`) give the body `str`; any failure or non-2xx is `HttpError`.
 
+## Web pages (HTML)
+`Html` is a type; a `str` is never `Html`. Build it with `text(s)` (escapes),
+`element("div", {"class": "x"}, [children])` (literal element names and attribute
+names, a map written in place, `{}` for none), `fragment([..])`, `page(title, [body])`. No
+`script`/`style` elements, no `on*`/`style` attributes. A route returning `Html` answers a
+page; returning `Redirect` answers 303: `redirect("/path")`, `sign_in("/path", token)` (sets
+the session cookie), `sign_out("/")`. A `Payload` of scalars also accepts HTML forms.
+Never use `trusted_html` with user text. `Html` cannot be a struct field.
+
 ## JSON
 `encode_json(v) -> str` writes any value. `decode_json(text)` reads the type the context
 gives, only as `let x: T = try decode_json(text)` or `return ok(try decode_json(text))`, in a

@@ -62,6 +62,46 @@ impl __RtResponse {
             headers: Vec::new(),
         }
     }
+    /// A page: `Html` from a route. Its policy lets the page load its own
+    /// images and post its own forms, and nothing else (no scripts at all).
+    pub(crate) fn html(status: u16, body: String) -> Self {
+        __RtResponse {
+            status,
+            body,
+            allow: None,
+            headers: vec![
+                ("Content-Type".into(), "text/html; charset=utf-8".into()),
+                (
+                    "Content-Security-Policy".into(),
+                    "default-src 'none'; img-src 'self' https: data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'".into(),
+                ),
+            ],
+        }
+    }
+    /// `303 See Other` for a `Redirect` value (see `__rt_redirect`): the path,
+    /// and the session cookie to set (`+token`) or clear (`-`).
+    pub(crate) fn redirect(value: &str) -> Self {
+        let (to, cookie) = value.split_once('\n').unwrap_or((value, ""));
+        let mut headers = vec![("Location".to_string(), to.to_string())];
+        let attributes = "Path=/; HttpOnly; Secure; SameSite=Strict";
+        if let Some(token) = cookie.strip_prefix('+') {
+            headers.push((
+                "Set-Cookie".into(),
+                format!("irq_session={token}; {attributes}; Max-Age=2592000"),
+            ));
+        } else if cookie == "-" {
+            headers.push((
+                "Set-Cookie".into(),
+                format!("irq_session=; {attributes}; Max-Age=0"),
+            ));
+        }
+        __RtResponse {
+            status: 303,
+            body: String::new(),
+            allow: None,
+            headers,
+        }
+    }
     pub(crate) fn no_content() -> Self {
         __RtResponse {
             status: 204,
@@ -87,9 +127,10 @@ impl __RtResponse {
     }
 }
 
-/// Answers one parsed request: method, URL segments, query pairs, body,
-/// whether the body is JSON, and the bearer token (`Authorization: Bearer t`).
-pub(crate) type __RtRouter = dyn Fn(&str, &[String], &[(String, String)], &str, bool, Option<&str>) -> __RtResponse
+/// Answers one parsed request: method, URL segments, query pairs, body, the
+/// body's media type (`application/json`; `""` when it says none), and the
+/// bearer token (`Authorization: Bearer t`).
+pub(crate) type __RtRouter = dyn Fn(&str, &[String], &[(String, String)], &str, &str, Option<&str>) -> __RtResponse
     + Send
     + Sync;
 
@@ -177,6 +218,7 @@ fn __rt_reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
         204 => "No Content",
+        303 => "See Other",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
@@ -201,12 +243,16 @@ fn __rt_write(stream: &mut std::net::TcpStream, r: &__RtResponse) {
     use std::io::Write;
     // An API answers JSON only: nothing in it may run, be framed or leak a referrer.
     let mut head = format!(
-        "HTTP/1.1 {} {}\r\nContent-Length: {}\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nContent-Security-Policy: default-src 'none'; frame-ancestors 'none'\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\n",
+        "HTTP/1.1 {} {}\r\nContent-Length: {}\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\n",
         r.status,
         __rt_reason(r.status),
         r.body.len()
     );
-    if !r.body.is_empty() {
+    let has = |name: &str| r.headers.iter().any(|(n, _)| n == name);
+    if !has("Content-Security-Policy") {
+        head.push_str("Content-Security-Policy: default-src 'none'; frame-ancestors 'none'\r\n");
+    }
+    if !r.body.is_empty() && !has("Content-Type") {
         head.push_str("Content-Type: application/json\r\n");
     }
     if let Some(allow) = &r.allow {
@@ -266,10 +312,13 @@ fn __rt_serve(stream: &mut std::net::TcpStream, router: &__RtRouter) -> (String,
     }
     let (method, target) = (parts[0].to_string(), parts[1].to_string());
     let mut length: usize = 0;
-    let mut json_body = false;
+    let mut media = String::new();
     let mut has_content_type = false;
     let mut bearer: Option<String> = None;
     let mut origin: Option<String> = None;
+    let mut host: Option<String> = None;
+    let mut cookie: Option<String> = None;
+    let mut cross_site = false;
     let mut preflight = false;
     for line in lines {
         let (name, value) = match line.split_once(':') {
@@ -285,9 +334,24 @@ fn __rt_serve(stream: &mut std::net::TcpStream, router: &__RtRouter) -> (String,
             "transfer-encoding" => return __rt_fail(stream, 411, "LengthRequired"),
             "content-type" => {
                 has_content_type = true;
-                json_body = value.to_ascii_lowercase().starts_with("application/json");
+                media = value
+                    .split(';')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
             }
             "origin" => origin = Some(value.to_string()),
+            "host" => host = Some(value.to_ascii_lowercase()),
+            "sec-fetch-site" => cross_site = value.eq_ignore_ascii_case("cross-site"),
+            "cookie" => {
+                cookie = value
+                    .split(';')
+                    .filter_map(|c| c.trim().strip_prefix("irq_session="))
+                    .next()
+                    .map(|t| t.to_string())
+                    .filter(|t| !t.is_empty());
+            }
             "access-control-request-method" => preflight = true,
             "authorization" => {
                 bearer = value
@@ -315,19 +379,30 @@ fn __rt_serve(stream: &mut std::net::TcpStream, router: &__RtRouter) -> (String,
         Err(_) => return __rt_fail(stream, 400, "InvalidData"),
     };
     // No Content-Type with an empty body is fine; a body must say it is JSON.
-    let json_body = json_body || (!has_content_type && body.is_empty());
+    let media = if !has_content_type && body.is_empty() {
+        "application/json".to_string()
+    } else {
+        media
+    };
     let path = target
         .split_once('?')
         .map_or(target.as_str(), |(p, _)| p)
         .to_string();
-    let mut response = __rt_dispatch(
-        &method,
-        &target,
-        &body,
-        json_body,
-        bearer.as_deref(),
-        router,
-    );
+    // The session cookie counts only for requests a page of this site sent
+    // (CSRF): any request that only reads, or one whose `Origin` is this host.
+    // Browsers send `Origin` with every form post; with `SameSite=Strict` the
+    // cookie is not even sent from other sites. A bearer token always counts:
+    // browsers never add it on their own.
+    let reads_only = method == "GET" || method == "HEAD" || method == "OPTIONS";
+    let same_origin = match (&origin, &host) {
+        (Some(o), Some(h)) => o
+            .split_once("://")
+            .is_some_and(|(_, rest)| rest.eq_ignore_ascii_case(h)),
+        (None, _) => !cross_site,
+        _ => false,
+    };
+    let token = bearer.or(cookie.filter(|_| reads_only || same_origin));
+    let mut response = __rt_dispatch(&method, &target, &body, &media, token.as_deref(), router);
     // CORS: only the origins irq.toml lists, exactly. A preflight is answered
     // from the route table (no route runs): its methods are the URL's `Allow`.
     if let Some(origin) = origin.filter(|o| config.cors.iter().any(|c| c == o)) {
@@ -361,12 +436,12 @@ pub(crate) fn __rt_dispatch<F>(
     method: &str,
     target: &str,
     body: &str,
-    json_body: bool,
+    media: &str,
     bearer: Option<&str>,
     router: &F,
 ) -> __RtResponse
 where
-    F: Fn(&str, &[String], &[(String, String)], &str, bool, Option<&str>) -> __RtResponse + ?Sized,
+    F: Fn(&str, &[String], &[(String, String)], &str, &str, Option<&str>) -> __RtResponse + ?Sized,
 {
     let (path, query) = match target.split_once('?') {
         Some((p, q)) => (p, q),
@@ -397,7 +472,7 @@ where
         }
     }
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        router(method, &segs, &pairs, body, json_body, bearer)
+        router(method, &segs, &pairs, body, media, bearer)
     }))
     .unwrap_or_else(|_| __rt_trap("panic", "panic"))
 }
@@ -486,4 +561,15 @@ pub(crate) fn __rt_args(default_port: u16, database: bool) -> (String, u16, Opti
         i += 2;
     }
     (host, port, db)
+}
+
+/// The fields of an `application/x-www-form-urlencoded` body; `None` when it
+/// is malformed.
+pub(crate) fn __rt_form(body: &str) -> Option<Vec<(String, String)>> {
+    let mut pairs = Vec::new();
+    for part in body.split('&').filter(|p| !p.is_empty()) {
+        let (k, v) = part.split_once('=').unwrap_or((part, ""));
+        pairs.push((__rt_decode(k, true)?, __rt_decode(v, true)?));
+    }
+    Some(pairs)
 }

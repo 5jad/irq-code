@@ -54,7 +54,7 @@ fn emit_handler(index: usize, route: &Route, out: &mut String) {
         .unwrap_or_default(); // `__r<i>`
     writeln!(
         out,
-        "fn __handle_{index}(params: &[String], query: &[(String, String)], body: &str, json_body: bool, bearer: Option<&str>) -> __RtResponse {{"
+        "fn __handle_{index}(params: &[String], query: &[(String, String)], body: &str, media: &str, bearer: Option<&str>) -> __RtResponse {{"
     )
     .unwrap();
     // Who may call it comes first (the same step as `dev::handle`).
@@ -136,11 +136,50 @@ fn emit_handler(index: usize, route: &Route, out: &mut String) {
                 .unwrap();
                 args.push("__query".to_owned());
             }
-            Input::Payload(_) => {
+            Input::Payload(fields) => {
+                let path = struct_path(f, &format!("{prefix}_Payload"));
+                // An HTML form, with the rules of `dev::form_payload`.
+                let form = if crate::dev::form_fields(fields) {
+                    let known: Vec<String> = fields.iter().map(|(n, _)| format!("\"{n}\"")).collect();
+                    let mut values = Vec::new();
+                    for (field, ty) in fields {
+                        let bad = format!(
+                            "return __RtResponse::error(400, \"InvalidData\", Some(\"{field}\"))"
+                        );
+                        let lookup = format!(
+                            "{{ let mut found = __form.iter().filter(|(k, _)| k == \"{field}\"); let first = found.next(); if found.next().is_some() {{ {bad} }} first.map(|(_, v)| v.clone()) }}"
+                        );
+                        let flag = |raw: &str| {
+                            format!(
+                                "match {raw}.as_str() {{ \"on\" | \"true\" => true, \"false\" => false, _ => {bad} }}"
+                            )
+                        };
+                        let value = match irq_ast::opt_element(ty) {
+                            Some(inner) => format!(
+                                "match {lookup} {{ None => None, Some(raw) if raw.is_empty() => None, Some(raw) => Some({}) }}",
+                                if inner == "bool" { flag("raw") } else { parse_scalar("raw", inner, &bad) }
+                            ),
+                            None if ty == "bool" => {
+                                format!("match {lookup} {{ None => false, Some(raw) => {} }}", flag("raw"))
+                            }
+                            None => format!(
+                                "match {lookup} {{ Some(raw) => {}, None => {bad} }}",
+                                parse_scalar("raw", ty, &bad)
+                            ),
+                        };
+                        values.push(format!("__irq_{field}: {value}"));
+                    }
+                    format!(
+                        "if media == \"application/x-www-form-urlencoded\" {{ let __form = match __rt_form(body) {{ Some(f) => f, None => return __RtResponse::error(400, \"InvalidData\", None) }}; for (k, _) in &__form {{ if ![{}].contains(&k.as_str()) {{ return __RtResponse::error(400, \"InvalidData\", Some(k)); }} }} {path} {{ {} }} }} else ",
+                        known.join(", "),
+                        values.join(", ")
+                    )
+                } else {
+                    String::new()
+                };
                 writeln!(
                     out,
-                    "    if !json_body {{ return __RtResponse::error(415, \"UnsupportedMediaType\", None); }}\n    let __payload: {} = match __rt_json_decode(body) {{ Ok(v) => v, Err(_) => {{ let at = __rt_json_error_path(); return __RtResponse::error(400, \"InvalidData\", if at.is_empty() {{ None }} else {{ Some(&at) }}); }} }};",
-                    struct_path(f, &format!("{prefix}_Payload"))
+                    "    let __payload: {path} = {form}if media == \"application/json\" {{ match __rt_json_decode(body) {{ Ok(v) => v, Err(_) => {{ let at = __rt_json_error_path(); return __RtResponse::error(400, \"InvalidData\", if at.is_empty() {{ None }} else {{ Some(&at) }}); }} }} }} else {{ return __RtResponse::error(415, \"UnsupportedMediaType\", None); }};"
                 )
                 .unwrap();
                 args.push("__payload".to_owned());
@@ -174,6 +213,10 @@ fn emit_handler(index: usize, route: &Route, out: &mut String) {
     };
     let ok = if route.output == "()" {
         "__RtResponse::no_content()".to_owned()
+    } else if route.output == "Html" {
+        "__RtResponse::html(200, v)".to_owned()
+    } else if route.output == "Redirect" {
+        "__RtResponse::redirect(&v)".to_owned()
     } else {
         "__RtResponse::json(200, __rt_json_encode(&v))".to_owned()
     };
@@ -231,7 +274,7 @@ pub fn emit_server(app: &WebApp, modules: &[irq_hir::Module]) -> Result<String, 
         emit_handler(index, route, &mut out);
     }
     // The route table: method, URL pattern, handler.
-    out.push_str("fn __route(method: &str, segs: &[String], query: &[(String, String)], body: &str, json_body: bool, bearer: Option<&str>) -> __RtResponse {\n    let mut allowed: Vec<&str> = Vec::new();\n");
+    out.push_str("fn __route(method: &str, segs: &[String], query: &[(String, String)], body: &str, media: &str, bearer: Option<&str>) -> __RtResponse {\n    let mut allowed: Vec<&str> = Vec::new();\n");
     for (index, route) in app.routes.iter().enumerate() {
         let pattern: Vec<String> = route
             .segments
@@ -243,7 +286,7 @@ pub fn emit_server(app: &WebApp, modules: &[irq_hir::Module]) -> Result<String, 
             .collect();
         writeln!(
             out,
-            "    if let Some(params) = __rt_match(segs, &[{}]) {{ if method == \"{}\" {{ return __handle_{index}(&params, query, body, json_body, bearer); }} allowed.push(\"{}\"); }}",
+            "    if let Some(params) = __rt_match(segs, &[{}]) {{ if method == \"{}\" {{ return __handle_{index}(&params, query, body, media, bearer); }} allowed.push(\"{}\"); }}",
             pattern.join(", "),
             route.method.to_uppercase(),
             route.method.to_uppercase()

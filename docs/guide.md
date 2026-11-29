@@ -1247,6 +1247,8 @@ fallible and needs `try` or `match`.
 | `env_var(e, name)` | `Env`, `str` | `opt<str>` | |
 | `now_ms(c)` | `Clock` | `i64` | |
 | `assert(cond)` | `bool` (only in a `test`) | `()` | a false one fails the test |
+| `text(s)` / `element(name, {attrs}, [children])` / `fragment([..])` / `page(title, [..])` | see [web.md](web.md#pages-html) | `Html` | |
+| `redirect(path)` / `sign_in(path, token)` / `sign_out(path)` | a path in the app | `Redirect` | |
 | `let rows: list<R> = try query(db, "SQL", [v...])` | `Db`, literal `str`, values | `list<R>` from context | `DbError` |
 | `let row: R = try query_one(db, "SQL", [v...])` | the same | `R` (the first row) | `NotFound`, `DbError` |
 | `let row: opt<R> = try query_opt(db, "SQL", [v...])` | the same | `opt<R>` | `DbError` |

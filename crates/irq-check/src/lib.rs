@@ -510,6 +510,8 @@ fn check_contract(
 
 fn supported_type(ty: &str, ctx: &Ctx) -> bool {
     scalar_type(ty)
+        || ty == "Html"
+        || ty == "Redirect"
         || irq_ast::is_capability(ty)
         || nameable_struct(ty, ctx)
         || list_element(ty).is_some_and(|elem| element_type(elem, ctx))
@@ -532,6 +534,7 @@ fn optional_type(ty: &str, ctx: &Ctx) -> bool {
 /// Types a list may hold: non-unit scalars, structs and (nested) lists.
 fn element_type(ty: &str, ctx: &Ctx) -> bool {
     (scalar_type(ty) && ty != "()")
+        || ty == "Html"
         || nameable_struct(ty, ctx)
         || list_element(ty).is_some_and(|inner| element_type(inner, ctx))
         || optional_type(ty, ctx)
@@ -777,6 +780,15 @@ fn check_structs(module: &Module, ctx: &Ctx, errors: &mut Vec<CheckError>) {
                 ));
                 continue;
             }
+            if irq_ast::mentions_html(ty) {
+                errors.push(struct_error(
+                    &def.name,
+                    def.line,
+                    codes::TYPE_UNSUPPORTED,
+                    format!("field `{field}`: a struct cannot hold `Html` (structs come from JSON and databases, where HTML would not be escaped); keep it in locals, lists and return values"),
+                ));
+                continue;
+            }
             if !supported_type(ty, ctx) || ty == "()" {
                 errors.push(struct_error(
                     &def.name,
@@ -897,6 +909,13 @@ fn check_enums(module: &Module, ctx: &Ctx, errors: &mut Vec<CheckError>) {
                         v.line,
                         codes::TYPE_UNSUPPORTED,
                         format!("field `{}.{}`: a `{}` capability cannot be stored in an enum; pass it as a parameter", v.name, field.name, field.ty),
+                    ));
+                } else if irq_ast::mentions_html(&field.ty) {
+                    errors.push(struct_error(
+                        &def.name,
+                        v.line,
+                        codes::TYPE_UNSUPPORTED,
+                        format!("field `{}.{}`: an enum cannot hold `Html`; keep it in locals, lists and return values", v.name, field.name),
                     ));
                 } else if !supported_type(&field.ty, ctx) || field.ty == "()" {
                     errors.push(struct_error(
@@ -1697,7 +1716,10 @@ fn intrinsic(
         "print" | "env_var" => 2,
         "execute" | "insert" | "start_session" => 3,
         "user_id" | "hash_password" | "end_session" => 1,
-        "has_role" | "verify_password" | "read_secret" | "http_get" => 2,
+        "has_role" | "verify_password" | "read_secret" | "http_get" | "page" => 2,
+        "text" | "fragment" | "trusted_html" | "redirect" | "sign_out" => 1,
+        "sign_in" => 2,
+        "element" => 3,
         "http_post" => 3,
         "get" | "push" | "char_at" | "code_at" | "split" | "read_text" | "list_dir"
         | "path_exists" | "subdir" | "remove" | "lookup" | "has" => 2,
@@ -1830,6 +1852,69 @@ fn intrinsic(
                 );
             }
             "opt<str>".to_owned()
+        }
+        "text" | "trusted_html" => {
+            expect(0, "str")?;
+            "Html".to_owned()
+        }
+        "fragment" => {
+            expect(0, "list<Html>")?;
+            "Html".to_owned()
+        }
+        "redirect" | "sign_in" | "sign_out" => {
+            expect(0, "str")?;
+            if let Expression::String(to) = &arguments[0]
+                && (!to.starts_with('/') || to.starts_with("//") || to.contains('\\'))
+            {
+                return Err(format!(
+                    "`{name}` goes to a page of this app: a path such as \"/tasks\", not {to:?}"
+                ));
+            }
+            if name == "sign_in" {
+                expect(1, "str")?;
+            }
+            "Redirect".to_owned()
+        }
+        "page" => {
+            expect(0, "str")?;
+            expect(1, "list<Html>")?;
+            "Html".to_owned()
+        }
+        "element" => {
+            let Expression::String(tag) = &arguments[0] else {
+                return Err("an element's name is a string literal, such as \"p\"".into());
+            };
+            if !irq_ast::HTML_ELEMENTS.contains(&tag.as_str()) {
+                return Err(format!(
+                    "`{tag}` is not an element `element` builds: scripts, styles and frames are left out, the others are {}",
+                    irq_ast::HTML_ELEMENTS.join(", ")
+                ));
+            }
+            let Expression::Map(attributes) = &arguments[1] else {
+                return Err(
+                    "attributes are a map written in place: `{\"class\": \"note\"}` (or `{}`)"
+                        .into(),
+                );
+            };
+            for (key, _) in attributes {
+                let Expression::String(name) = key else {
+                    return Err("attribute names are string literals".into());
+                };
+                if !irq_ast::html_attribute(name) {
+                    return Err(format!(
+                        "attribute `{name}` is not allowed: no `on...` handlers and no `style`; the others are {}, `aria-*` and `data-*`",
+                        irq_ast::HTML_ATTRIBUTES.join(", ")
+                    ));
+                }
+            }
+            expect(1, "map<str, str>")?;
+            expect(2, "list<Html>")?;
+            if irq_ast::HTML_VOID.contains(&tag.as_str())
+                && matches!(&arguments[2], Expression::List(items) if !items.is_empty())
+            {
+                return Err(format!("`<{tag}>` has no children: pass `[]`"));
+            }
+            "Html".to_owned()
         }
         "http_get" | "http_post" => {
             expect(0, "Http")?;
@@ -2523,6 +2608,12 @@ fn decode_json_into(
     }
     if !element_type(expected, ctx) {
         return Err(format!("`decode_json` cannot produce a `{expected}`"));
+    }
+    if irq_ast::mentions_html(expected) {
+        return Err(
+            "`decode_json` cannot produce `Html`: text from outside is escaped with `text(...)`"
+                .into(),
+        );
     }
     if !ctx.errors.iter().any(|e| e == "InvalidData") {
         return Err(

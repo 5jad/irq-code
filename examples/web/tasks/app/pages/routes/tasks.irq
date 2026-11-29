@@ -1,0 +1,43 @@
+use accounts
+use tasks
+
+pub struct Query
+  invalid: opt<bool>
+
+pub struct Payload
+  title: str
+
+# GET /pages/tasks: the signed-in user's tasks and a form to add one.
+pub fn get(query: Query, user: CurrentUser, db: Db) -> Html | err(DbError)
+  auth: user
+  reads: db
+  body:
+    let owner: accounts.AccountId = accounts.AccountId(value: user_id(user))
+    let all: list<tasks.Task> = try tasks.all(db, owner)
+    let mut items: list<Html> = []
+    for task in all:
+      items = push(items, row(task))
+    let mut parts: list<Html> = []
+    match query.invalid:
+      some(invalid):
+        if invalid:
+          parts = push(parts, notice("A title is 1 to 200 characters."))
+      none:
+        parts = parts
+    let title: Html = element("input", {"type": "text", "name": "title", "required": "", "maxlength": "200"}, [])
+    parts = push(parts, element("form", {"method": "post", "action": "/pages/tasks"}, [title, element("button", {"type": "submit"}, [text("Add")])]))
+    parts = push(parts, element("ul", {"id": "tasks"}, items))
+    parts = push(parts, element("form", {"method": "post", "action": "/pages/logout"}, [element("button", {"type": "submit"}, [text("Sign out")])]))
+    return ok(frame("Your tasks", parts))
+
+# POST /pages/tasks: the add form; back to the list either way.
+pub fn post(payload: Payload, user: CurrentUser, db: Db) -> Redirect | err(DbError)
+  auth: user
+  writes: db
+  body:
+    match tasks.title(payload.title):
+      ok(t):
+        let task: tasks.Task = try tasks.create(db, accounts.AccountId(value: user_id(user)), t)
+        return ok(redirect("/pages/tasks"))
+      err(e):
+        return ok(redirect("/pages/tasks?invalid=true"))

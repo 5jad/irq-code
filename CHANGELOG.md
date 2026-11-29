@@ -5,6 +5,24 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **HTML pages (W6):**
+  - **`Html` type:** built only by `text` (escapes), `element`, `fragment`, `page` and
+    `trusted_html` (audited). Elements and attributes come from fixed safe lists, written
+    as literals. `href`/`src`/`action` values with unsafe schemes become `#`. `Html`
+    cannot be a struct or enum field or come from `decode_json`. One shared builder
+    (`html_runtime.rs`) serves the interpreter and compiled code.
+  - **Responses:** a page is `text/html` with a strict CSP.
+  - **Forms:** `application/x-www-form-urlencoded` payloads, with strict rules, for a
+    `Payload` of scalars.
+  - **`Redirect`:** `redirect`, `sign_in` and `sign_out` answer `303` to local paths
+    only.
+  - **Cookie sessions:** `irq_session`, `HttpOnly; Secure; SameSite=Strict`, alongside
+    bearer tokens. A state-changing request counts the cookie only from the same origin
+    (CSRF).
+  - **Tooling:** OpenAPI describes pages, redirects and form bodies.
+  - **Example:** `examples/web/tasks` has a sign-in page, a task list with forms, and
+    sign-out. It has 52 HTTP cases, and a test shows XSS escaped and CSRF refused on both
+    servers.
 - **PostgreSQL (W3.3):** `[database] engine = "postgres"`, with `url_secret` naming the
   environment variable that holds the URL.
   - **Runtime:** one shared runtime (`db_runtime.rs`) runs both engines. On PostgreSQL

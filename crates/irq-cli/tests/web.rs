@@ -957,7 +957,8 @@ fn audit_lists_what_a_person_should_review() {
         .iter()
         .map(|f| f["kind"].as_str().unwrap())
         .collect();
-    assert_eq!(kinds, ["public_write", "public_session"]);
+    // Sign-up, and the two ways to sign in (the API and the page form).
+    assert_eq!(kinds, ["public_write", "public_session", "public_session"]);
 
     // Forget the owner in one query, and write a DELETE without WHERE.
     let app = temp_dir("audit");
@@ -1629,7 +1630,7 @@ fn postgres_runs_the_tasks_app_like_sqlite() {
         .unwrap();
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert!(output.status.success(), "{report}");
-    assert_eq!(report["passed"], 38);
+    assert_eq!(report["passed"], 52);
     assert_eq!(report["uncovered"], serde_json::json!([]));
 
     // Two schemas, one per server.
@@ -1675,4 +1676,137 @@ fn postgres_runs_the_tasks_app_like_sqlite() {
         let _ = admin.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"));
     }
     let _ = std::fs::remove_dir_all(&app);
+}
+
+#[test]
+fn pages_forms_and_cookie_sessions_work_alike_on_both_servers() {
+    let dir = temp_dir("pages");
+    let app = dir.join("app");
+    copy_tree(&tasks(), &app);
+    let _ = std::fs::remove_dir_all(app.join("data"));
+    let binary = dir.join(format!("tasks{}", std::env::consts::EXE_SUFFIX));
+    let build = irq()
+        .args(["web", "build"])
+        .arg(&app)
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stdout)
+    );
+    let mut command = Command::new(&binary);
+    command
+        .args(["--port", "0", "--db"])
+        .arg(dir.join("built.db"));
+    let built = launch(command);
+    let dev = start_dev(&app);
+    let mut pages: Vec<Vec<String>> = Vec::new();
+    for server in [&dev, &built] {
+        let p = server.port;
+        let origin = format!("http://127.0.0.1:{p}");
+        let host = format!("127.0.0.1:{p}");
+        let send = |request: String| raw(p, request.as_bytes());
+        let form = |path: &str, body: &str, cookie: &str, from: &str| {
+            format!(
+                "POST {path} HTTP/1.1\r\nHost: {host}\r\nOrigin: {from}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+        };
+        let account = r#"{"email":"ada@example.com","password":"correct horse"}"#;
+        let (status, _, _) = send(format!(
+            "POST /accounts HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{account}",
+            account.len()
+        ));
+        assert_eq!(status, 200);
+        let mut seen = Vec::new();
+        // The sign-in page: HTML with its own policy.
+        let (status, head, body) = send(format!("GET / HTTP/1.1\r\nHost: {host}\r\n\r\n"));
+        assert_eq!(status, 200);
+        assert!(
+            head.contains("Content-Type: text/html; charset=utf-8"),
+            "{head}"
+        );
+        assert!(head.contains("form-action 'self'"), "{head}");
+        seen.push(body);
+        // Wrong password: back to the form, no cookie.
+        let (status, head, _) = send(form(
+            "/pages/login",
+            "email=ada%40example.com&password=nope",
+            "",
+            &origin,
+        ));
+        assert_eq!(status, 303);
+        assert!(
+            head.contains("Location: /?failed=true") && !head.contains("Set-Cookie"),
+            "{head}"
+        );
+        // Signing in sets the session cookie.
+        let (status, head, _) = send(form(
+            "/pages/login",
+            "email=ada%40example.com&password=correct+horse",
+            "",
+            &origin,
+        ));
+        assert_eq!(status, 303);
+        assert!(head.contains("Location: /pages/tasks"), "{head}");
+        assert!(
+            head.contains("; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=2592000"),
+            "{head}"
+        );
+        let cookie = head
+            .lines()
+            .find_map(|l| l.strip_prefix("Set-Cookie: "))
+            .and_then(|c| c.split(';').next())
+            .unwrap()
+            .to_owned();
+        // A task with markup is stored as text and shown escaped.
+        let (status, _, _) = send(form(
+            "/pages/tasks",
+            "title=%3Cscript%3Ealert(1)%3C%2Fscript%3E",
+            &cookie,
+            &origin,
+        ));
+        assert_eq!(status, 303);
+        // The same post from another site: the cookie does not count (CSRF).
+        let (status, _, _) = send(form(
+            "/pages/tasks",
+            "title=evil",
+            &cookie,
+            "https://evil.example",
+        ));
+        assert_eq!(status, 401);
+        let (status, _, page) = send(format!(
+            "GET /pages/tasks HTTP/1.1\r\nHost: {host}\r\nCookie: {cookie}\r\n\r\n"
+        ));
+        assert_eq!(status, 200);
+        assert!(
+            page.contains("<li data-id=\"1\">[ ] &lt;script&gt;alert(1)&lt;/script&gt;</li>"),
+            "{page}"
+        );
+        assert!(
+            !page.contains("evil") && !page.contains("<script>"),
+            "{page}"
+        );
+        seen.push(page);
+        // Signing out clears the cookie and ends the session.
+        let (status, head, _) = send(form("/pages/logout", "", &cookie, &origin));
+        assert_eq!(status, 303);
+        assert!(
+            head.contains(
+                "Set-Cookie: irq_session=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0"
+            ),
+            "{head}"
+        );
+        let (status, _, _) = send(format!(
+            "GET /pages/tasks HTTP/1.1\r\nHost: {host}\r\nCookie: {cookie}\r\n\r\n"
+        ));
+        assert_eq!(status, 401);
+        pages.push(seen);
+    }
+    // The pages are the same bytes on both servers.
+    assert_eq!(pages[0], pages[1]);
+    drop((built, dev));
+    let _ = std::fs::remove_dir_all(&dir);
 }

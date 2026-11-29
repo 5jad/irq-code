@@ -33,6 +33,10 @@ pub enum Type {
     Opt(Box<Type>),
     /// `map<K, V>`, ordered by key.
     Map(Box<Type>, Box<Type>),
+    /// A piece of HTML, escaped when it was built (stored as its text).
+    Html,
+    /// A route's answer that sends the browser to another page.
+    Redirect,
 }
 
 impl Type {
@@ -45,6 +49,8 @@ impl Type {
             "u64" => Ok(Self::U64),
             "bool" => Ok(Self::Bool),
             "str" => Ok(Self::Str),
+            "Html" => Ok(Self::Html),
+            "Redirect" => Ok(Self::Redirect),
             "Dir" => Ok(Self::Dir),
             "Stdout" | "Stderr" | "Stdin" | "Env" | "Clock" | "Db" | "CurrentUser" | "Secrets"
             | "Http" => Ok(Self::Cap(name.to_owned())),
@@ -882,7 +888,11 @@ fn lower_expr(
                 |e: &ast::Expression, h: Option<&Type>| lower_expr(e, h, locals, signatures);
             let first = match callee.as_str() {
                 "char_at" | "code_at" | "slice" | "parse_i64" | "split" | "decode_json"
-                | "hash_password" | "verify_password" => lower(&arguments[0], Some(&Type::Str))?,
+                | "hash_password" | "verify_password" | "text" | "trusted_html" | "page"
+                | "element" | "redirect" | "sign_in" | "sign_out" => {
+                    lower(&arguments[0], Some(&Type::Str))?
+                }
+                "fragment" => lower(&arguments[0], Some(&Type::List(Box::new(Type::Html))))?,
                 _ => lower(&arguments[0], None)?,
             };
             let elem = match &first.ty {
@@ -901,6 +911,9 @@ fn lower_expr(
                     ("print" | "env_var" | "has_role" | "verify_password" | "read_secret", 1)
                     | ("http_get" | "http_post", _) => Some(Type::Str),
                     ("start_session", 1) => Some(Type::I64),
+                    ("element", 1) => Some(Type::Map(Box::new(Type::Str), Box::new(Type::Str))),
+                    ("sign_in", 1) => Some(Type::Str),
+                    ("element", 2) | ("page", 1) => Some(Type::List(Box::new(Type::Html))),
                     ("start_session", 2) => Some(Type::List(Box::new(Type::Str))),
                     ("put", 2) => map_value.clone(),
                     ("split", _)
@@ -928,6 +941,8 @@ fn lower_expr(
                 "assert" | "end_session" => Type::Unit,
                 "has_role" | "verify_password" => Type::Bool,
                 "hash_password" | "start_session" | "http_get" | "http_post" => Type::Str,
+                "text" | "element" | "fragment" | "page" | "trusted_html" => Type::Html,
+                "redirect" | "sign_in" | "sign_out" => Type::Redirect,
                 "lookup" => Type::Opt(Box::new(
                     map_value.ok_or_else(|| LowerError("`lookup` needs a map".into()))?,
                 )),
@@ -1097,6 +1112,8 @@ fn type_name(ty: &Type) -> &'static str {
         Type::U64 => "u64",
         Type::Bool => "bool",
         Type::Str => "str",
+        Type::Html => "Html",
+        Type::Redirect => "Redirect",
         Type::Error => "error",
         Type::List(_) => "list",
         Type::Struct(_) => "struct",
@@ -1187,6 +1204,8 @@ fn expression_type(
                 "assert" | "end_session" => Type::Unit,
                 "has_role" | "verify_password" => Type::Bool,
                 "hash_password" | "start_session" | "http_get" | "http_post" => Type::Str,
+                "text" | "element" | "fragment" | "page" | "trusted_html" => Type::Html,
+                "redirect" | "sign_in" | "sign_out" => Type::Redirect,
                 "lookup" | "keys" | "values" => {
                     match expression_type(&arguments[0], locals, signatures)? {
                         Type::Map(k, v) => match callee.as_str() {

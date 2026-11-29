@@ -260,7 +260,7 @@ pub fn serve(
         loaded: Ok(Arc::new(first)),
     });
     let root = root.to_owned();
-    let router: Arc<__RtRouter> = Arc::new(move |method, segs, query, body, json_body, bearer| {
+    let router: Arc<__RtRouter> = Arc::new(move |method, segs, query, body, media, bearer| {
         let current = {
             let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
             let now = fingerprint(&root);
@@ -280,7 +280,7 @@ pub fn serve(
             state.loaded.clone()
         };
         match current {
-            Ok(loaded) => route(&loaded, method, segs, query, body, json_body, bearer).0,
+            Ok(loaded) => route(&loaded, method, segs, query, body, media, bearer).0,
             Err(()) => __RtResponse::error(500, "AppHasErrors", None),
         }
     });
@@ -297,7 +297,7 @@ pub(crate) fn route(
     segs: &[String],
     query: &[(String, String)],
     body: &str,
-    json_body: bool,
+    media: &str,
     bearer: Option<&str>,
 ) -> (__RtResponse, Option<usize>) {
     let mut allowed: Vec<String> = Vec::new();
@@ -311,7 +311,7 @@ pub(crate) fn route(
             let upper = r.method.to_uppercase();
             if method == upper {
                 return (
-                    handle(loaded, r, &params, query, body, json_body, bearer),
+                    handle(loaded, r, &params, query, body, media, bearer),
                     Some(index),
                 );
             }
@@ -326,6 +326,57 @@ pub(crate) fn route(
         r
     };
     (response, None)
+}
+
+/// Whether a `Payload` can come from an HTML form: every field a scalar or
+/// `opt` of one (the same test as `server::form_fields`).
+pub(crate) fn form_fields(fields: &[(String, String)]) -> bool {
+    fields.iter().all(|(_, ty)| {
+        let base = irq_ast::opt_element(ty).unwrap_or(ty);
+        matches!(base, "str" | "bool" | "i32" | "i64" | "u32" | "u64")
+    })
+}
+
+/// A form body as a `Payload` value. The rules (the same in the built server):
+/// unknown or repeated fields are 400 with the field; a missing field is 400,
+/// except `opt` (`none`, as is an empty value) and `bool` (an unticked checkbox
+/// sends nothing: `false`; `on` and `true` are `true`, `false` is `false`).
+fn form_payload(fields: &[(String, String)], body: &str) -> Result<Value, __RtResponse> {
+    let Some(pairs) = crate::http_runtime::__rt_form(body) else {
+        return Err(__RtResponse::error(400, "InvalidData", None));
+    };
+    for (k, _) in &pairs {
+        if !fields.iter().any(|(n, _)| n == k) {
+            return Err(__RtResponse::error(400, "InvalidData", Some(k)));
+        }
+    }
+    let flag = |raw: &str| match raw {
+        "on" | "true" => Some(Value::Bool(true)),
+        "false" => Some(Value::Bool(false)),
+        _ => None,
+    };
+    let mut values = Vec::new();
+    for (field, ty) in fields {
+        let bad = || __RtResponse::error(400, "InvalidData", Some(field));
+        let mut found = pairs.iter().filter(|(k, _)| k == field);
+        let first = found.next().map(|(_, v)| v.as_str());
+        if found.next().is_some() {
+            return Err(bad());
+        }
+        let value = match (irq_ast::opt_element(ty), first) {
+            (Some(_), None | Some("")) => Value::Opt(None),
+            (Some("bool"), Some(raw)) => Value::Opt(Some(Box::new(flag(raw).ok_or_else(bad)?))),
+            (Some(inner), Some(raw)) => {
+                Value::Opt(Some(Box::new(scalar(raw, inner).ok_or_else(bad)?)))
+            }
+            (None, None) if ty == "bool" => Value::Bool(false),
+            (None, None) => return Err(bad()),
+            (None, Some(raw)) if ty == "bool" => flag(raw).ok_or_else(bad)?,
+            (None, Some(raw)) => scalar(raw, ty).ok_or_else(bad)?,
+        };
+        values.push((field.clone(), value));
+    }
+    Ok(Value::Struct(values))
 }
 
 /// A path or query value of a scalar type, parsed exactly as the built server
@@ -352,7 +403,7 @@ fn handle(
     params: &[String],
     query: &[(String, String)],
     body: &str,
-    json_body: bool,
+    media: &str,
     bearer: Option<&str>,
 ) -> __RtResponse {
     let label = format!("{} {}", route.method.to_uppercase(), route.path);
@@ -423,8 +474,15 @@ fn handle(
                 }
                 args.push(Value::Struct(values));
             }
-            Input::Payload(_) => {
-                if !json_body {
+            Input::Payload(fields) => {
+                if media == "application/x-www-form-urlencoded" && form_fields(fields) {
+                    match form_payload(fields, body) {
+                        Ok(v) => args.push(v),
+                        Err(response) => return response,
+                    }
+                    continue;
+                }
+                if media != "application/json" {
                     return __RtResponse::error(415, "UnsupportedMediaType", None);
                 }
                 let ty = Type::Struct(format!("{prefix}_Payload"));
@@ -481,6 +539,8 @@ fn handle(
     };
     match outcome {
         Outcome::Ok(_) if route.output == "()" => __RtResponse::no_content(),
+        Outcome::Ok(Value::Str(page)) if route.output == "Html" => __RtResponse::html(200, page),
+        Outcome::Ok(Value::Str(to)) if route.output == "Redirect" => __RtResponse::redirect(&to),
         Outcome::Ok(v) => __RtResponse::json(200, irq_interp::encode_json(&v)),
         Outcome::Err(name) => {
             let error = Value::Enum {

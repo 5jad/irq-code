@@ -656,18 +656,23 @@ fn run_case(
         Some(Json::Str(raw)) => raw.clone(),
         Some(json) => json.encode(),
     };
-    let json_body = match &case.content_type {
-        Some(t) => t.to_ascii_lowercase().starts_with("application/json"),
-        None => true,
+    let media = match &case.content_type {
+        Some(t) => t
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase(),
+        None => "application/json".to_owned(),
     };
     let answered = std::sync::Mutex::new(None);
     let router = |method: &str,
                   segs: &[String],
                   query: &[(String, String)],
                   body: &str,
-                  json_body: bool,
+                  media: &str,
                   bearer: Option<&str>| {
-        let (response, which) = route(loaded, method, segs, query, body, json_body, bearer);
+        let (response, which) = route(loaded, method, segs, query, body, media, bearer);
         *answered.lock().unwrap_or_else(|e| e.into_inner()) = which;
         response
     };
@@ -675,7 +680,7 @@ fn run_case(
         &case.method,
         &path,
         &body,
-        json_body,
+        &media,
         bearer.as_deref(),
         &router,
     );

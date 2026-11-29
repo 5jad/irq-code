@@ -218,9 +218,16 @@ pub fn openapi_json(app: &WebApp, modules: &[Module]) -> String {
                 }
                 Input::Payload(_) => {
                     let fields = route_struct(module, route, "Payload").to_vec();
+                    let schema = schemas.object(module, &fields);
+                    // A Payload of scalars also comes from HTML forms.
+                    let form = match input {
+                        Input::Payload(declared) if crate::dev::form_fields(declared) => format!(
+                            ",\"application/x-www-form-urlencoded\":{{\"schema\":{schema}}}"
+                        ),
+                        _ => String::new(),
+                    };
                     body = Some(format!(
-                        "{{\"required\":true,\"content\":{{\"application/json\":{{\"schema\":{}}}}}}}",
-                        schemas.object(module, &fields)
+                        "{{\"required\":true,\"content\":{{\"application/json\":{{\"schema\":{schema}}}{form}}}}}"
                     ));
                     respond(
                         400,
@@ -237,8 +244,14 @@ pub fn openapi_json(app: &WebApp, modules: &[Module]) -> String {
             }
         }
         let output = output_type(module, route);
+        let mut page = false;
         if output == Type::Unit {
             respond(204, "done".into(), None);
+        } else if output == Type::Html {
+            page = true;
+            respond(200, "an HTML page".into(), None);
+        } else if output == Type::Redirect {
+            respond(303, "a redirect within the app (Location)".into(), None);
         } else {
             respond(200, "success".into(), Some(schemas.of(module, &output)));
         }
@@ -291,11 +304,15 @@ pub fn openapi_json(app: &WebApp, modules: &[Module]) -> String {
         let responses: Vec<String> = responses
             .into_iter()
             .map(|(code, (why, schema))| {
-                format!(
-                    "{}:{}",
-                    s(&code.to_string()),
+                let body = if code == 200 && page {
+                    format!(
+                        "{{\"description\":{},\"content\":{{\"text/html\":{{\"schema\":{{\"type\":\"string\"}}}}}}}}",
+                        s(&why.join("; "))
+                    )
+                } else {
                     response(&why.join("; "), schema.as_deref())
-                )
+                };
+                format!("{}:{body}", s(&code.to_string()))
             })
             .collect();
         operation.push(format!("\"responses\":{{{}}}", responses.join(",")));

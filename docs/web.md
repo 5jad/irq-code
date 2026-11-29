@@ -12,7 +12,8 @@
 > - **Also works:** `Secrets`, named in `irq.toml`.
 > - **Also works:** calls to other services through `Http`, to listed hosts only.
 > - **Also works:** PostgreSQL as well as SQLite.
-> - **Not yet:** HTML pages.
+> - **Also works:** HTML pages that are escaped by construction, HTML forms, redirects,
+>   and cookie sessions protected against CSRF.
 
 An app is a folder. Its structure *is* its routing: you never register a route.
 
@@ -394,6 +395,91 @@ pub fn post(payload: Payload, secrets: Secrets) -> Receipt | err(NotConfigured)
 - `irq web audit` lists every route that reads a secret, so a reviewer can check that the
   value does not reach a response.
 
+## Pages: HTML
+
+A route can answer a web page instead of JSON. HTML is a type of its own, `Html`, and **a
+piece of it can only be made in ways that cannot inject markup**:
+
+| Built-in | Gives |
+| --- | --- |
+| `text(s)` | the text `s`, escaped (`&`, `<`, `>`, `"`, `'`) |
+| `element("p", {"class": "note"}, [children])` | one element with attributes and children |
+| `fragment([a, b])` | pieces side by side |
+| `page(title, [body])` | a whole document: doctype, UTF-8, viewport, escaped title |
+| `trusted_html(s)` | `s` as HTML, unescaped: the one way around, and `irq web audit` lists every use |
+
+```text
+# GET /: the sign-in page.
+pub fn get(query: Query) -> Html
+  auth: none
+  body:
+    let email: Html = element("input", {"type": "email", "name": "email", "required": ""}, [])
+    let send: Html = element("button", {"type": "submit"}, [text("Sign in")])
+    return page("Sign in", [element("form", {"method": "post", "action": "/pages/login"}, [email, send])])
+```
+
+What the compiler checks:
+
+- **Element names** are literals from a fixed list of 66. It has no `script`, `style`,
+  `iframe`, `object`, `embed` or `base`, so nothing on a page runs code or loads another
+  document.
+- **Attributes** are a map written in place, with literal names from a fixed list, plus
+  `aria-*` and `data-*`. There are no `on...` handlers and no `style`.
+- **Values** are always escaped.
+- `br`, `hr`, `img` and `input` take no children.
+- **A `str` is never `Html`.** `Html` cannot be a field of a struct or an enum, and
+  `decode_json` cannot produce it. Structs come from requests and databases, and
+  HTML stored there would not have been escaped.
+
+What happens at run time:
+
+- **`href`, `src` and `action` values** that name a scheme other than `http`, `https`
+  or `mailto` (`javascript:`, `data:`, ...) become `#`. Hidden tabs and case do not help:
+  `JaVa	ScRiPt:` is caught too.
+- **A route returning `Html`** answers `200` with `Content-Type: text/html;
+  charset=utf-8` and a strict policy:
+  `default-src 'none'; img-src 'self' https: data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`.
+  The page can show its own images and post its own forms, and nothing else.
+
+The interpreter and compiled programs build HTML from one shared file, so `dev` and a
+built server send the same bytes.
+
+### Forms
+
+A `Payload` whose fields are all scalars, or `opt` of one, also accepts an HTML form
+(`application/x-www-form-urlencoded`). The rules are as strict as for JSON:
+
+- An unknown or repeated field is `400` with its `field`.
+- A missing field is `400`, except for two kinds:
+  - **`opt`**: a missing or empty value is `none`;
+  - **`bool`**: an unticked checkbox sends nothing, which means `false`. `on` and `true`
+    mean `true`.
+- A `Payload` with a list or a struct field takes JSON only.
+
+### Redirects and cookie sessions
+
+| Built-in | Answers |
+| --- | --- |
+| `redirect("/tasks")` | `303 See Other` to that page |
+| `sign_in("/tasks", token)` | the same, and sets the session cookie to `token` (from `start_session`) |
+| `sign_out("/")` | the same, and clears the cookie (call `end_session(user)` too) |
+
+- **A redirect goes to a path inside the app.** A literal such as `"https://..."` or
+  `"//host"` does not compile. A value built at run time that is not a local path
+  goes to `/`. There are no open redirects.
+- **The cookie** is `irq_session=<token>; Path=/; HttpOnly; Secure; SameSite=Strict`,
+  valid for 30 days. Scripts cannot read it, and other sites cannot make the browser
+  send it.
+- **`auth: user` accepts the cookie or a bearer token.**
+- **CSRF:** a request that changes data counts the cookie only when its `Origin` is
+  this host (or, with no `Origin`, when the browser does not mark it cross-site). A form
+  posted from another site is treated as having no session.
+
+`examples/web/tasks` has a sign-in page (`GET /`), a form login (`POST /pages/login`),
+the user's task list with an add form, and sign-out. Its tests post a task titled
+`<script>alert(1)</script>` and find it shown as text, and they post the same form from
+another origin and get `401`.
+
 ## Calling other services: `Http`
 
 ```toml
@@ -454,6 +540,7 @@ file and line:
 | review | `public_session` | a public route starts sessions (a login). There is no rate limit in the framework; limit attempts at the proxy |
 | review | `raised_limit` | a `[web]` limit is above its default |
 | review | `cors_origins` | browsers on these origins may call the API with the user's token |
+| review | `trusted_html` | text sent as HTML without escaping: it must never contain anything a user wrote |
 | review | `calls_network` | a route calls another service: check what it sends, and to which host |
 | review | `reads_secret` | a route reads a secret: check that its value never reaches a response or a log |
 | review | `row_chosen_by_url` | a route with `[id]` reads or changes a row with a single `WHERE` condition. If rows belong to users, add the owner (`AND owner = ?`) |

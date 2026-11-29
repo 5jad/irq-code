@@ -9,6 +9,7 @@
 //!   are the others meant to be public?);
 //! - **sessions from public routes**: login endpoints; the framework has no
 //!   rate limit, so guessing passwords must be limited elsewhere;
+//! - **`trusted_html`**: every use (HTML sent without escaping);
 //! - **network**: routes that call other services (and which hosts);
 //! - **secrets**: routes that read one (the value must not reach a response);
 //! - **unconditional writes**: `UPDATE`/`DELETE` without `WHERE`;
@@ -90,6 +91,42 @@ fn several_conditions(clause: &str) -> bool {
 
 pub fn audit(app: &WebApp, modules: &[Module]) -> Audit {
     let mut findings = Vec::new();
+    // `trusted_html` is the only way to unescaped HTML: every use is listed.
+    for (index, feature) in app.features.iter().enumerate() {
+        for f in &modules[index].functions {
+            let file = feature
+                .origins
+                .get(&f.name)
+                .cloned()
+                .unwrap_or_else(|| Path::new("app").join(&feature.name));
+            let mut uses = 0;
+            irq_hir::visit_expressions(f, &mut |e| {
+                if matches!(&e.kind, ExpressionKind::Intrinsic { name, .. } if name == "trusted_html")
+                {
+                    uses += 1;
+                }
+            });
+            if uses > 0 {
+                let line = app.features[index]
+                    .module
+                    .functions
+                    .iter()
+                    .find(|x| x.name == f.name)
+                    .map(|x| x.line);
+                findings.push(Finding {
+                    level: "review",
+                    kind: "trusted_html",
+                    route: None,
+                    file: file.clone(),
+                    line,
+                    message: format!(
+                        "`{}` uses `trusted_html` {uses} time(s): that text is sent as HTML without escaping; it must never contain anything a user wrote",
+                        crate::unmangle(&f.name)
+                    ),
+                });
+            }
+        }
+    }
     // Unconditional writes anywhere in the app.
     for (index, feature) in app.features.iter().enumerate() {
         for f in &modules[index].functions {

@@ -16,6 +16,12 @@
 mod db;
 mod json;
 
+/// The HTML builder, shared with the Rust backend (one file, both sides).
+#[allow(dead_code, clippy::all)]
+mod html {
+    include!("../../irq-codegen-rust/src/html_runtime.rs");
+}
+
 pub use db::{DbHost, DbOutput, DbValue};
 
 use irq_ast::{BinaryOp, UnaryOp};
@@ -1038,6 +1044,33 @@ impl<'m, 'h> Machine<'m, 'h> {
                 };
                 Value::Opt(std::env::var(name).ok().map(|v| Box::new(Value::Str(v))))
             }
+            "text" => Value::Str(html::__rt_html_escape(&text_of(&values[0]))),
+            "trusted_html" => Value::Str(text_of(&values[0])),
+            "redirect" => Value::Str(html::__rt_redirect(&text_of(&values[0]), None)),
+            "sign_in" => Value::Str(html::__rt_redirect(
+                &text_of(&values[0]),
+                Some(&format!("+{}", text_of(&values[1]))),
+            )),
+            "sign_out" => Value::Str(html::__rt_redirect(&text_of(&values[0]), Some("-"))),
+            "fragment" => Value::Str(texts_of(&values[0]).concat()),
+            "page" => Value::Str(html::__rt_html_page(
+                &text_of(&values[0]),
+                &texts_of(&values[1]),
+            )),
+            "element" => {
+                let attrs: Vec<(String, String)> = match &values[1] {
+                    Value::Map(entries) => entries
+                        .iter()
+                        .map(|(k, v)| (text_of(k), text_of(v)))
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                Value::Str(html::__rt_html_element(
+                    &text_of(&values[0]),
+                    &attrs,
+                    &texts_of(&values[2]),
+                ))
+            }
             "now_ms" => Value::Int(
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -1159,5 +1192,21 @@ impl<'m, 'h> Machine<'m, 'h> {
                 .into());
             }
         }))
+    }
+}
+
+/// The text of a `str` (or `Html`) value.
+fn text_of(v: &Value) -> String {
+    match v {
+        Value::Str(s) => s.clone(),
+        _ => String::new(),
+    }
+}
+
+/// The texts of a `list<str>` (or `list<Html>`) value.
+fn texts_of(v: &Value) -> Vec<String> {
+    match v {
+        Value::List(items) => items.iter().map(text_of).collect(),
+        _ => Vec::new(),
     }
 }
