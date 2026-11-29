@@ -5,6 +5,16 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **Framework benchmark (W5), `bench/web/`:** ten reference apps (tasks, blog, shop,
+  bookings, library, polls, expenses, notes, links, guestbook) specified in text, with
+  446 hidden HTTP cases each (134 of them security cases, tagged S1–S12). Reference
+  solutions in irq-web (dev and built), FastAPI and Express all pass. `selftest.py`
+  plants 13 known bugs that the cases must catch and 4 IRQ equivalents that
+  `irq web check` must refuse. `generate.py` has a model write every app in all three
+  frameworks with the same start-up repair loop, and reports correctness and
+  vulnerabilities. The model comparison itself has not been run yet: it needs an API
+  key.
+
 - **`irq web dev --db FILE`:** the interpreter server keeps its SQLite data in `FILE`,
   as a built server's `--db` does, instead of `<app>/data/<app>.db`.
 
