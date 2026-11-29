@@ -752,3 +752,189 @@ fn web_test_runs_irq_tests_and_http_cases_with_coverage() {
     );
     let _ = std::fs::remove_dir_all(&app);
 }
+
+fn tasks() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/web/tasks")
+}
+
+#[test]
+fn tasks_app_tests_pass_with_a_fresh_database() {
+    let (ok, report) = json_of(&["web", "test", tasks().to_str().unwrap(), "--cover"]);
+    assert!(ok, "{report}");
+    assert_eq!(report["failed"], 0);
+    assert_eq!(report["uncovered"], serde_json::json!([]));
+}
+
+#[test]
+fn built_server_with_a_database_answers_like_dev() {
+    let dir = temp_dir("dbbuild");
+    let binary = dir.join(format!("tasks{}", std::env::consts::EXE_SUFFIX));
+    let built = irq()
+        .args(["web", "build"])
+        .arg(tasks())
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&built.stdout),
+        String::from_utf8_lossy(&built.stderr)
+    );
+    // Each server gets its own empty database.
+    let app = dir.join("app");
+    copy_tree(&tasks(), &app);
+    let mut command = Command::new(&binary);
+    command
+        .args(["--port", "0", "--db"])
+        .arg(dir.join("built.db"));
+    let built = launch(command);
+    let dev = start_dev(&app);
+    let json = |body: &str| {
+        format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    };
+    let requests: Vec<String> = vec![
+        "GET /tasks HTTP/1.1\r\n\r\n".into(),
+        format!("POST /tasks HTTP/1.1\r\n{}", json(r#"{"title":"buy tea"}"#)),
+        format!("POST /tasks HTTP/1.1\r\n{}", json(r#"{"title":""}"#)),
+        format!(
+            "POST /tasks/bulk HTTP/1.1\r\n{}",
+            json(r#"{"titles":["a","b"]}"#)
+        ),
+        format!(
+            "POST /tasks/bulk HTTP/1.1\r\n{}",
+            json(r#"{"titles":["c",""]}"#)
+        ),
+        "GET /tasks HTTP/1.1\r\n\r\n".into(),
+        "PATCH /tasks/2 HTTP/1.1\r\n\r\n".into(),
+        "PATCH /tasks/99 HTTP/1.1\r\n\r\n".into(),
+        "DELETE /tasks/1 HTTP/1.1\r\n\r\n".into(),
+        "GET /tasks/1 HTTP/1.1\r\n\r\n".into(),
+        "GET /tasks HTTP/1.1\r\n\r\n".into(),
+    ];
+    for request in &requests {
+        assert_eq!(
+            raw(dev.port, request.as_bytes()),
+            raw(built.port, request.as_bytes()),
+            "{request}"
+        );
+    }
+    // The rolled-back bulk left nothing behind.
+    let (_, _, body) = raw(built.port, b"GET /tasks HTTP/1.1\r\n\r\n");
+    let titles: Vec<String> = serde_json::from_str::<Value>(&body)
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["title"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(titles, ["a", "b"]);
+    drop((built, dev));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An app with one feature `notes`, a migration, and `service` as given.
+fn notes_app(service: &str) -> Vec<String> {
+    check(&[
+        (
+            "db/migrations/0001_notes_create.sql",
+            "CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT NOT NULL);",
+        ),
+        (
+            "app/notes/model.irq",
+            "pub struct Note\n  id: i64\n  text: str\n",
+        ),
+        ("app/notes/service.irq", service),
+    ])
+}
+
+#[test]
+fn sql_is_checked_against_the_migrations() {
+    let ok = "pub fn all(db: Db) -> list<Note> | err(DbError)\n  reads: db\n  body:\n    let notes: list<Note> = try query(db, \"SELECT id, text FROM notes\", [])\n    return ok(notes)\n";
+    assert!(notes_app(ok).is_empty(), "{:?}", notes_app(ok));
+    for (sql, needle) in [
+        ("SELECT id, txt FROM notes", "no such column: txt"),
+        ("SELECT id FROM notes", "`Note.text` has no column `text`"),
+        ("SELECT id, text, 1 AS extra FROM notes", "column `extra`"),
+        (
+            "SELECT id, text FROM notes WHERE id = ?",
+            "1 `?` but 0 value(s)",
+        ),
+        ("SELECT id, text FROM nope", "no such table: nope"),
+        ("DELETE FROM notes", "`query` only reads"),
+    ] {
+        let found = notes_app(&ok.replace("SELECT id, text FROM notes", sql));
+        assert!(
+            found.iter().any(|m| m.contains(needle)),
+            "{sql}: expected `{needle}` in {found:?}"
+        );
+    }
+    // Language rules: literal SQL, values in place, declared effects and errors.
+    for (service, needle) in [
+        (
+            ok.replace(
+                "\"SELECT id, text FROM notes\"",
+                "\"SELECT \" + \"id, text FROM notes\"",
+            ),
+            "SQL must be a string literal",
+        ),
+        (ok.replace("  reads: db\n", ""), "declare `reads: db`"),
+        (
+            ok.replace("| err(DbError)", "| err(NotFound)"),
+            "add DbError",
+        ),
+        (
+            ok.replace(
+                "let notes: list<Note> = try query",
+                "let notes: Note = try query",
+            ),
+            "`query` cannot produce a `Note`",
+        ),
+    ] {
+        let found = notes_app(&service);
+        assert!(
+            found.iter().any(|m| m.contains(needle)),
+            "expected `{needle}` in {found:?}"
+        );
+    }
+}
+
+#[test]
+fn tables_belong_to_the_feature_whose_migration_created_them() {
+    let found = check(&[
+        (
+            "db/migrations/0001_notes_create.sql",
+            "CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT NOT NULL);",
+        ),
+        (
+            "app/notes/model.irq",
+            "pub struct Note\n  id: i64\n  text: str\n",
+        ),
+        (
+            "app/stats/service.irq",
+            "pub fn count(db: Db) -> i64 | err(NotFound, DbError)\n  reads: db\n  body:\n    let n: i64 = try query_one(db, \"SELECT count(*) FROM notes\", [])\n    return ok(n)\n",
+        ),
+    ]);
+    assert!(
+        found
+            .iter()
+            .any(|m| m.contains("table `notes` belongs to feature `notes`")),
+        "{found:?}"
+    );
+    // Migrations are named for their feature.
+    let found = check(&[
+        (
+            "db/migrations/0001_create.sql",
+            "CREATE TABLE x (id INTEGER);",
+        ),
+        ("app/notes/model.irq", "pub struct Note\n  id: i64\n"),
+    ]);
+    assert!(
+        found.iter().any(|m| m.contains("NNNN_<feature>_<what>")
+            || m.contains("after the number comes the feature")),
+        "{found:?}"
+    );
+}

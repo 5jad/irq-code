@@ -1,0 +1,66 @@
+# These cases share one fresh database, in order.
+
+[[case]]
+name = "a new app has no tasks"
+request = { method = "GET", path = "/tasks" }
+expect = { status = 200, body = [] }
+
+[[case]]
+name = "creating a task gives it an id"
+request = { method = "POST", path = "/tasks", body = { title = "buy tea" } }
+expect = { status = 200, body = { id = { value = 1 }, title = "buy tea", done = false } }
+
+[[case]]
+name = "an empty title is refused"
+request = { method = "POST", path = "/tasks", body = { title = "" } }
+expect = { status = 400, body = { error = "InvalidTitle" } }
+
+[[case]]
+name = "a task can be read back"
+request = { method = "GET", path = "/tasks/1" }
+expect = { status = 200, body = { title = "buy tea" } }
+
+[[case]]
+name = "PATCH marks it done"
+request = { method = "PATCH", path = "/tasks/1" }
+expect = { status = 200, body = { done = true } }
+
+[[case]]
+name = "an unknown task is 404"
+request = { method = "PATCH", path = "/tasks/9" }
+expect = { status = 404, body = { error = "NotFound" } }
+
+[[case]]
+name = "DELETE removes it"
+request = { method = "DELETE", path = "/tasks/1" }
+expect = { status = 204 }
+
+[[case]]
+name = "deleting it twice is 404"
+request = { method = "DELETE", path = "/tasks/1" }
+expect = { status = 404 }
+
+[[case]]
+name = "then the list is empty again"
+request = { method = "GET", path = "/tasks" }
+expect = { status = 200, body = [] }
+
+[[case]]
+name = "a missing task is 404"
+request = { method = "GET", path = "/tasks/1" }
+expect = { status = 404, body = { error = "NotFound" } }
+
+[[case]]
+name = "bulk creates every task"
+request = { method = "POST", path = "/tasks/bulk", body = { titles = ["a", "b"] } }
+expect = { status = 200, body = [{ title = "a" }, { title = "b" }] }
+
+[[case]]
+name = "one bad title in bulk saves nothing"
+request = { method = "POST", path = "/tasks/bulk", body = { titles = ["c", ""] } }
+expect = { status = 400, body = { error = "InvalidTitle" } }
+
+[[case]]
+name = "so only the first bulk is there"
+request = { method = "GET", path = "/tasks" }
+expect = { status = 200, body = [{ title = "a" }, { title = "b" }] }

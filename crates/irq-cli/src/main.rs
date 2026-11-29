@@ -248,6 +248,19 @@ fn main() -> ExitCode {
         }
     };
 
+    if matches!(command, "emit-rust" | "build" | "run")
+        && irq_codegen_rust::needs_database(std::slice::from_ref(&hir))
+    {
+        emit_error(
+            &[Diagnostic::error(
+                codes::INVALID_USAGE,
+                "usage_error",
+                "a module that takes `Db` runs inside an irq-web app: `irq web dev`, `irq web test` or `irq web build`",
+            )],
+            &sources,
+        );
+        return ExitCode::FAILURE;
+    }
     match command {
         "emit-rust" => match irq_codegen_rust::emit(&hir) {
             Ok(code) => {
@@ -1188,6 +1201,10 @@ fn web_build(app: &irq_web::WebApp, output: &Path) -> Result<(), ExitCode> {
         irq_web::lower(app).map_err(|m| fail(codes::CODEGEN_ERROR, "codegen_error", m))?;
     let generated = irq_web::emit_server(app, &modules)
         .map_err(|m| fail(codes::CODEGEN_ERROR, "codegen_error", m))?;
+    if irq_codegen_rust::needs_database(&modules) {
+        return cargo_build_server(&generated, output)
+            .map_err(|(code, kind, message)| fail(code, kind, message));
+    }
     let source = env::temp_dir().join(format!("irq_web_{}_server.rs", std::process::id()));
     fs::write(&source, generated).map_err(|e| fail(codes::IO_ERROR, "io_error", e.to_string()))?;
     let compile = Command::new("rustc")
@@ -1208,6 +1225,66 @@ fn web_build(app: &irq_web::WebApp, output: &Path) -> Result<(), ExitCode> {
             codes::RUSTC_UNAVAILABLE,
             "rustc_unavailable",
             e.to_string(),
+        )),
+    }
+}
+
+/// `Cargo.toml` of a server with a database: SQLite comes from rusqlite.
+const SERVER_MANIFEST: &str = "[package]\nname = \"irq_server\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\n\n[dependencies]\nrusqlite = { version = \"=0.39.0\", features = [\"bundled\"] }\n\n[profile.release]\nopt-level = 2\n\n[workspace]\n";
+
+/// The exact dependency versions of that build (they compile with this
+/// project's minimum Rust). `--locked` makes cargo use them.
+const SERVER_LOCK: &str = include_str!("web_server.lock");
+
+/// Builds a server that uses the database with cargo: the generated program is
+/// `src/main.rs` of a small project. Its target directory is kept between
+/// builds (in the system temporary directory), so SQLite compiles once.
+fn cargo_build_server(
+    generated: &str,
+    output: &Path,
+) -> Result<(), (&'static str, &'static str, String)> {
+    let io = |e: std::io::Error| (codes::IO_ERROR, "io_error", e.to_string());
+    let project = env::temp_dir().join(format!("irq_web_{}_project", std::process::id()));
+    let _ = fs::remove_dir_all(&project);
+    fs::create_dir_all(project.join("src")).map_err(io)?;
+    fs::write(project.join("Cargo.toml"), SERVER_MANIFEST).map_err(io)?;
+    fs::write(project.join("Cargo.lock"), SERVER_LOCK).map_err(io)?;
+    fs::write(
+        project.join("src").join("main.rs"),
+        format!("#![allow(warnings)]\n{generated}"),
+    )
+    .map_err(io)?;
+    let target = env::temp_dir().join("irq-web-target");
+    let result = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+        .args([
+            "build",
+            "--release",
+            "--locked",
+            "--quiet",
+            "--manifest-path",
+        ])
+        .arg(project.join("Cargo.toml"))
+        .arg("--target-dir")
+        .arg(&target)
+        .output();
+    let _ = fs::remove_dir_all(&project);
+    match result {
+        Ok(r) if r.status.success() => {
+            let built = target
+                .join("release")
+                .join(format!("irq_server{}", env::consts::EXE_SUFFIX));
+            fs::copy(&built, output).map_err(io)?;
+            Ok(())
+        }
+        Ok(r) => Err((
+            codes::RUSTC_ERROR,
+            "cargo_error",
+            String::from_utf8_lossy(&r.stderr).into_owned(),
+        )),
+        Err(e) => Err((
+            codes::RUSTC_UNAVAILABLE,
+            "cargo_unavailable",
+            format!("an app with a database is built with cargo: {e}"),
         )),
     }
 }

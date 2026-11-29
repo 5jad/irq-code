@@ -1,0 +1,4 @@
+# GET /health
+pub fn get() -> Health
+  body:
+    return Health(status: "ok")

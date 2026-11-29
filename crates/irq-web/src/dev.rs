@@ -11,6 +11,10 @@
 //! reported once and every request gets `500 {"error":"AppHasErrors"}` until
 //! they are fixed.
 
+use crate::db_runtime::{
+    __RtDbOut, __rt_db_begin, __rt_db_end, __rt_db_migrate, __rt_db_run, __rt_db_set_path,
+    IrqDbValue,
+};
 use crate::http_runtime::{__RtResponse, __RtRouter, __rt_listen, __rt_match, __rt_trap};
 use crate::{Input, Route, WebApp, WebDiagnostic};
 use irq_hir::{Module, Type};
@@ -63,7 +67,81 @@ fn fingerprint(root: &Path) -> u64 {
 fn load(root: &Path) -> Result<Loaded, Vec<WebDiagnostic>> {
     let app = crate::load(root)?;
     let modules = crate::lower(&app).map_err(|m| vec![WebDiagnostic::web(None, None, m)])?;
-    Ok(Loaded { app, modules })
+    let loaded = Loaded { app, modules };
+    open_database(&loaded, &root.join(&loaded.app.database))?;
+    Ok(loaded)
+}
+
+/// Points requests at `path` and applies the migrations not applied yet.
+pub(crate) fn open_database(loaded: &Loaded, path: &Path) -> Result<(), Vec<WebDiagnostic>> {
+    if loaded.app.migrations.is_empty() && !loaded.app.routes.iter().any(|r| r.uses_db()) {
+        return Ok(());
+    }
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let path = path.to_string_lossy();
+    let migrations: Vec<(&str, &str)> = loaded
+        .app
+        .migrations
+        .iter()
+        .map(|m| (m.name.as_str(), m.sql.as_str()))
+        .collect();
+    __rt_db_migrate(&path, &migrations).map_err(|m| {
+        vec![WebDiagnostic::web(
+            Some(Path::new("db").join("migrations")),
+            None,
+            format!("{path}: {m}"),
+        )]
+    })?;
+    __rt_db_set_path(&path);
+    Ok(())
+}
+
+/// The interpreter's database: the request's SQLite connection, through the
+/// same runtime the built server uses.
+struct Sqlite;
+
+impl irq_interp::DbHost for Sqlite {
+    fn run(
+        &mut self,
+        op: &str,
+        sql: &str,
+        params: &[irq_interp::DbValue],
+    ) -> Result<irq_interp::DbOutput, String> {
+        use irq_interp::{DbOutput, DbValue};
+        let params: Vec<IrqDbValue> = params
+            .iter()
+            .map(|p| match p {
+                DbValue::Null => IrqDbValue::Null,
+                DbValue::Int(n) => IrqDbValue::Int(*n),
+                DbValue::Text(t) => IrqDbValue::Text(t.clone()),
+            })
+            .collect();
+        let back = |v: IrqDbValue| match v {
+            IrqDbValue::Null => DbValue::Null,
+            IrqDbValue::Int(n) => DbValue::Int(n),
+            IrqDbValue::Text(t) => DbValue::Text(t),
+        };
+        let result = __rt_db_run(op, sql, &params).map(|out| match out {
+            __RtDbOut::Rows(columns, rows) => DbOutput::Rows {
+                columns,
+                rows: rows
+                    .into_iter()
+                    .map(|r| r.into_iter().map(back).collect())
+                    .collect(),
+            },
+            __RtDbOut::Changed(n) => DbOutput::Changed(n),
+            __RtDbOut::Inserted(id) => DbOutput::Inserted(id),
+        });
+        if let Err(e) = &result {
+            let mut line = String::from("{\"level\":\"warn\",\"db_error\":");
+            crate::http_runtime::__rt_http_str(e, &mut line);
+            line.push('}');
+            eprintln!("{line}");
+        }
+        result
+    }
 }
 
 /// Serves `root` on `host:port` until the process ends. `report` is called
@@ -253,7 +331,28 @@ fn handle(
         }
     }
     let label = format!("{} {}", route.method.to_uppercase(), route.path);
-    match irq_interp::call_in(&loaded.modules, index, &route.function, args, STEP_BUDGET) {
+    // A route with `db: Db` runs in one transaction: `ok` commits, `err` and
+    // traps roll back.
+    let outcome = if route.uses_db() {
+        if let Err(e) = __rt_db_begin(route.writes_db) {
+            return __rt_trap(&format!("database: {e}"), &label);
+        }
+        let outcome = irq_interp::call_with_db(
+            &loaded.modules,
+            index,
+            &route.function,
+            args,
+            STEP_BUDGET,
+            &mut Sqlite,
+        );
+        if !__rt_db_end(matches!(outcome, Outcome::Ok(_))) {
+            return __rt_trap("database: the commit failed", &label);
+        }
+        outcome
+    } else {
+        irq_interp::call_in(&loaded.modules, index, &route.function, args, STEP_BUDGET)
+    };
+    match outcome {
         Outcome::Ok(_) if route.output == "()" => __RtResponse::no_content(),
         Outcome::Ok(v) => __RtResponse::json(200, irq_interp::encode_json(&v)),
         Outcome::Err(name) => {

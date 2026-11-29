@@ -13,7 +13,10 @@
 
 #![forbid(unsafe_code)]
 
+mod db;
 mod json;
+
+pub use db::{DbHost, DbOutput, DbValue};
 
 use irq_ast::{BinaryOp, UnaryOp};
 use irq_hir::{ErrorValue, Expression, ExpressionKind, Function, Module, Statement, Type};
@@ -79,11 +82,36 @@ pub fn call_in(
     args: Vec<Value>,
     steps: u64,
 ) -> Outcome {
+    run(modules, index, function, args, steps, None)
+}
+
+/// Like [`call_in`], with a database for the `Db` built-ins. Without one, they
+/// trap with `Unsupported`.
+pub fn call_with_db(
+    modules: &[Module],
+    index: usize,
+    function: &str,
+    args: Vec<Value>,
+    steps: u64,
+    db: &mut dyn DbHost,
+) -> Outcome {
+    run(modules, index, function, args, steps, Some(db))
+}
+
+fn run(
+    modules: &[Module],
+    index: usize,
+    function: &str,
+    args: Vec<Value>,
+    steps: u64,
+    db: Option<&mut dyn DbHost>,
+) -> Outcome {
     let mut machine = Machine {
         module: &modules[index],
         modules,
         steps_left: steps,
         depth: 0,
+        db,
     };
     match machine.call(function, args) {
         Ok(Ok(value)) => Outcome::Ok(value),
@@ -137,12 +165,13 @@ enum Flow {
 
 type Env = HashMap<String, Value>;
 
-struct Machine<'m> {
+struct Machine<'m, 'h> {
     /// The module whose code is running: unqualified names resolve here.
     module: &'m Module,
     modules: &'m [Module],
     steps_left: u64,
     depth: usize,
+    db: Option<&'h mut dyn DbHost>,
 }
 
 const MAX_DEPTH: usize = 2_000;
@@ -256,7 +285,7 @@ fn divide(l: i128, r: i128, ty: &Type, remainder: bool) -> Result<i128, Trap> {
     Ok(if remainder { l - q * r } else { q })
 }
 
-impl<'m> Machine<'m> {
+impl<'m, 'h> Machine<'m, 'h> {
     fn tick(&mut self) -> Result<(), Trap> {
         if self.steps_left == 0 {
             return Err(Trap::StepLimit);
@@ -763,6 +792,68 @@ impl<'m> Machine<'m> {
         })
     }
 
+    /// A database built-in: `values` are the `Db`, the SQL, then the `?` values.
+    fn database(
+        &mut self,
+        name: &str,
+        values: &[Value],
+        ty: &Type,
+    ) -> Result<Result<Value, String>, Trap> {
+        let (module, modules) = (self.module, self.modules);
+        let Some(host) = self.db.as_deref_mut() else {
+            return Err(Trap::Unsupported(format!(
+                "`{name}` needs a database (run the app with `irq web dev` or `irq web test`)"
+            )));
+        };
+        let Value::Str(sql) = &values[1] else {
+            unreachable!("checked: the SQL is a string")
+        };
+        let Some(params) = values[2..]
+            .iter()
+            .map(db::to_db)
+            .collect::<Option<Vec<_>>>()
+        else {
+            return Ok(Err("DbError".into()));
+        };
+        let db_error = || Ok(Err("DbError".to_owned()));
+        let output = match host.run(name, sql, &params) {
+            Ok(output) => output,
+            Err(_) => return db_error(),
+        };
+        let rows = |row_ty: &Type, columns: &[String], rows: &[Vec<DbValue>]| {
+            rows.iter()
+                .map(|r| db::row(modules, module, columns, r, row_ty))
+                .collect::<Option<Vec<Value>>>()
+        };
+        Ok(match (name, output, ty) {
+            ("execute", DbOutput::Changed(n), _) => Ok(Value::Int(i128::from(n))),
+            ("insert", DbOutput::Inserted(id), _) => Ok(Value::Int(i128::from(id))),
+            ("query", DbOutput::Rows { columns, rows: r }, Type::List(row_ty)) => {
+                match rows(row_ty, &columns, &r) {
+                    Some(items) => Ok(Value::List(items)),
+                    None => Err("DbError".into()),
+                }
+            }
+            ("query_opt", DbOutput::Rows { columns, rows: r }, Type::Opt(row_ty)) => {
+                match rows(row_ty, &columns, &r[..r.len().min(1)]) {
+                    Some(mut items) => Ok(Value::Opt(items.pop().map(Box::new))),
+                    None => Err("DbError".into()),
+                }
+            }
+            ("query_one", DbOutput::Rows { columns, rows: r }, row_ty) => {
+                if r.is_empty() {
+                    Err("NotFound".into())
+                } else {
+                    match rows(row_ty, &columns, &r[..1]) {
+                        Some(mut items) => Ok(items.remove(0)),
+                        None => Err("DbError".into()),
+                    }
+                }
+            }
+            _ => Err("DbError".into()),
+        })
+    }
+
     /// List, string and file intrinsics; `Ok(Err(tag))` is a declared error.
     fn intrinsic(
         &mut self,
@@ -792,6 +883,9 @@ impl<'m> Machine<'m> {
             });
         }
         let values = self.args(args, env)?;
+        if irq_ast::DB_INTRINSICS.contains(&name) {
+            return self.database(name, &values, ty).map_err(Exit::from);
+        }
         let index = |v: &Value| usize::try_from(int(v)).ok();
         let oob = || Ok(Err("OutOfBounds".to_owned()));
         Ok(Ok(match name {

@@ -12,4 +12,5 @@ irq-check = { path = "../irq-check" }
 irq-hir = { path = "../irq-hir" }
 irq-codegen-rust = { path = "../irq-codegen-rust" }
 irq-interp = { path = "../irq-interp" }
+rusqlite.workspace = true
 irq-lexer = { path = "../irq-lexer" }

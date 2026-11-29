@@ -567,10 +567,23 @@ pub const INTRINSICS: &[(&str, &[&str])] = &[
     ("env_var", &[]),
     ("now_ms", &[]),
     ("assert", &[]),
+    ("query", &["DbError"]),
+    ("query_one", &["NotFound", "DbError"]),
+    ("query_opt", &["DbError"]),
+    ("execute", &["DbError"]),
+    ("insert", &["DbError"]),
 ];
 
+/// Database built-ins: `(db, "literal SQL", [params])`.
+pub const DB_INTRINSICS: &[&str] = &["query", "query_one", "query_opt", "execute", "insert"];
+
+/// Database built-ins whose result type comes from the context (rows).
+pub fn is_db_query(name: &str) -> bool {
+    matches!(name, "query" | "query_one" | "query_opt")
+}
+
 /// Capability types: granted by the host, never built, stored or compared.
-pub const CAPABILITIES: &[&str] = &["Dir", "Stdout", "Stderr", "Stdin", "Env", "Clock"];
+pub const CAPABILITIES: &[&str] = &["Dir", "Stdout", "Stderr", "Stdin", "Env", "Clock", "Db"];
 
 pub fn is_capability(ty: &str) -> bool {
     CAPABILITIES.contains(&ty)
@@ -594,12 +607,13 @@ pub const BUILTIN_ERROR_TAGS: &[&str] = &[
     "InvalidPath",
     "InvalidData",
     "IoError",
+    "DbError",
 ];
 
 /// Resources a function may declare in `reads:`.
-pub const READ_RESOURCES: &[&str] = &["clock", "env", "fs", "io"];
+pub const READ_RESOURCES: &[&str] = &["clock", "db", "env", "fs", "io"];
 /// Resources a function may declare in `writes:`.
-pub const WRITE_RESOURCES: &[&str] = &["fs", "io"];
+pub const WRITE_RESOURCES: &[&str] = &["db", "fs", "io"];
 
 /// Effects of an intrinsic: `(reads, writes)` resources.
 pub fn intrinsic_effects(name: &str) -> (&'static [&'static str], &'static [&'static str]) {
@@ -610,6 +624,8 @@ pub fn intrinsic_effects(name: &str) -> (&'static [&'static str], &'static [&'st
         "read_line" | "read_all" => (&["io"], &[]),
         "env_var" => (&["env"], &[]),
         "now_ms" => (&["clock"], &[]),
+        "query" | "query_one" | "query_opt" => (&["db"], &[]),
+        "execute" | "insert" => (&[], &["db"]),
         _ => (&[], &[]),
     }
 }

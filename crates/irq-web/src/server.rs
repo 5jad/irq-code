@@ -139,6 +139,24 @@ fn emit_handler(index: usize, route: &Route, out: &mut String) {
     }
     let call = format!("{}({})", function_path(f, &route.function), args.join(", "));
     let label = format!("{} {}", route.method.to_uppercase(), route.path);
+    // A route with `db: Db` runs in one transaction: `ok` commits, `err` and
+    // traps roll back (the same steps as `dev::handle`).
+    let call = if route.uses_db() {
+        let ok = if route.errors.is_empty() {
+            "Ok(_)"
+        } else {
+            "Ok(Ok(_))"
+        };
+        writeln!(
+            out,
+            "    if let Err(e) = __rt_db_begin({}) {{ return __rt_trap(&format!(\"database: {{}}\", e), \"{label}\"); }}\n    let __result = {call};\n    if !__rt_db_end(matches!(__result, {ok})) {{ return __rt_trap(\"database: the commit failed\", \"{label}\"); }}",
+            route.writes_db
+        )
+        .unwrap();
+        "__result".to_owned()
+    } else {
+        call
+    };
     let ok = if route.output == "()" {
         "__RtResponse::no_content()".to_owned()
     } else {
@@ -163,6 +181,10 @@ fn emit_handler(index: usize, route: &Route, out: &mut String) {
 pub fn emit_server(app: &WebApp, modules: &[irq_hir::Module]) -> Result<String, String> {
     let mut out = irq_codegen_rust::emit_project(modules).map_err(|e| e.to_string())?;
     out.push_str(HTTP_RUNTIME);
+    let database = irq_codegen_rust::needs_database(modules);
+    if database {
+        out.push_str(DB_RUNTIME);
+    }
     // Declared error -> HTTP status, through each feature's `status`.
     for feature in app.features.iter().filter(|f| f.has_status) {
         let names: Vec<String> = app
@@ -215,12 +237,56 @@ pub fn emit_server(app: &WebApp, modules: &[irq_hir::Module]) -> Result<String, 
     }
     out.push_str("    if allowed.is_empty() { __RtResponse::error(404, \"NotFound\", None) } else { let mut r = __RtResponse::error(405, \"MethodNotAllowed\", None); r.allow = Some(allowed.join(\", \")); r }\n}\n\n");
     writeln!(out, "const __DEFAULT_PORT: u16 = {};", app.port).unwrap();
-    out.push_str(MAIN);
+    if database {
+        let migrations: Vec<String> = app
+            .migrations
+            .iter()
+            .map(|m| format!("({:?}, {:?})", m.name, m.sql))
+            .collect();
+        writeln!(
+            out,
+            "const __DEFAULT_DB: &str = {:?};\nconst __MIGRATIONS: &[(&str, &str)] = &[{}];",
+            app.database,
+            migrations.join(", ")
+        )
+        .unwrap();
+        out.push_str(DB_MAIN);
+    } else {
+        out.push_str(MAIN);
+    }
     Ok(out)
 }
 
 /// The HTTP server, shared with `irq web dev` (see the file's header).
 const HTTP_RUNTIME: &str = include_str!("http_runtime.rs");
+
+/// SQLite and the database half of the runtime, shared with `irq web dev`.
+const DB_RUNTIME: &str = include_str!("db_runtime.rs");
+
+/// `main` of an app with a database: migrations first, then serve.
+const DB_MAIN: &str = r#"
+fn main() {
+    let (host, port, db) = __rt_args(__DEFAULT_PORT, true);
+    let db = db.unwrap_or_else(|| __DEFAULT_DB.to_string());
+    if let Some(dir) = std::path::Path::new(&db).parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    match __rt_db_migrate(&db, __MIGRATIONS) {
+        Ok(n) => {
+            let mut line = String::from("{\"level\":\"info\",\"database\":");
+            __rt_http_str(&db, &mut line);
+            eprintln!("{},\"migrations_applied\":{}}}", line, n);
+        }
+        Err(e) => {
+            eprintln!("database {}: {}", db, e);
+            std::process::exit(1);
+        }
+    }
+    __rt_db_set_path(&db);
+    let router: std::sync::Arc<__RtRouter> = std::sync::Arc::new(__route);
+    __rt_listen(&host, port, router);
+}
+"#;
 
 const MAIN: &str = "
 fn main() {

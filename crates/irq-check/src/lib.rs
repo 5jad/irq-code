@@ -559,6 +559,7 @@ fn require_effects(callee: &str, ctx: &Ctx) -> Result<(), String> {
         "fs" => "files",
         "io" => "the terminal",
         "env" => "environment variables",
+        "db" => "the database",
         _ => "the clock",
     };
     if let Some(missing) = reads.iter().find(|r| !ctx.reads.contains(r)) {
@@ -1685,6 +1686,7 @@ fn intrinsic(
         "len" | "to_str" | "parse_i64" | "keys" | "values" | "encode_json" | "decode_json"
         | "read_line" | "read_all" | "now_ms" | "assert" => 1,
         "print" | "env_var" => 2,
+        "execute" | "insert" => 3,
         "get" | "push" | "char_at" | "code_at" | "split" | "read_text" | "list_dir"
         | "path_exists" | "subdir" | "remove" | "lookup" | "has" => 2,
         _ => 3,
@@ -1797,6 +1799,20 @@ fn intrinsic(
         "assert" => {
             expect(0, "bool")?;
             "()".to_owned()
+        }
+        "execute" | "insert" => {
+            db_call_arguments(name, arguments, env, ctx)?;
+            if name == "execute" { "u64" } else { "i64" }.to_owned()
+        }
+        "query" | "query_one" | "query_opt" => {
+            return Err(format!(
+                "`{name}` reads the row type it is given: write `let rows: {} = try {name}(db, \"SELECT ...\", [...])`",
+                match name {
+                    "query" => "list<Row>",
+                    "query_one" => "Row",
+                    _ => "opt<Row>",
+                }
+            ));
         }
         "keys" => format!("list<{}>", map_arg()?.1),
         "values" => format!("list<{}>", map_arg()?.2),
@@ -2327,6 +2343,107 @@ fn unit_variant(name: &str, ctx: &Ctx) -> Option<Result<String, String>> {
     })
 }
 
+/// A value that maps to one SQLite column (and can be a `?` parameter): a
+/// non-unit scalar, a typed ID (a struct with one scalar field), or `opt` of one.
+fn db_column_type(ty: &str, ctx: &Ctx) -> bool {
+    let plain = |t: &str| {
+        (scalar_type(t) && t != "()")
+            || (nameable_struct(t, ctx)
+                && ctx
+                    .structs
+                    .get(t)
+                    .is_some_and(|f| f.len() == 1 && scalar_type(&f[0].1) && f[0].1 != "()"))
+    };
+    plain(ty) || irq_ast::opt_element(ty).is_some_and(plain)
+}
+
+/// A query row: a struct whose fields are columns (matched by name), or one column.
+fn db_row_type(ty: &str, ctx: &Ctx) -> bool {
+    db_column_type(ty, ctx)
+        || (nameable_struct(ty, ctx)
+            && ctx
+                .structs
+                .get(ty)
+                .is_some_and(|fields| fields.iter().all(|(_, t)| db_column_type(t, ctx))))
+}
+
+/// `(db, "literal SQL", [params])` for every database built-in.
+fn db_call_arguments(
+    name: &str,
+    arguments: &[Expression],
+    env: &Env,
+    ctx: &Ctx,
+) -> Result<(), String> {
+    if arguments.len() != 3 {
+        return Err(format!(
+            "built-in `{name}` expects 3 argument(s), found {}: `{name}(db, \"SQL with ?\", [values])`",
+            arguments.len()
+        ));
+    }
+    let db = infer(&arguments[0], env, ctx)?;
+    if db != "Db" {
+        return Err(format!("argument 1 of `{name}` expects `Db`, found `{db}`"));
+    }
+    match &arguments[1] {
+        Expression::String(sql) if !sql.trim().is_empty() => {}
+        _ => {
+            return Err(
+                "SQL must be a string literal; pass values as parameters (`?`) in the list".into(),
+            );
+        }
+    }
+    let Expression::List(values) = &arguments[2] else {
+        return Err(format!(
+            "argument 3 of `{name}` is the list of `?` values, written in place: `[a, b]`"
+        ));
+    };
+    for (index, value) in values.iter().enumerate() {
+        let ty = infer(value, env, ctx)?;
+        if !db_column_type(&ty, ctx) {
+            return Err(format!(
+                "SQL value {} has type `{ty}`; a value is a scalar, a typed ID (a struct with one field) or `opt` of one",
+                index + 1
+            ));
+        }
+    }
+    require_effects(name, ctx)
+}
+
+/// `try query...(db, sql, [params])` where the context expects `expected`.
+fn db_query_into(
+    name: &str,
+    expected: &str,
+    arguments: &[Expression],
+    env: &Env,
+    ctx: &Ctx,
+) -> Result<String, String> {
+    db_call_arguments(name, arguments, env, ctx)?;
+    let row = match name {
+        "query" => list_element(expected),
+        "query_opt" => irq_ast::opt_element(expected),
+        _ => Some(expected),
+    };
+    let Some(row) = row.filter(|r| db_row_type(r, ctx)) else {
+        return Err(format!(
+            "`{name}` cannot produce a `{expected}`: {}, where a row is a struct of columns or one column",
+            match name {
+                "query" => "it gives `list<Row>`",
+                "query_one" => "it gives one `Row`",
+                _ => "it gives `opt<Row>`",
+            }
+        ));
+    };
+    let _ = row;
+    let needed = irq_ast::intrinsic_errors(name).unwrap_or_default();
+    if let Some(missing) = needed.iter().find(|e| !ctx.errors.iter().any(|x| x == *e)) {
+        return Err(format!(
+            "`{name}` can fail with {}: add {missing} to this function's `| err(...)`",
+            needed.join(" and ")
+        ));
+    }
+    Ok(expected.to_owned())
+}
+
 /// `try decode_json(text)` where the context expects `expected`.
 fn decode_json_into(
     expected: &str,
@@ -2494,6 +2611,12 @@ fn infer_expected(
         && callee == "decode_json"
     {
         return decode_json_into(expected, arguments, env, signatures);
+    }
+    if let Expression::Try(inner) = expr
+        && let Expression::Call { callee, arguments } = inner.as_ref()
+        && irq_ast::is_db_query(callee)
+    {
+        return db_query_into(callee, expected, arguments, env, signatures);
     }
     if let (Some((key, value)), Expression::Map(entries)) = (irq_ast::map_types(expected), expr) {
         for (k, v) in entries {

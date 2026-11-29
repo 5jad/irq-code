@@ -23,6 +23,7 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 serde_json = "1"
+rusqlite = { version = "=0.39.0", features = ["bundled", "hooks", "column_decltype"] }
 
 # The reference interpreter runs large test workloads; optimize it in test builds.
 [profile.dev.package.irq-interp]

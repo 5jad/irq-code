@@ -366,9 +366,22 @@ pub(crate) fn __rt_listen(host: &str, port: u16, router: std::sync::Arc<__RtRout
 
 /// `[--port N] [--host ADDRESS]`, then serve.
 pub(crate) fn __rt_main(default_port: u16, router: std::sync::Arc<__RtRouter>) {
+    let (host, port, _) = __rt_args(default_port, false);
+    __rt_listen(&host, port, router);
+}
+
+/// The server's options: `[--port N] [--host ADDRESS]`, and `[--db PATH]` when
+/// the app has a database. Returns (host, port, database path).
+pub(crate) fn __rt_args(default_port: u16, database: bool) -> (String, u16, Option<String>) {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut port = default_port;
     let mut host = String::from("127.0.0.1");
+    let mut db = None;
+    let usage = if database {
+        "usage: [--port N] [--host ADDRESS] [--db PATH]"
+    } else {
+        "usage: [--port N] [--host ADDRESS]"
+    };
     let mut i = 0;
     while i < args.len() {
         match (args[i].as_str(), args.get(i + 1)) {
@@ -377,17 +390,15 @@ pub(crate) fn __rt_main(default_port: u16, router: std::sync::Arc<__RtRouter>) {
                     eprintln!("--port needs a number");
                     std::process::exit(2)
                 });
-                i += 2;
             }
-            ("--host", Some(h)) => {
-                host = h.clone();
-                i += 2;
-            }
+            ("--host", Some(h)) => host = h.clone(),
+            ("--db", Some(path)) if database => db = Some(path.clone()),
             _ => {
-                eprintln!("usage: [--port N] [--host ADDRESS]");
+                eprintln!("{usage}");
                 std::process::exit(2);
             }
         }
+        i += 2;
     }
-    __rt_listen(&host, port, router);
+    (host, port, db)
 }

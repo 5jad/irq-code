@@ -46,7 +46,7 @@ fn error_tags<'a>(modules: impl Iterator<Item = &'a Module>) -> BTreeSet<String>
     tags
 }
 
-fn emit_prelude(tags: BTreeSet<String>, out: &mut String) {
+fn emit_prelude(tags: BTreeSet<String>, db: bool, out: &mut String) {
     out.push_str("#[derive(Debug, Clone, Copy, PartialEq, Eq)]\n");
     out.push_str(
         "pub enum IrqTrap { Overflow, DivisionByZero, ContractViolation, OutOfBounds }\n\n",
@@ -61,7 +61,96 @@ fn emit_prelude(tags: BTreeSet<String>, out: &mut String) {
     out.push_str(FS_RUNTIME);
     out.push_str(JSON_RUNTIME);
     out.push_str(IO_RUNTIME);
+    if db {
+        out.push_str(DB_RUNTIME);
+    }
 }
+
+/// Whether the generated program uses the database: it then needs irq-web's
+/// `db_runtime.rs` (SQLite through rusqlite) and is built with cargo.
+pub fn needs_database(modules: &[Module]) -> bool {
+    uses_db(&modules.iter().collect::<Vec<_>>()).is_some()
+}
+
+/// The typed side of the database built-ins. `IrqDbValue`, `__RtDbOut` and
+/// `__rt_db_run` come from irq-web's `db_runtime.rs`, appended to the program.
+const DB_RUNTIME: &str = r#"
+#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct IrqDb;
+
+/// A type stored in one column: a scalar, a typed ID, or `opt` of one.
+pub trait IrqDbColumn: Sized {
+    fn irq_from_db(v: &IrqDbValue) -> Option<Self>;
+    fn irq_to_db(&self) -> Option<IrqDbValue>;
+}
+macro_rules! __irq_db_int {
+    ($($t:ty),*) => {$(
+        impl IrqDbColumn for $t {
+            fn irq_from_db(v: &IrqDbValue) -> Option<Self> { match v { IrqDbValue::Int(n) => <$t as ::std::convert::TryFrom<i64>>::try_from(*n).ok(), _ => None } }
+            fn irq_to_db(&self) -> Option<IrqDbValue> { <i64 as ::std::convert::TryFrom<$t>>::try_from(*self).ok().map(IrqDbValue::Int) }
+        }
+        impl IrqDbRow for $t { fn irq_from_row(_c: &[String], v: &[IrqDbValue]) -> Option<Self> { if v.len() != 1 { return None; } <$t as IrqDbColumn>::irq_from_db(&v[0]) } }
+    )*};
+}
+__irq_db_int!(i32, i64, u32, u64);
+impl IrqDbColumn for bool {
+    fn irq_from_db(v: &IrqDbValue) -> Option<Self> { match v { IrqDbValue::Int(0) => Some(false), IrqDbValue::Int(1) => Some(true), _ => None } }
+    fn irq_to_db(&self) -> Option<IrqDbValue> { Some(IrqDbValue::Int(if *self { 1 } else { 0 })) }
+}
+impl IrqDbRow for bool { fn irq_from_row(_c: &[String], v: &[IrqDbValue]) -> Option<Self> { if v.len() != 1 { return None; } <bool as IrqDbColumn>::irq_from_db(&v[0]) } }
+impl IrqDbColumn for String {
+    fn irq_from_db(v: &IrqDbValue) -> Option<Self> { match v { IrqDbValue::Text(s) => Some(s.clone()), _ => None } }
+    fn irq_to_db(&self) -> Option<IrqDbValue> { Some(IrqDbValue::Text(self.clone())) }
+}
+impl IrqDbRow for String { fn irq_from_row(_c: &[String], v: &[IrqDbValue]) -> Option<Self> { if v.len() != 1 { return None; } <String as IrqDbColumn>::irq_from_db(&v[0]) } }
+impl<T: IrqDbColumn> IrqDbColumn for Option<T> {
+    fn irq_from_db(v: &IrqDbValue) -> Option<Self> { match v { IrqDbValue::Null => Some(None), other => T::irq_from_db(other).map(Some) } }
+    fn irq_to_db(&self) -> Option<IrqDbValue> { match self { None => Some(IrqDbValue::Null), Some(v) => v.irq_to_db() } }
+}
+impl<T: IrqDbColumn> IrqDbRow for Option<T> { fn irq_from_row(_c: &[String], v: &[IrqDbValue]) -> Option<Self> { if v.len() != 1 { return None; } <Option<T> as IrqDbColumn>::irq_from_db(&v[0]) } }
+
+/// One result row: a struct by column names, or one column.
+pub trait IrqDbRow: Sized {
+    fn irq_from_row(columns: &[String], values: &[IrqDbValue]) -> Option<Self>;
+}
+
+#[allow(dead_code)]
+fn __rt_db_call(op: &str, sql: &str, params: Vec<Option<IrqDbValue>>) -> Result<__RtDbOut, IrqError> {
+    let Some(params) = params.into_iter().collect::<Option<Vec<_>>>() else { return Err(IrqError::DbError) };
+    __rt_db_run(op, sql, &params).map_err(|e| {
+        let mut line = String::from("{\"level\":\"warn\",\"db_error\":");
+        __rt_json_str(&e, &mut line);
+        line.push('}');
+        eprintln!("{}", line);
+        IrqError::DbError
+    })
+}
+
+#[allow(dead_code)]
+fn __rt_db_rows<T: IrqDbRow>(op: &str, sql: &str, params: Vec<Option<IrqDbValue>>) -> Result<Vec<T>, IrqError> {
+    match __rt_db_call(op, sql, params)? {
+        __RtDbOut::Rows(columns, rows) => rows.iter().map(|r| T::irq_from_row(&columns, r).ok_or(IrqError::DbError)).collect(),
+        _ => Err(IrqError::DbError),
+    }
+}
+#[allow(dead_code)]
+fn __rt_db_query<T: IrqDbRow>(sql: &str, params: Vec<Option<IrqDbValue>>) -> Result<Vec<T>, IrqError> { __rt_db_rows("query", sql, params) }
+#[allow(dead_code)]
+fn __rt_db_query_one<T: IrqDbRow>(sql: &str, params: Vec<Option<IrqDbValue>>) -> Result<T, IrqError> {
+    __rt_db_rows("query_one", sql, params)?.into_iter().next().ok_or(IrqError::NotFound)
+}
+#[allow(dead_code)]
+fn __rt_db_query_opt<T: IrqDbRow>(sql: &str, params: Vec<Option<IrqDbValue>>) -> Result<Option<T>, IrqError> {
+    Ok(__rt_db_rows("query_opt", sql, params)?.into_iter().next())
+}
+#[allow(dead_code)]
+fn __rt_db_execute(sql: &str, params: Vec<Option<IrqDbValue>>) -> Result<u64, IrqError> {
+    match __rt_db_call("execute", sql, params)? { __RtDbOut::Changed(n) => Ok(n), _ => Err(IrqError::DbError) }
+}
+#[allow(dead_code)]
+fn __rt_db_insert(sql: &str, params: Vec<Option<IrqDbValue>>) -> Result<i64, IrqError> {
+    match __rt_db_call("insert", sql, params)? { __RtDbOut::Inserted(id) => Ok(id), _ => Err(IrqError::DbError) }
+}
+"#;
 
 /// Terminal, environment and clock capabilities. A value of one of these types
 /// exists only because the host passed it to the entry function.
@@ -614,7 +703,99 @@ fn __rt_subdir(dir: &IrqDir, path: &str) -> Result<IrqDir, IrqError> {
 
 "#;
 
-fn emit_items(module: &Module, out: &mut String) -> Result<(), CodegenError> {
+/// Typed IDs (structs with one scalar field), qualified: `orders.OrderId`.
+/// `Some` when the program uses the database.
+type DbIds = Option<BTreeSet<String>>;
+
+fn uses_db(modules: &[&Module]) -> DbIds {
+    let uses = modules.iter().any(|m| {
+        m.functions.iter().any(|f| {
+            f.parameters
+                .iter()
+                .any(|(_, t)| *t == Type::Cap("Db".into()))
+        })
+    });
+    uses.then(|| {
+        modules
+            .iter()
+            .flat_map(|m| {
+                m.structs
+                    .iter()
+                    .filter(|s| s.fields.len() == 1 && db_scalar(&s.fields[0].1))
+                    .map(move |s| format!("{}.{}", m.name, s.name))
+            })
+            .collect()
+    })
+}
+
+fn db_scalar(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::I32 | Type::I64 | Type::U32 | Type::U64 | Type::Bool | Type::Str
+    )
+}
+
+/// A type stored in one column: a scalar, a typed ID, or `opt` of one.
+fn db_column(ty: &Type, module: &str, ids: &BTreeSet<String>) -> bool {
+    match ty {
+        Type::Opt(inner) => db_column(inner, module, ids) && !matches!(**inner, Type::Opt(_)),
+        Type::Struct(name) if name.contains('.') => ids.contains(name),
+        Type::Struct(name) => ids.contains(&format!("{module}.{name}")),
+        other => db_scalar(other),
+    }
+}
+
+/// `IrqDbColumn` for a typed ID, and `IrqDbRow` for a struct whose fields are
+/// all columns (read by column name) or for a typed ID (one column).
+fn emit_struct_db(
+    module: &str,
+    name: &str,
+    fields: &[(String, Type)],
+    ids: &BTreeSet<String>,
+    out: &mut String,
+) {
+    let path = struct_path(name);
+    if ids.contains(&format!("{module}.{name}")) {
+        let (field, ty) = &fields[0];
+        let inner = rust_type(ty);
+        writeln!(
+            out,
+            "impl IrqDbColumn for {path} {{
+    fn irq_from_db(v: &IrqDbValue) -> Option<Self> {{ Some(Self {{ __irq_{field}: <{inner} as IrqDbColumn>::irq_from_db(v)? }}) }}
+    fn irq_to_db(&self) -> Option<IrqDbValue> {{ self.__irq_{field}.irq_to_db() }}
+}}
+impl IrqDbRow for {path} {{
+    fn irq_from_row(_c: &[String], v: &[IrqDbValue]) -> Option<Self> {{ if v.len() != 1 {{ return None; }} <Self as IrqDbColumn>::irq_from_db(&v[0]) }}
+}}
+"
+        )
+        .unwrap();
+        return;
+    }
+    if !fields.iter().all(|(_, t)| db_column(t, module, ids)) {
+        return;
+    }
+    let read: Vec<String> = fields
+        .iter()
+        .map(|(field, ty)| {
+            format!(
+                "__irq_{field}: <{} as IrqDbColumn>::irq_from_db(&v[c.iter().position(|x| x == \"{field}\")?])?",
+                rust_type(ty)
+            )
+        })
+        .collect();
+    writeln!(
+        out,
+        "impl IrqDbRow for {path} {{
+    fn irq_from_row(c: &[String], v: &[IrqDbValue]) -> Option<Self> {{ Some(Self {{ {} }}) }}
+}}
+",
+        read.join(", ")
+    )
+    .unwrap();
+}
+
+fn emit_items(module: &Module, db: &DbIds, out: &mut String) -> Result<(), CodegenError> {
     for def in &module.structs {
         let fields: Vec<String> = def
             .fields
@@ -629,6 +810,9 @@ fn emit_items(module: &Module, out: &mut String) -> Result<(), CodegenError> {
         )
         .unwrap();
         emit_struct_json(&struct_path(&def.name), &def.fields, out);
+        if let Some(ids) = db {
+            emit_struct_db(&module.name, &def.name, &def.fields, ids, out);
+        }
     }
     for def in &module.enums {
         let mut variants = Vec::new();
@@ -672,8 +856,9 @@ fn emit_items(module: &Module, out: &mut String) -> Result<(), CodegenError> {
 /// Emits standalone Rust library source for one checked module.
 pub fn emit(module: &Module) -> Result<String, CodegenError> {
     let mut out = String::new();
-    emit_prelude(error_tags(std::iter::once(module)), &mut out);
-    emit_items(module, &mut out)?;
+    let db = uses_db(&[module]);
+    emit_prelude(error_tags(std::iter::once(module)), db.is_some(), &mut out);
+    emit_items(module, &db, &mut out)?;
     Ok(out)
 }
 
@@ -681,7 +866,8 @@ pub fn emit(module: &Module) -> Result<String, CodegenError> {
 /// module `__irqm_<name>`. Qualified IRQ names become `super::__irqm_<m>::...`.
 pub fn emit_project(modules: &[Module]) -> Result<String, CodegenError> {
     let mut out = String::new();
-    emit_prelude(error_tags(modules.iter()), &mut out);
+    let db = uses_db(&modules.iter().collect::<Vec<_>>());
+    emit_prelude(error_tags(modules.iter()), db.is_some(), &mut out);
     for module in modules {
         writeln!(
             out,
@@ -689,7 +875,7 @@ pub fn emit_project(modules: &[Module]) -> Result<String, CodegenError> {
             module.name
         )
         .unwrap();
-        emit_items(module, &mut out)?;
+        emit_items(module, &db, &mut out)?;
         out.push_str("}\n\n");
     }
     Ok(out)
@@ -1574,6 +1760,24 @@ fn emit_intrinsic(name: &str, args: &[Expression], ty: &Type) -> Result<String, 
         "read_all" => "__rt_read_all()".to_owned(),
         "env_var" => format!("__rt_env_var(&{})", index(1)?),
         "now_ms" => "__rt_now_ms()".to_owned(),
+        "query" | "query_one" | "query_opt" | "execute" | "insert" => {
+            let params: Vec<String> = args[2..]
+                .iter()
+                .map(|a| Ok(format!("IrqDbColumn::irq_to_db({})", emit_borrow(a)?)))
+                .collect::<Result<_, CodegenError>>()?;
+            let target = match (name, ty) {
+                ("query", Type::List(row)) | ("query_opt", Type::Opt(row)) => {
+                    format!("::<{}>", rust_type(row))
+                }
+                ("query_one", row) => format!("::<{}>", rust_type(row)),
+                _ => String::new(),
+            };
+            format!(
+                "__rt_db_{name}{target}({}, vec![{}])",
+                emit_borrow(&args[1])?,
+                params.join(", ")
+            )
+        }
         // Tests are never built; the checker keeps `assert` out of functions.
         "assert" => format!("assert!({})", index(0)?),
         "encode_json" => format!("__rt_json_encode({})", emit_borrow(&args[0])?),

@@ -46,7 +46,9 @@ impl Type {
             "bool" => Ok(Self::Bool),
             "str" => Ok(Self::Str),
             "Dir" => Ok(Self::Dir),
-            "Stdout" | "Stderr" | "Stdin" | "Env" | "Clock" => Ok(Self::Cap(name.to_owned())),
+            "Stdout" | "Stderr" | "Stdin" | "Env" | "Clock" | "Db" => {
+                Ok(Self::Cap(name.to_owned()))
+            }
             other if irq_ast::map_types(other).is_some() => {
                 let (key, value) = irq_ast::map_types(other).unwrap_or_default();
                 Ok(Self::Map(
@@ -839,6 +841,37 @@ fn lower_expr(
                 .collect::<Result<Vec<_>, _>>()?;
             (Type::List(Box::new(elem)), ExpressionKind::List(elements))
         }
+        E::Call { callee, arguments } if irq_ast::DB_INTRINSICS.contains(&callee.as_str()) => {
+            // `(db, "SQL", [a, b])` lowers to the arguments `db, "SQL", a, b`: the
+            // values may have different types.
+            let [db, sql, ast::Expression::List(values)] = arguments.as_slice() else {
+                return Err(LowerError(format!(
+                    "`{callee}` takes (db, \"SQL\", [values])"
+                )));
+            };
+            let mut args = vec![
+                lower_expr(db, None, locals, signatures)?,
+                lower_expr(sql, Some(&Type::Str), locals, signatures)?,
+            ];
+            for value in values {
+                args.push(lower_expr(value, None, locals, signatures)?);
+            }
+            let ty = match callee.as_str() {
+                "execute" => Type::U64,
+                "insert" => Type::I64,
+                _ => hint
+                    .cloned()
+                    .ok_or_else(|| LowerError(format!("`{callee}` without a row type")))?,
+            };
+            (
+                ty,
+                ExpressionKind::Intrinsic {
+                    name: callee.clone(),
+                    args,
+                    fallible: true,
+                },
+            )
+        }
         E::Call { callee, arguments } if irq_ast::intrinsic_errors(callee).is_some() => {
             // A bare `get`/`set` reaches lowering only when the checker proved it in
             // bounds; `try`/`match` mark it fallible again (see `as_fallible`).
@@ -1129,6 +1162,8 @@ fn expression_type(
         {
             Ok(match callee.as_str() {
                 "len" => Type::U64,
+                "execute" => Type::U64,
+                "insert" => Type::I64,
                 "code_at" => Type::U32,
                 "parse_i64" => Type::I64,
                 "split" | "list_dir" => Type::List(Box::new(Type::Str)),
@@ -1215,6 +1250,103 @@ fn expression_type(
             }
         }
     }
+}
+
+/// Calls `visit` on every expression of a function (contracts included), outer
+/// expressions before inner ones, in source order.
+pub fn visit_expressions<'f>(function: &'f Function, visit: &mut dyn FnMut(&'f Expression)) {
+    fn expr<'f>(e: &'f Expression, visit: &mut dyn FnMut(&'f Expression)) {
+        visit(e);
+        match &e.kind {
+            ExpressionKind::Unit
+            | ExpressionKind::Integer(_)
+            | ExpressionKind::Boolean(_)
+            | ExpressionKind::String(_)
+            | ExpressionKind::Local(_)
+            | ExpressionKind::None => {}
+            ExpressionKind::Call { arguments, .. } => {
+                arguments.iter().for_each(|a| expr(a, visit));
+            }
+            ExpressionKind::Builtin { left, right, .. }
+            | ExpressionKind::Binary { left, right, .. } => {
+                expr(left, visit);
+                expr(right, visit);
+            }
+            ExpressionKind::Try(value)
+            | ExpressionKind::Some(value)
+            | ExpressionKind::Field { value, .. }
+            | ExpressionKind::Convert { value, .. }
+            | ExpressionKind::Unary { value, .. } => expr(value, visit),
+            ExpressionKind::List(items) | ExpressionKind::Intrinsic { args: items, .. } => {
+                items.iter().for_each(|i| expr(i, visit));
+            }
+            ExpressionKind::Map(entries) => {
+                for (k, v) in entries {
+                    expr(k, visit);
+                    expr(v, visit);
+                }
+            }
+            ExpressionKind::Variant { fields, .. } => {
+                for (_, v) in fields.iter().flatten() {
+                    expr(v, visit);
+                }
+            }
+            ExpressionKind::Construct { fields, .. } => {
+                fields.iter().for_each(|(_, v)| expr(v, visit));
+            }
+        }
+    }
+    fn block<'f>(body: &'f [Statement], visit: &mut dyn FnMut(&'f Expression)) {
+        for s in body {
+            match s {
+                Statement::Let { value, .. }
+                | Statement::Assign { value, .. }
+                | Statement::SetField { value, .. }
+                | Statement::Return(value)
+                | Statement::ReturnOk(value)
+                | Statement::Expr(value) => expr(value, visit),
+                Statement::ReturnErr(_) | Statement::Break | Statement::Continue => {}
+                Statement::Match {
+                    scrutinee,
+                    ok_body,
+                    err_body,
+                    ..
+                } => {
+                    expr(scrutinee, visit);
+                    block(ok_body, visit);
+                    block(err_body, visit);
+                }
+                Statement::MatchEnum { scrutinee, arms } => {
+                    expr(scrutinee, visit);
+                    arms.iter().for_each(|a| block(&a.body, visit));
+                }
+                Statement::If {
+                    condition,
+                    then_body,
+                    else_body,
+                } => {
+                    expr(condition, visit);
+                    block(then_body, visit);
+                    block(else_body, visit);
+                }
+                Statement::While { condition, body } => {
+                    expr(condition, visit);
+                    block(body, visit);
+                }
+                Statement::For { iterable, body, .. } => {
+                    expr(iterable, visit);
+                    block(body, visit);
+                }
+            }
+        }
+    }
+    for contract in [&function.requires, &function.ensures]
+        .into_iter()
+        .flatten()
+    {
+        expr(contract, visit);
+    }
+    block(&function.body, visit);
 }
 
 /// The user functions a function calls directly (contracts included), in first-

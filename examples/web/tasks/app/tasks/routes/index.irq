@@ -1,0 +1,17 @@
+pub struct Payload
+  title: str
+
+# GET /tasks
+pub fn get(db: Db) -> list<Task> | err(DbError)
+  reads: db
+  body:
+    let tasks: list<Task> = try all(db)
+    return ok(tasks)
+
+# POST /tasks
+pub fn post(payload: Payload, db: Db) -> Task | err(InvalidTitle, DbError)
+  writes: db
+  body:
+    let t: Title = try title(payload.title)
+    let task: Task = try create(db, t)
+    return ok(task)

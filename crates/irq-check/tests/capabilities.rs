@@ -90,7 +90,7 @@ fn effect_sections_list_known_resources_once() {
         ("  reads: io,env\n", "`reads:` accepts `none` or resources"),
         (
             "  writes: env\n",
-            "`writes:` accepts `none` or resources separated by `, `: fs, io",
+            "`writes:` accepts `none` or resources separated by `, `: db, fs, io",
         ),
         ("  reads: io, io\n", "`io` is listed twice in `reads:`"),
     ] {

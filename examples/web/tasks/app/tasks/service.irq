@@ -1,0 +1,36 @@
+# The tasks table belongs to this feature (db/migrations/0001_tasks_create.sql).
+pub fn all(db: Db) -> list<Task> | err(DbError)
+  reads: db
+  body:
+    let tasks: list<Task> = try query(db, "SELECT id, title, done FROM tasks ORDER BY id", [])
+    return ok(tasks)
+
+pub fn find(db: Db, id: TaskId) -> Task | err(NotFound, DbError)
+  reads: db
+  body:
+    let task: Task = try query_one(db, "SELECT id, title, done FROM tasks WHERE id = ?", [id])
+    return ok(task)
+
+pub fn create(db: Db, t: Title) -> Task | err(DbError)
+  writes: db
+  body:
+    let id: i64 = try insert(db, "INSERT INTO tasks (title) VALUES (?)", [t])
+    return ok(Task(id: TaskId(value: id), title: t.value, done: false))
+
+pub fn finish(db: Db, id: TaskId) -> Task | err(NotFound, DbError)
+  reads: db
+  writes: db
+  body:
+    let changed: u64 = try execute(db, "UPDATE tasks SET done = 1 WHERE id = ?", [id])
+    if changed == 0:
+      return err(NotFound)
+    let task: Task = try find(db, id)
+    return ok(task)
+
+pub fn delete_task(db: Db, id: TaskId) -> () | err(NotFound, DbError)
+  writes: db
+  body:
+    let changed: u64 = try execute(db, "DELETE FROM tasks WHERE id = ?", [id])
+    if changed == 0:
+      return err(NotFound)
+    return ok(())

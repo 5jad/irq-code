@@ -1,0 +1,24 @@
+pub struct Path
+  id: i64
+
+# GET /tasks/:id
+pub fn get(path: Path, db: Db) -> Task | err(NotFound, DbError)
+  reads: db
+  body:
+    let task: Task = try find(db, TaskId(value: path.id))
+    return ok(task)
+
+# PATCH /tasks/:id marks the task done.
+pub fn patch(path: Path, db: Db) -> Task | err(NotFound, DbError)
+  reads: db
+  writes: db
+  body:
+    let task: Task = try finish(db, TaskId(value: path.id))
+    return ok(task)
+
+# DELETE /tasks/:id
+pub fn delete(path: Path, db: Db) -> () | err(NotFound, DbError)
+  writes: db
+  body:
+    try delete_task(db, TaskId(value: path.id))
+    return ok(())

@@ -105,10 +105,24 @@ Capabilities passed as parameters, like `Dir`; declare the effect:
 newline added); `read_line(input) -> opt<str> | err(IoError, InvalidData)` and
 `read_all(input) -> str | err(IoError, InvalidData)` with `input: Stdin` (`reads: io`);
 `env_var(env, name) -> opt<str>` (`reads: env`); `now_ms(clock) -> i64` (`reads: clock`).
-Effects list resources: `reads: clock, env, fs, io`, `writes: fs, io`.
+Effects list resources: `reads: clock, db, env, fs, io`, `writes: db, fs, io`.
 A program is `pub fn main(...) -> () | err(...)` whose parameters are only capabilities and an
 optional final `args: list<str>`; build it with `irq build --bin file.irq name`.
 Read all lines: `match try read_line(input):` with `some(line):` / `none:` inside a `while`.
+
+## Database (irq-web apps only)
+A route or service takes `db: Db` and declares `reads: db` (queries) or `writes: db`
+(changes). SQL is always a string literal with `?`, and the values go in a list written
+in place:
+`let rows: list<Task> = try query(db, "SELECT id, title FROM tasks WHERE done = ?", [false])`.
+`query_one` gives one row (`NotFound` when there is none), `query_opt` gives `opt<R>`,
+`execute` gives the rows changed (`u64`), and `insert` gives the new id (`i64`). All of them
+can fail with `DbError`. A row is a struct whose fields are the column names (use
+`AS name`), or one column. Columns are scalars, `opt` of one, or typed IDs (a struct with
+one field, such as `TaskId(value: i64)`). Tables come from `db/migrations/NNNN_<feature>_<what>.sql`,
+and SQL in a feature may touch only that feature's tables. `irq web check` prepares every
+query against the migrations. Each request runs in one transaction: `ok` commits, while
+`err` and traps roll back.
 
 ## JSON
 `encode_json(v) -> str` writes any value. `decode_json(text)` reads the type the context

@@ -1246,6 +1246,13 @@ fallible and needs `try` or `match`.
 | `read_line(i)` / `read_all(i)` | `Stdin` | `opt<str>` / `str` | `IoError`, `InvalidData` |
 | `env_var(e, name)` | `Env`, `str` | `opt<str>` | |
 | `now_ms(c)` | `Clock` | `i64` | |
+| `assert(cond)` | `bool` (only in a `test`) | `()` | a false one fails the test |
+| `let rows: list<R> = try query(db, "SQL", [v...])` | `Db`, literal `str`, values | `list<R>` from context | `DbError` |
+| `let row: R = try query_one(db, "SQL", [v...])` | the same | `R` (the first row) | `NotFound`, `DbError` |
+| `let row: opt<R> = try query_opt(db, "SQL", [v...])` | the same | `opt<R>` | `DbError` |
+| `execute(db, "SQL", [v...])` / `insert(db, ...)` | the same | rows changed `u64` / new id `i64` | `DbError` |
+
+The database built-ins exist in irq-web apps ([web.md](web.md#the-database)).
 
 \* not fallible inside the proven `while i < len(xs):` loop ([§12](#12-lists-and-maps)).
 

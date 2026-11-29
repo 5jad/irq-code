@@ -533,9 +533,25 @@ pub fn run_http_cases(
                 continue;
             }
         };
+        // Each file's cases share one fresh database, in order: a case can
+        // create what the next one reads.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let db = std::env::temp_dir().join(format!("irq_web_test_{}_{n}.db", std::process::id()));
+        let remove = |db: &Path| {
+            for suffix in ["", "-wal", "-shm"] {
+                let _ = std::fs::remove_file(format!("{}{suffix}", db.display()));
+            }
+        };
+        remove(&db);
+        if let Err(mut e) = crate::dev::open_database(&loaded, &db) {
+            problems.append(&mut e);
+            continue;
+        }
         for case in cases {
             results.push(run_case(&loaded, &case, &file));
         }
+        remove(&db);
     }
     if !problems.is_empty() {
         return Err(problems);
@@ -607,6 +623,10 @@ fn coverage(app: &WebApp, modules: &[irq_hir::Module], results: &[CaseResult]) -
                 .position(|f| f.name == r.feature)
                 .expect("loaded feature");
             for (name, code) in crate::map::statuses(modules, index, &r.errors) {
+                // A database failure is not something a case can ask for.
+                if name == "DbError" {
+                    continue;
+                }
                 if !reached.contains(&(label.clone(), code)) {
                     missing.push(format!("err({name}) {code}"));
                 }

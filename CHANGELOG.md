@@ -5,6 +5,24 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **Database (W3.2, language item L7):** SQLite for irq-web apps.
+  - **In the language:** the `Db` capability, the `db` effect resource, and the
+    built-ins `query`, `query_one`, `query_opt`, `execute` and `insert`. A query's row
+    type comes from the context, like `decode_json`. SQL must be a string literal, and
+    the values are a list of `?` arguments written in place, so SQL injection does not
+    compile. A row is a struct matched by column names, or one column. Typed IDs map
+    to columns.
+  - **Migrations and checks:** migrations live in `db/migrations/NNNN_<feature>_<what>.sql`.
+    `irq web check` prepares every SQL literal against the schema the migrations build,
+    catching columns, `?` count, reads versus writes, row fields and column types.
+    Table ownership comes from SQLite's authorizer.
+  - **Transactions:** one per request. `ok` commits; `err` and traps roll back.
+  - **One shared runtime:** `db_runtime.rs` is pasted into built servers and compiled
+    into irq-web. The interpreter reaches it through the new `irq_interp::DbHost` trait.
+  - **Builds:** an app with a database builds with cargo against a lock file that ships
+    with `irq`. `irq build`/`run` refuse a single module that takes `Db`.
+  - **Example:** `examples/web/tasks`, with CRUD, a transactional bulk route and full HTTP
+    coverage. Tests compare `dev` and the built server byte for byte.
 - **Tests in the language (L9):** `test "name"` with a `body:` can call `assert(bool)`.
   Only tests may call `assert`. Tests are checked with the module, never built, and run by
   `irq test file.irq`, which prints JSON with a reason for each failure. The formatter,

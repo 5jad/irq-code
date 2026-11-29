@@ -17,6 +17,9 @@
 
 #![forbid(unsafe_code)]
 
+mod database;
+#[allow(non_camel_case_types, dead_code, clippy::all)]
+mod db_runtime;
 pub mod dev;
 mod map;
 pub mod scaffold;
@@ -95,6 +98,16 @@ pub struct Route {
     /// IRQ success type; `()` answers 204.
     pub output: String,
     pub errors: Vec<String>,
+    /// Declares `writes: db`: its transaction takes the write lock at once.
+    pub writes_db: bool,
+}
+
+impl Route {
+    pub fn uses_db(&self) -> bool {
+        self.inputs
+            .iter()
+            .any(|(_, i)| *i == Input::Capability("Db".into()))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -113,28 +126,50 @@ pub struct WebApp {
     pub port: u16,
     pub features: Vec<Feature>,
     pub routes: Vec<Route>,
+    /// The SQLite file, relative to where the server runs (`[database] path`).
+    pub database: String,
+    /// `db/migrations/*.sql`, in order.
+    pub migrations: Vec<Migration>,
+}
+
+/// One file of `db/migrations/`: `NNNN_<feature>_<what>.sql`. The feature owns
+/// the tables the migration creates.
+#[derive(Debug, Clone)]
+pub struct Migration {
+    pub name: String,
+    pub file: PathBuf,
+    pub feature: String,
+    pub sql: String,
 }
 
 // ------------------------------------------------------------------ manifest
 
-/// `[package]` with `name`, and an optional `[web]` with `port`. Anything else is
-/// rejected, not ignored.
-fn parse_manifest(text: &str) -> Result<(String, u16), String> {
+/// What `irq.toml` says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Manifest {
+    name: String,
+    port: u16,
+    database: Option<String>,
+}
+
+/// `[package]` with `name`, an optional `[web]` with `port`, and an optional
+/// `[database]` with `path`. Anything else is rejected, not ignored.
+fn parse_manifest(text: &str) -> Result<Manifest, String> {
     let mut table = "";
     let mut name = None;
     let mut port = 8080u16;
+    let mut database = None;
     for (index, raw) in text.lines().enumerate() {
         let line = raw.trim();
         let at = index + 1;
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if line == "[package]" || line == "[web]" {
-            table = if line == "[package]" {
-                "package"
-            } else {
-                "web"
-            };
+        if let Some(t) = ["package", "web", "database"]
+            .into_iter()
+            .find(|t| line == format!("[{t}]"))
+        {
+            table = t;
             continue;
         }
         let Some((key, value)) = line.split_once('=') else {
@@ -156,6 +191,16 @@ fn parse_manifest(text: &str) -> Result<(String, u16), String> {
                     })?;
                 name = Some(v.to_owned());
             }
+            ("database", "path") => {
+                let v = value
+                    .strip_prefix('"')
+                    .and_then(|v| v.strip_suffix('"'))
+                    .filter(|v| !v.is_empty() && !v.contains(['"', '\\']))
+                    .ok_or_else(|| {
+                        format!("irq.toml line {at}: `path` must be a quoted file path")
+                    })?;
+                database = Some(v.to_owned());
+            }
             ("web", "port") => {
                 port = value
                     .parse()
@@ -168,7 +213,13 @@ fn parse_manifest(text: &str) -> Result<(String, u16), String> {
             }
         }
     }
-    Ok((name.ok_or("irq.toml needs `[package]` with `name`")?, port))
+    Ok(Manifest {
+        name: name
+            .ok_or("irq.toml needs `[package]` with `name`")?
+            .to_owned(),
+        port,
+        database,
+    })
 }
 
 // ----------------------------------------------------------------- discovery
@@ -325,7 +376,11 @@ fn type_is(ty: &str, allowed: &[&str]) -> bool {
 /// Loads, builds and checks the app at `root`. All problems are returned together.
 pub fn load(root: &Path) -> Result<WebApp, Vec<WebDiagnostic>> {
     let manifest = read(root, Path::new("irq.toml")).map_err(|e| vec![e])?;
-    let (name, port) = parse_manifest(&manifest)
+    let Manifest {
+        name,
+        port,
+        database,
+    } = parse_manifest(&manifest)
         .map_err(|m| vec![WebDiagnostic::web(Some("irq.toml".into()), None, m)])?;
     let app_dir = Path::new("app");
     let mut feature_names: Vec<String> = std::fs::read_dir(root.join(app_dir))
@@ -421,14 +476,26 @@ pub fn load(root: &Path) -> Result<WebApp, Vec<WebDiagnostic>> {
         }
     }
     check_features(&features, &mut problems);
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+    let names: Vec<String> = features.iter().map(|f| f.name.clone()).collect();
+    let migrations = database::load_migrations(root, &names)?;
+    let app = WebApp {
+        root: root.to_owned(),
+        database: database.unwrap_or_else(|| format!("data/{name}.db")),
+        name,
+        port,
+        features,
+        routes,
+        migrations,
+    };
+    // Every SQL literal, prepared against the schema the migrations build.
+    let schema = database::build_schema(&app.migrations)?;
+    let modules = lower(&app).map_err(|m| vec![WebDiagnostic::web(None, None, m)])?;
+    let problems = database::check_sql(&app, &modules, &schema);
     if problems.is_empty() {
-        Ok(WebApp {
-            root: root.to_owned(),
-            name,
-            port,
-            features,
-            routes,
-        })
+        Ok(app)
     } else {
         Err(problems)
     }
@@ -762,7 +829,7 @@ fn build_feature(
             .filter(|f| METHODS.contains(&f.name.as_str()))
         {
             let mut inputs = Vec::new();
-            let order = ["path", "query", "payload", "clock", "env"];
+            let order = ["path", "query", "payload", "clock", "env", "db"];
             let mut last = 0;
             for p in &f.parameters {
                 let (expected_ty, input) = match p.name.as_str() {
@@ -810,12 +877,13 @@ fn build_feature(
                     ),
                     "clock" => ("Clock", Input::Capability("Clock".into())),
                     "env" => ("Env", Input::Capability("Env".into())),
+                    "db" => ("Db", Input::Capability("Db".into())),
                     other => {
                         problems.push(WebDiagnostic::web(
                             Some(relative.clone()),
                             Some(f.line),
                             format!(
-                                "`{}` parameter `{other}`: a route takes `path: Path`, `query: Query`, `payload: Payload`, `clock: Clock` and `env: Env`, in that order",
+                                "`{}` parameter `{other}`: a route takes `path: Path`, `query: Query`, `payload: Payload`, `clock: Clock`, `env: Env` and `db: Db`, in that order",
                                 f.name
                             ),
                         ));
@@ -828,7 +896,7 @@ fn build_feature(
                         Some(relative.clone()),
                         Some(f.line),
                         format!(
-                            "`{}`: parameters go in the order path, query, payload, clock, env",
+                            "`{}`: parameters go in the order path, query, payload, clock, env, db",
                             f.name
                         ),
                     ));
@@ -888,6 +956,7 @@ fn build_feature(
                 inputs,
                 output: f.return_type.clone(),
                 errors: f.errors.clone(),
+                writes_db: f.writes.iter().any(|w| w == "db"),
             });
         }
         mangle_route_file(&mut module, index);
@@ -1159,13 +1228,22 @@ mod tests {
 
     #[test]
     fn manifest_is_strict() {
+        let m = |name: &str, port, database: Option<&str>| Manifest {
+            name: name.into(),
+            port,
+            database: database.map(str::to_owned),
+        };
         assert_eq!(
             parse_manifest("[package]\nname = \"shop\"\n"),
-            Ok(("shop".into(), 8080))
+            Ok(m("shop", 8080, None))
         );
         assert_eq!(
             parse_manifest("[package]\nname = \"shop\"\n[web]\nport = 9000\n"),
-            Ok(("shop".into(), 9000))
+            Ok(m("shop", 9000, None))
+        );
+        assert_eq!(
+            parse_manifest("[package]\nname = \"shop\"\n[database]\npath = \"data/shop.db\"\n"),
+            Ok(m("shop", 8080, Some("data/shop.db")))
         );
         assert!(parse_manifest("[package]\nname = \"shop\"\nsources = []\n").is_err());
         assert!(parse_manifest("[web]\nport = 1\n").is_err());

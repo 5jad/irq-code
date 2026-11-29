@@ -189,6 +189,7 @@
 - [x] W2.2: `shared/`، ونقاء `model.irq`، و`irq web new/add/map/explain`، و`dev` بالمفسّر (نفس الردود بايت ببايت)، ومسار الحقل في أخطاء 400.
 - [ ] تنبيه `_id: i64` (يحتاج نظام تنبيهات في اللغة).
 - [x] W3.1: `test` داخل اللغة (L9) و`irq test`، و`irq web test` (اختبارات IRQ + حالات `tests.http.toml` + `--cover`).
-- [ ] W3.2: قاعدة البيانات (`Db`، وSQL حرفي، وملكية الجداول، وmigrations، وtransaction لكل طلب كتابة).
+- [x] W3.2: قاعدة البيانات SQLite: قدرة `Db`، و`query`/`query_one`/`query_opt`/`execute`/`insert`، وSQL حرفي، وmigrations، وفحص كل استعلام مقابل المخطط، وملكية الجداول بالـauthorizer، وtransaction لكل طلب، وبناء بـcargo.
+- [ ] PostgreSQL، و`db: fresh` داخل `test`.
 - [ ] W4: `auth:`، والأمان، والأدوات المتقدمة.
 - [ ] W5: تطبيقات مرجعية وbenchmark الإطار.

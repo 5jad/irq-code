@@ -1,0 +1,14 @@
+pub struct Payload
+  titles: list<str>
+
+# POST /tasks/bulk creates every task or none: the request is one transaction,
+# so an invalid title rolls back the tasks already inserted.
+pub fn post(payload: Payload, db: Db) -> list<Task> | err(InvalidTitle, DbError)
+  writes: db
+  body:
+    let mut made: list<Task> = []
+    for text in payload.titles:
+      let t: Title = try title(text)
+      let task: Task = try create(db, t)
+      made = push(made, task)
+    return ok(made)
