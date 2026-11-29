@@ -1515,6 +1515,8 @@ pub struct AppTest {
     pub function: String,
     pub file: PathBuf,
     pub line: usize,
+    /// `db: fresh`: run with `testing::run_db_test`.
+    pub fresh_db: bool,
 }
 
 /// Lowers every feature with its tests as functions, for `irq web test`.
@@ -1546,6 +1548,7 @@ pub fn lower_with_tests(app: &WebApp) -> Result<(Vec<irq_hir::Module>, Vec<AppTe
                 name,
                 function,
                 line: test.line,
+                fresh_db: test.fresh_db,
             });
         }
         modules.push(module);

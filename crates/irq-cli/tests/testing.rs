@@ -128,3 +128,19 @@ fn auth_is_only_for_web_routes() {
         "{report}"
     );
 }
+
+#[test]
+fn a_fresh_database_test_needs_an_app() {
+    let path = write(
+        "fresh",
+        &format!("{MODULE}\ntest \"uses a database\"\n  db: fresh\n  body:\n    assert(true)\n"),
+    );
+    let (ok, report) = run(&["test"], &path);
+    assert!(!ok);
+    assert_eq!(report["failed"], 1);
+    assert_eq!(
+        report["tests"][0]["reason"],
+        "`db: fresh` needs an irq-web app's database: run `irq web test`"
+    );
+    let _ = std::fs::remove_file(path);
+}

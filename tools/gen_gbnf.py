@@ -33,7 +33,7 @@ def generate() -> str:
     add(f"# Block nesting is unrolled to {MAX_DEPTH} levels below a function body.")
     add('root ::= gap "mod" sp ident eol (gap "use" sp ident eol)* (gap item)+ gap')
     add('item ::= function | struct-decl | enum-decl | test-decl')
-    add('test-decl ::= "test" sp string eol gap "  body:" eol block-4')
+    add('test-decl ::= "test" sp string eol gap ("  db: fresh" eol gap)? "  body:" eol block-4')
     add('struct-decl ::= ("pub struct" | "struct") sp ident eol (gap "  " ident ":" sp type eol)+')
     add('enum-decl ::= ("pub enum" | "enum") sp ident eol (gap "  " ident ("(" param ("," sp param)* ")")? eol)+')
     add('gap ::= (blank-line | comment-line)*')

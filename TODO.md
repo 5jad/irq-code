@@ -191,7 +191,7 @@
 - [x] W3.1: `test` داخل اللغة (L9) و`irq test`، و`irq web test` (اختبارات IRQ + حالات `tests.http.toml` + `--cover`).
 - [x] W3.2: قاعدة البيانات SQLite: قدرة `Db`، و`query`/`query_one`/`query_opt`/`execute`/`insert`، وSQL حرفي، وmigrations، وفحص كل استعلام مقابل المخطط، وملكية الجداول بالـauthorizer، وtransaction لكل طلب، وبناء بـcargo.
 - [x] PostgreSQL (W3.3): نفس الكود، وmigrations مشتركة، وتجمّع اتصالات، وTLS، وschema لكل ملف اختبار، وCI.
-- [ ] `db: fresh` داخل `test`.
+- [x] `db: fresh` داخل `test`: قاعدة جديدة بالـmigrations لكل اختبار (SQLite وPostgreSQL)، تُحذف بعده.
 - [x] W6: صفحات HTML (`Html` آمن بالبناء، ونماذج، و`Redirect`، وكوكي جلسات مع حماية CSRF).
 - [x] W4.1: `auth:` إجباري، و`CurrentUser`، وجلسات bearer، وArgon2، و401/403 بنفس الطريقة بكل مكان.
 - [x] W4.2a: `irq web audit`، و`irq web openapi`.

@@ -20,6 +20,9 @@ pub struct Test {
     pub name: String,
     pub line: usize,
     pub body: Vec<Stmt>,
+    /// `db: fresh`: the test takes `db: Db`, a new database with the app's
+    /// migrations (irq-web only).
+    pub fresh_db: bool,
 }
 
 /// The internal function name of the `index`th test of a module.
@@ -57,18 +60,32 @@ pub fn with_tests(module: &Module) -> Module {
                 kind: Statement::Return(Expression::Unit),
             });
         }
+        let db = || {
+            if test.fresh_db {
+                vec!["db".to_owned()]
+            } else {
+                Vec::new()
+            }
+        };
         out.functions.push(Function {
             name: test_function_name(index),
             public: false,
             signature: format!("test {:?}", test.name),
             line: test.line,
-            parameters: Vec::new(),
+            parameters: if test.fresh_db {
+                vec![Parameter {
+                    name: "db".into(),
+                    ty: "Db".into(),
+                }]
+            } else {
+                Vec::new()
+            },
             return_type: "()".into(),
             errors: Vec::new(),
             requires: Expression::Boolean(true),
             ensures: Expression::Boolean(true),
-            reads: Vec::new(),
-            writes: Vec::new(),
+            reads: db(),
+            writes: db(),
             auth: None,
             body,
         });

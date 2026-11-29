@@ -416,6 +416,20 @@ impl<'t> Parser<'_, 't> {
             return Err(at(span, &format!("duplicate test {name:?}")));
         }
         self.pos += 1;
+        // `db: fresh` gives the test a new database (in an irq-web app).
+        let fresh_db = match self.line() {
+            Some(line)
+                if line.indent == 2
+                    && matches!(line.tokens, [k, c, v]
+                        if matches!(&k.kind, TokenKind::Ident(k) if k == "db")
+                            && matches!(c.kind, TokenKind::Colon)
+                            && matches!(&v.kind, TokenKind::Ident(v) if v == "fresh")) =>
+            {
+                self.pos += 1;
+                true
+            }
+            _ => false,
+        };
         let Sections {
             auth,
             requires,
@@ -429,7 +443,10 @@ impl<'t> Parser<'_, 't> {
             || !reads.is_empty()
             || !writes.is_empty()
         {
-            return Err(at(span, "a test has only a `body:` section"));
+            return Err(at(
+                span,
+                "a test has only a `body:` section, after an optional `db: fresh`",
+            ));
         }
         let body_span = self.lines[self.pos].span();
         self.pos += 1;
@@ -443,6 +460,7 @@ impl<'t> Parser<'_, 't> {
             name,
             line: number,
             body,
+            fresh_db,
         })
     }
 

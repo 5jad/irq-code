@@ -534,6 +534,83 @@ pub struct Uncovered {
     pub missing: Vec<String>,
 }
 
+type Cleanup = Box<dyn Fn()>;
+
+/// A new, empty database for one test file or one `db: fresh` test: a
+/// temporary SQLite file, or a new PostgreSQL schema. The cleanup removes it.
+fn fresh_target(
+    app: &WebApp,
+    file: &Path,
+) -> Result<(crate::dev::DbTarget, Cleanup), Vec<WebDiagnostic>> {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = format!("irq_web_test_{}_{n}", std::process::id());
+    match crate::dev::database_target(app, &app.root)? {
+        crate::dev::DbTarget::Postgres(url) => {
+            match crate::db_runtime::__rt_pg_fresh_schema(&url, &name) {
+                Ok(fresh) => Ok((
+                    crate::dev::DbTarget::Postgres(fresh),
+                    Box::new(move || crate::db_runtime::__rt_pg_drop_schema(&url, &name)),
+                )),
+                Err(e) => Err(vec![WebDiagnostic::web(Some(file.to_owned()), None, e)]),
+            }
+        }
+        crate::dev::DbTarget::File(_) => {
+            let path = std::env::temp_dir().join(format!("{name}.db"));
+            let db = path.clone();
+            let remove = move || {
+                for suffix in ["", "-wal", "-shm"] {
+                    let _ = std::fs::remove_file(format!("{}{suffix}", db.display()));
+                }
+            };
+            remove();
+            Ok((crate::dev::DbTarget::File(path), Box::new(remove)))
+        }
+    }
+}
+
+/// Runs one IRQ `test` with `db: fresh`: a new database with the app's
+/// migrations, inside a transaction that is rolled back afterwards.
+pub fn run_db_test(
+    app: &WebApp,
+    modules: &[irq_hir::Module],
+    test: &crate::AppTest,
+    steps: u64,
+) -> Result<irq_interp::Outcome, String> {
+    let loaded = Loaded {
+        app: app.clone(),
+        modules: modules.to_vec(),
+    };
+    let (target, cleanup) = fresh_target(app, &test.file).map_err(|e| {
+        e.into_iter()
+            .map(|d| d.message)
+            .collect::<Vec<_>>()
+            .join("; ")
+    })?;
+    let result = (|| {
+        crate::dev::open_database(&loaded, &target).map_err(|e| {
+            e.into_iter()
+                .map(|d| d.message)
+                .collect::<Vec<_>>()
+                .join("; ")
+        })?;
+        crate::db_runtime::__rt_db_begin(true)?;
+        let mut host = crate::dev::host();
+        let outcome = irq_interp::call_with_db(
+            modules,
+            test.feature,
+            &test.function,
+            vec![irq_interp::Value::Cap("Db".into())],
+            steps,
+            &mut host,
+        );
+        crate::db_runtime::__rt_db_end(false);
+        Ok(outcome)
+    })();
+    cleanup();
+    result
+}
+
 /// Reads every feature's `tests.http.toml` and runs its cases.
 pub fn run_http_cases(
     app: &WebApp,
@@ -560,39 +637,13 @@ pub fn run_http_cases(
         // Each file's cases share one fresh database, in order: a case can
         // create what the next one reads. With PostgreSQL that is a fresh
         // schema, dropped afterwards.
-        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let name = format!("irq_web_test_{}_{n}", std::process::id());
-        let (target, cleanup): (crate::dev::DbTarget, Box<dyn Fn()>) =
-            match crate::dev::database_target(app, &app.root) {
-                Err(mut e) => {
-                    problems.append(&mut e);
-                    continue;
-                }
-                Ok(crate::dev::DbTarget::Postgres(url)) => {
-                    match crate::db_runtime::__rt_pg_fresh_schema(&url, &name) {
-                        Ok(fresh) => (
-                            crate::dev::DbTarget::Postgres(fresh),
-                            Box::new(move || crate::db_runtime::__rt_pg_drop_schema(&url, &name)),
-                        ),
-                        Err(e) => {
-                            problems.push(WebDiagnostic::web(Some(file.clone()), None, e));
-                            continue;
-                        }
-                    }
-                }
-                Ok(crate::dev::DbTarget::File(_)) => {
-                    let db = std::env::temp_dir().join(format!("{name}.db"));
-                    let remove = move || {
-                        for suffix in ["", "-wal", "-shm"] {
-                            let _ = std::fs::remove_file(format!("{}{suffix}", db.display()));
-                        }
-                    };
-                    remove();
-                    let path = std::env::temp_dir().join(format!("{name}.db"));
-                    (crate::dev::DbTarget::File(path), Box::new(remove))
-                }
-            };
+        let (target, cleanup) = match fresh_target(app, &file) {
+            Ok(fresh) => fresh,
+            Err(mut e) => {
+                problems.append(&mut e);
+                continue;
+            }
+        };
         if let Err(mut e) = crate::dev::open_database(&loaded, &target) {
             problems.append(&mut e);
             cleanup();

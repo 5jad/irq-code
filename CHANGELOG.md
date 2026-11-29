@@ -5,6 +5,11 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **`db: fresh` tests:** a `test` in an irq-web app can start with `db: fresh` to get
+  `db: Db`, a new database with every migration (a temporary SQLite file, or a new
+  PostgreSQL schema), removed afterwards. `irq web test` runs it; plain `irq test` fails it
+  with a clear reason. `examples/web/tasks` tests that an owner reaches only their tasks.
+
 - **HTML pages (W6):**
   - **`Html` type:** built only by `text` (escapes), `element`, `fragment`, `page` and
     `trusted_html` (audited). Elements and attributes come from fixed safe lists, written

@@ -43,3 +43,32 @@ pub fn delete_task(db: Db, owner: accounts.AccountId, id: TaskId) -> () | err(No
     if changed == 0:
       return err(NotFound)
     return ok(())
+
+test "an owner only reaches their own tasks"
+  db: fresh
+  body:
+    let me: accounts.AccountId = accounts.AccountId(value: 1)
+    let other: accounts.AccountId = accounts.AccountId(value: 2)
+    match title("buy tea"):
+      ok(t):
+        match create(db, me, t):
+          ok(task):
+            match find(db, other, task.id):
+              ok(found):
+                assert(false)
+              err(e):
+                assert(true)
+            match finish(db, me, task.id):
+              ok(done):
+                assert(done.done)
+              err(e):
+                assert(false)
+          err(e):
+            assert(false)
+      err(e):
+        assert(false)
+    match all(db, other):
+      ok(tasks):
+        assert(len(tasks) == 0)
+      err(e):
+        assert(false)

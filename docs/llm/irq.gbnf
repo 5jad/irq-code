@@ -2,7 +2,7 @@
 # Block nesting is unrolled to 8 levels below a function body.
 root ::= gap "mod" sp ident eol (gap "use" sp ident eol)* (gap item)+ gap
 item ::= function | struct-decl | enum-decl | test-decl
-test-decl ::= "test" sp string eol gap "  body:" eol block-4
+test-decl ::= "test" sp string eol gap ("  db: fresh" eol gap)? "  body:" eol block-4
 struct-decl ::= ("pub struct" | "struct") sp ident eol (gap "  " ident ":" sp type eol)+
 enum-decl ::= ("pub enum" | "enum") sp ident eol (gap "  " ident ("(" param ("," sp param)* ")")? eol)+
 gap ::= (blank-line | comment-line)*

@@ -208,6 +208,18 @@ fn main() -> ExitCode {
                     .iter()
                     .zip(&module.tests)
                     .map(|((name, function), test)| {
+                        if test.fresh_db {
+                            return TestResult {
+                                name: name.clone(),
+                                kind: "irq",
+                                file: None,
+                                line: test.line,
+                                failure: Some(
+                                    "`db: fresh` needs an irq-web app's database: run `irq web test`"
+                                        .to_owned(),
+                                ),
+                            };
+                        }
                         run_irq_test(
                             std::slice::from_ref(&hir),
                             0,
@@ -1421,6 +1433,24 @@ fn web_test(app: &irq_web::WebApp, cover: bool) -> ExitCode {
     let mut results: Vec<TestResult> = tests
         .iter()
         .map(|t| {
+            if t.fresh_db {
+                let failure = match irq_web::testing::run_db_test(app, &modules, t, TEST_STEPS) {
+                    Ok(irq_interp::Outcome::Ok(_)) => None,
+                    Ok(irq_interp::Outcome::Err(tag)) => Some(format!("returned err({tag})")),
+                    Ok(irq_interp::Outcome::Trap(irq_interp::Trap::AssertionFailed)) => {
+                        Some("an assert was false".to_owned())
+                    }
+                    Ok(irq_interp::Outcome::Trap(trap)) => Some(format!("trapped: {trap:?}")),
+                    Err(e) => Some(format!("no fresh database: {e}")),
+                };
+                return TestResult {
+                    name: t.name.clone(),
+                    kind: "irq",
+                    file: Some(t.file.to_string_lossy().replace('\\', "/")),
+                    line: t.line,
+                    failure,
+                };
+            }
             run_irq_test(
                 &modules,
                 t.feature,

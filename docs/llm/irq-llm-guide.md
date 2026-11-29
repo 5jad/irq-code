@@ -265,7 +265,9 @@ bool code; a caller only knows what a callee's `ensures` promises, so state resu
 ## Tests
 `test "what it checks"` + `  body:` at top level, next to the code. Only tests may call
 `assert(bool)`. A test has no parameters, no other section and needs no final `return`.
-`irq test file.irq` runs them (JSON: passed/failed/reason). Errors cannot be compared with
+`irq test file.irq` runs them (JSON: passed/failed/reason). In an irq-web `service.irq`,
+`  db: fresh` before `  body:` gives the test `db: Db`, a new migrated database
+(`irq web test` only). Errors cannot be compared with
 `==`; check them with `match f(...): ok(v): assert(false)` / `err(e): return ()`.
 
 ## Complete example

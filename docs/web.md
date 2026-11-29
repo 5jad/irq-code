@@ -181,6 +181,29 @@ Two kinds of test run with one command, `irq web test <app>`:
 
 - **Rules**: `test "..."` blocks in `model.irq` and `service.irq`, next to what they check
   ([guide §11](guide.md#tests-test-and-irq-test)). Route files hold no tests.
+- **Database code**: a test in `service.irq` that starts with `db: fresh` gets `db: Db`, a
+  new database with every migration applied, removed after the test. No test sees what
+  another wrote:
+
+```irq
+test "an owner only reaches their own tasks"
+  db: fresh
+  body:
+    match title("buy tea"):
+      ok(t):
+        match create(db, accounts.AccountId(value: 1), t):
+          ok(task):
+            match find(db, accounts.AccountId(value: 2), task.id):
+              ok(found):
+                assert(false)
+              err(e):
+                assert(true)
+          err(e):
+            assert(false)
+      err(e):
+        assert(false)
+```
+
 - **HTTP behaviour**: cases in `app/<feature>/tests.http.toml`. These are data, not code:
 
 ```toml
@@ -287,8 +310,8 @@ tasks are saved.
 
 ### Tests and builds
 
-- `irq web test` gives each `tests.http.toml` file a fresh database with the migrations
-  applied. Its cases share that database in order, so one case can create what the next
+- `irq web test` gives each `db: fresh` test, and each `tests.http.toml` file, a fresh
+  database with the migrations applied. Its cases share that database in order, so one case can create what the next
   reads.
 - `irq web build` of an app with a database builds with **cargo**, since SQLite comes from
   rusqlite. The versions are fixed by a lock file that ships with `irq`. The first build

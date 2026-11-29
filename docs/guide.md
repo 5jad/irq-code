@@ -687,6 +687,9 @@ test "parsing rejects words"
 - `assert` exists only in tests. In a function, use `requires`/`ensures` or return an
   error.
 - Tests are never built: `irq build` and `irq emit-rust` leave them out.
+- In an irq-web app, a test whose first line is `db: fresh` gets `db: Db`, a new database
+  with the app's migrations ([web.md](web.md#tests)). `irq web test` runs it; plain
+  `irq test` reports it as failed and says so.
 
 ---
 

@@ -5,7 +5,7 @@
 ```ebnf
 module        = "mod", SP, identifier, NL, { "use", SP, identifier, NL }, item, { NL, item } ;
 item          = function | struct_decl | enum_decl | test_decl ;
-test_decl     = "test", SP, string, NL, indent(2), "body:", NL, block(4) ;   (* assert(...) only here *)
+test_decl     = "test", SP, string, NL, [ indent(2), "db: fresh", NL ], indent(2), "body:", NL, block(4) ;   (* assert(...) only here *)
 struct_decl   = [ "pub", SP ], "struct", SP, identifier, NL, field, { NL, field } ;
 enum_decl     = [ "pub", SP ], "enum", SP, identifier, NL, variant, { NL, variant } ;
 variant       = indent(2), identifier, [ "(", parameter, { ",", SP, parameter }, ")" ] ;

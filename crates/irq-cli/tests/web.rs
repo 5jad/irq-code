@@ -1630,7 +1630,7 @@ fn postgres_runs_the_tasks_app_like_sqlite() {
         .unwrap();
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert!(output.status.success(), "{report}");
-    assert_eq!(report["passed"], 52);
+    assert_eq!(report["passed"], 53);
     assert_eq!(report["uncovered"], serde_json::json!([]));
 
     // Two schemas, one per server.
@@ -1808,5 +1808,75 @@ fn pages_forms_and_cookie_sessions_work_alike_on_both_servers() {
     // The pages are the same bytes on both servers.
     assert_eq!(pages[0], pages[1]);
     drop((built, dev));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `db: fresh` gives one IRQ test its own new database with the app's
+/// migrations, on SQLite and (with IRQ_TEST_POSTGRES) on PostgreSQL.
+#[test]
+fn fresh_database_tests_are_isolated_on_sqlite_and_postgres() {
+    let service = "pub fn add(db: Db, text: str) -> i64 | err(DbError)\n  writes: db\n  body:\n    let id: i64 = try insert(db, \"INSERT INTO notes (text) VALUES (?)\", [text])\n    return ok(id)\n\npub fn count(db: Db) -> u64 | err(DbError)\n  reads: db\n  body:\n    let rows: list<Note> = try query(db, \"SELECT id, text FROM notes\", [])\n    return ok(len(rows))\n\n";
+    let one = |name: &str, expect: i64| {
+        format!(
+            "test \"{name}\"\n  db: fresh\n  body:\n    match add(db, \"hi\"):\n      ok(id):\n        assert(id == 1)\n      err(e):\n        assert(false)\n    match count(db):\n      ok(n):\n        assert(n == {expect})\n      err(e):\n        assert(false)\n\n"
+        )
+    };
+    let tests = format!(
+        "{}{}{}test \"plain\"\n  body:\n    assert(true)\n",
+        one("first", 1),
+        one("second starts empty too", 1),
+        one("is wrong", 2)
+    );
+    let dir = temp_dir("fresh");
+    let files = [
+        (
+            "db/migrations/0001_notes_create.sql",
+            "CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT NOT NULL);".to_owned(),
+        ),
+        (
+            "app/notes/model.irq",
+            "pub struct Note\n  id: i64\n  text: str\n".to_owned(),
+        ),
+        ("app/notes/service.irq", format!("{service}{tests}")),
+    ];
+    for (path, text) in &files {
+        let full = dir.join(path);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(full, text).unwrap();
+    }
+    let assert_report = |output: std::process::Output| {
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(!output.status.success(), "{report}");
+        assert_eq!(report["passed"], 3, "{report}");
+        assert_eq!(report["failed"], 1, "{report}");
+        let wrong = report["tests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "is wrong")
+            .unwrap();
+        assert_eq!(wrong["reason"], "an assert was false");
+    };
+    std::fs::write(dir.join("irq.toml"), "[package]\nname = \"t\"\n").unwrap();
+    assert_report(irq().args(["web", "test"]).arg(&dir).output().unwrap());
+    // Nothing is left behind: the database lives only for the test.
+    assert!(!dir.join("data").exists());
+
+    if let Ok(base) = std::env::var("IRQ_TEST_POSTGRES") {
+        std::fs::write(
+            dir.join("irq.toml"),
+            "[package]\nname = \"t\"\n\n[database]\nengine = \"postgres\"\nurl_secret = \"IRQ_FRESH_DB\"\n",
+        )
+        .unwrap();
+        assert_report(
+            irq()
+                .args(["web", "test"])
+                .arg(&dir)
+                .env("IRQ_FRESH_DB", &base)
+                .output()
+                .unwrap(),
+        );
+    }
+
     let _ = std::fs::remove_dir_all(&dir);
 }
