@@ -1,0 +1,21 @@
+# HTTP cases for /products: data, run by `irq web test`.
+
+[[case]]
+name = "the catalog lists every product"
+request = { method = "GET", path = "/products" }
+expect = { status = 200, body = [{ name = "tea" }, { name = "cake" }, { name = "coffee" }] }
+
+[[case]]
+name = "a price limit filters"
+request = { method = "GET", path = "/products?max_price=5" }
+expect = { status = 200, body = [{ name = "tea" }, { name = "coffee" }] }
+
+[[case]]
+name = "one product by id"
+request = { method = "GET", path = "/products/2" }
+expect = { status = 200, body = { name = "cake", price = 7 } }
+
+[[case]]
+name = "an unknown product is 404"
+request = { method = "GET", path = "/products/9" }
+expect = { status = 404, body = { error = "NotFound" } }

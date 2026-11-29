@@ -1,0 +1,655 @@
+//! `irq web dev`: serves the app with the reference interpreter, without `rustc`.
+//!
+//! The HTTP layer is the same code the built server uses
+//! (`http_runtime.rs`), and the request-to-call steps below mirror the
+//! handlers that `server.rs` generates, in the same order with the same
+//! responses. `tests/web.rs` sends the same requests to both servers and
+//! compares the answers.
+//!
+//! Before each request the app's files are fingerprinted. When anything
+//! changed, the app is loaded and checked again. If it has errors, they are
+//! reported once and every request gets `500 {"error":"AppHasErrors"}` until
+//! they are fixed.
+
+use crate::db_runtime::{
+    __RtDbOut, __rt_authorize, __rt_db_begin, __rt_db_end, __rt_db_migrate, __rt_db_run,
+    __rt_db_set_path, __rt_end_session, __rt_hash_password, __rt_start_session,
+    __rt_verify_password, IrqDbValue,
+};
+use crate::http_runtime::{__RtResponse, __RtRouter, __rt_listen, __rt_match, __rt_trap};
+use crate::{Input, Route, WebApp, WebDiagnostic};
+use irq_hir::{Module, Type};
+use irq_interp::{Outcome, Value};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+/// Interpreter steps one request may take before it traps.
+const STEP_BUDGET: u64 = 50_000_000;
+
+pub(crate) struct Loaded {
+    pub(crate) app: WebApp,
+    pub(crate) modules: Vec<Module>,
+}
+
+struct State {
+    fingerprint: u64,
+    loaded: Result<Arc<Loaded>, ()>,
+}
+
+/// A cheap fingerprint of `irq.toml` and everything under `app/`: paths,
+/// sizes and modification times.
+fn fingerprint(root: &Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    fn walk(dir: &Path, out: &mut Vec<(PathBuf, u64, Option<std::time::SystemTime>)>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.filter_map(Result::ok) {
+            let path = entry.path();
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_dir() {
+                walk(&path, out);
+            } else {
+                out.push((path, meta.len(), meta.modified().ok()));
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(&root.join("app"), &mut files);
+    walk(&root.join("static"), &mut files);
+    walk(&root.join("db"), &mut files);
+    if let Ok(meta) = std::fs::metadata(root.join("irq.toml")) {
+        files.push((root.join("irq.toml"), meta.len(), meta.modified().ok()));
+    }
+    files.sort();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    files.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// The uploads folder: `--uploads DIR`, or `[uploads] dir` inside the app.
+pub(crate) static UPLOADS_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+fn load(root: &Path, db: Option<&Path>) -> Result<Loaded, Vec<WebDiagnostic>> {
+    let app = crate::load(root)?;
+    let modules = crate::lower(&app).map_err(|m| vec![WebDiagnostic::web(None, None, m)])?;
+    let loaded = Loaded { app, modules };
+    let target = match (db, &loaded.app.postgres) {
+        (Some(path), None) => DbTarget::File(path.to_owned()),
+        (Some(_), Some(secret)) => {
+            return Err(vec![WebDiagnostic::web(
+                Some(PathBuf::from("irq.toml")),
+                None,
+                format!("`--db` names a SQLite file; this app uses PostgreSQL from {secret}"),
+            )]);
+        }
+        (None, _) => database_target(&loaded.app, root)?,
+    };
+    open_database(&loaded, &target)?;
+    Ok(loaded)
+}
+
+/// Where the app's data lives.
+pub(crate) enum DbTarget {
+    File(PathBuf),
+    /// A PostgreSQL URL (it may hold a password: never print it).
+    Postgres(String),
+}
+
+/// The app's database: its SQLite file, or the PostgreSQL URL from the
+/// environment variable `url_secret` names.
+pub(crate) fn database_target(app: &WebApp, root: &Path) -> Result<DbTarget, Vec<WebDiagnostic>> {
+    match &app.postgres {
+        None => Ok(DbTarget::File(root.join(&app.database))),
+        Some(secret) => std::env::var(secret).map(DbTarget::Postgres).map_err(|_| {
+            vec![WebDiagnostic::web(
+                Some(PathBuf::from("irq.toml")),
+                None,
+                format!(
+                    "set {secret} to the PostgreSQL URL (postgres://user:password@host/database)"
+                ),
+            )]
+        }),
+    }
+}
+
+/// Points requests at `path` and applies the migrations not applied yet.
+pub(crate) fn open_database(loaded: &Loaded, target: &DbTarget) -> Result<(), Vec<WebDiagnostic>> {
+    let web = &loaded.app.web;
+    crate::http_runtime::__rt_configure(crate::http_runtime::__RtConfig {
+        max_body: web.max_body_bytes,
+        timeout_ms: web.timeout_ms,
+        max_connections: web.max_connections,
+        cors: web.cors.clone(),
+    });
+    crate::db_runtime::__rt_http_set_allow(&loaded.app.http);
+    let files = crate::statics::read_all(&loaded.app)
+        .map_err(|m| vec![WebDiagnostic::web(Some(PathBuf::from("static")), None, m)])?;
+    crate::http_runtime::__rt_set_static(files);
+    if irq_codegen_rust::needs_uploads(&loaded.modules) {
+        let dir = UPLOADS_DIR
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .unwrap_or_else(|| loaded.app.root.join(&loaded.app.uploads.dir));
+        crate::http_runtime::__rt_set_uploads(
+            &dir.to_string_lossy(),
+            loaded.app.uploads.max_bytes,
+            loaded.app.uploads.types.clone(),
+        );
+    }
+    if !crate::needs_native(&loaded.app, &loaded.modules) {
+        return Ok(());
+    }
+    let (address, shown) = match target {
+        DbTarget::File(path) => {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let path = path.to_string_lossy().into_owned();
+            __rt_db_set_path(&path);
+            (path.clone(), path)
+        }
+        DbTarget::Postgres(url) => {
+            crate::db_runtime::__rt_db_set_postgres(url);
+            (url.clone(), "PostgreSQL".to_owned())
+        }
+    };
+    let migrations: Vec<(&str, &str)> = loaded
+        .app
+        .migrations
+        .iter()
+        .map(|m| (m.name.as_str(), m.sql.as_str()))
+        .collect();
+    __rt_db_migrate(&address, &migrations).map_err(|m| {
+        vec![WebDiagnostic::web(
+            Some(Path::new("db").join("migrations")),
+            None,
+            format!("{shown}: {m}"),
+        )]
+    })?;
+    Ok(())
+}
+
+/// The interpreter's database: the request's SQLite connection, through the
+/// same runtime the built server uses.
+struct Sqlite;
+
+/// The native host (SQLite, passwords, sessions) for running app code in the
+/// interpreter, as `dev` does; `irq web test` uses it for `test` blocks.
+pub fn host() -> impl irq_interp::DbHost {
+    Sqlite
+}
+
+impl irq_interp::DbHost for Sqlite {
+    fn run(
+        &mut self,
+        op: &str,
+        sql: &str,
+        params: &[irq_interp::DbValue],
+    ) -> Result<irq_interp::DbOutput, String> {
+        use irq_interp::{DbOutput, DbValue};
+        let params: Vec<IrqDbValue> = params
+            .iter()
+            .map(|p| match p {
+                DbValue::Null => IrqDbValue::Null,
+                DbValue::Int(n) => IrqDbValue::Int(*n),
+                DbValue::Text(t) => IrqDbValue::Text(t.clone()),
+            })
+            .collect();
+        let back = |v: IrqDbValue| match v {
+            IrqDbValue::Null => DbValue::Null,
+            IrqDbValue::Int(n) => DbValue::Int(n),
+            IrqDbValue::Text(t) => DbValue::Text(t),
+        };
+        let result = __rt_db_run(op, sql, &params).map(|out| match out {
+            __RtDbOut::Rows(columns, rows) => DbOutput::Rows {
+                columns,
+                rows: rows
+                    .into_iter()
+                    .map(|r| r.into_iter().map(back).collect())
+                    .collect(),
+            },
+            __RtDbOut::Changed(n) => DbOutput::Changed(n),
+            __RtDbOut::Inserted(id) => DbOutput::Inserted(id),
+        });
+        if let Err(e) = &result {
+            log_db_error(e);
+        }
+        result
+    }
+
+    fn native(
+        &mut self,
+        op: &str,
+        args: &[irq_interp::DbValue],
+    ) -> Result<irq_interp::DbValue, String> {
+        use irq_interp::DbValue;
+        let text = |i: usize| match args.get(i) {
+            Some(DbValue::Text(s)) => s.clone(),
+            _ => String::new(),
+        };
+        let result = match op {
+            "hash_password" => __rt_hash_password(&text(0)).map(DbValue::Text),
+            "verify_password" => Ok(DbValue::Int(i64::from(__rt_verify_password(
+                &text(0),
+                &text(1),
+            )))),
+            "start_session" => {
+                let id = match args.first() {
+                    Some(DbValue::Int(n)) => *n,
+                    _ => 0,
+                };
+                let roles: Vec<String> = text(1)
+                    .split(',')
+                    .filter(|r| !r.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                __rt_start_session(id, &roles).map(DbValue::Text)
+            }
+            "end_session" => __rt_end_session(&text(0)).map(|()| DbValue::Null),
+            "http_get" => crate::db_runtime::__rt_http("GET", &text(0), None).map(DbValue::Text),
+            "http_post" => {
+                crate::db_runtime::__rt_http("POST", &text(0), Some(&text(1))).map(DbValue::Text)
+            }
+            "upload_name" => Ok(DbValue::Text(crate::http_runtime::__rt_upload_name(&text(
+                0,
+            )))),
+            "upload_type" => Ok(DbValue::Text(crate::http_runtime::__rt_upload_type(&text(
+                0,
+            )))),
+            "upload_size" => Ok(DbValue::Int(
+                i64::try_from(crate::http_runtime::__rt_upload_size(&text(0))).unwrap_or(i64::MAX),
+            )),
+            "save_upload" => Ok(DbValue::Text(crate::http_runtime::__rt_upload_save(&text(
+                0,
+            )))),
+            // Not a failure to log: a missing file is the route's `NotFound`.
+            "download" => {
+                return if crate::http_runtime::__rt_upload_exists(&text(0)) {
+                    Ok(DbValue::Text(text(0)))
+                } else {
+                    Err("NotFound".into())
+                };
+            }
+            "delete_upload" => {
+                return if crate::http_runtime::__rt_upload_delete(&text(0)) {
+                    Ok(DbValue::Null)
+                } else {
+                    Err("NotFound".into())
+                };
+            }
+            other => Err(format!("`{other}` is not a native built-in")),
+        };
+        if let Err(e) = &result {
+            log_db_error(e);
+        }
+        result
+    }
+}
+
+fn log_db_error(e: &str) {
+    let mut line = String::from("{\"level\":\"warn\",\"db_error\":");
+    crate::http_runtime::__rt_http_str(e, &mut line);
+    line.push('}');
+    eprintln!("{line}");
+}
+
+/// Serves `root` on `host:port` until the process ends, with its SQLite file at
+/// `db` when given (as a built server's `--db`). `report` is called
+/// with the diagnostics each time a reload finds errors, and with an empty
+/// slice when the app loads cleanly.
+pub fn serve(
+    root: &Path,
+    host: &str,
+    port: Option<u16>,
+    db: Option<PathBuf>,
+    uploads: Option<PathBuf>,
+    report: impl Fn(&[WebDiagnostic]) + Send + Sync + 'static,
+) -> Result<(), Vec<WebDiagnostic>> {
+    *UPLOADS_DIR.lock().unwrap_or_else(|e| e.into_inner()) = uploads;
+    let first = load(root, db.as_deref())?;
+    for name in &first.app.secrets {
+        if std::env::var(name).is_err() {
+            eprintln!("{{\"level\":\"warn\",\"secret_missing\":{name:?}}}");
+        }
+    }
+    let port = port.unwrap_or(first.app.port);
+    report(&[]);
+    let state = Mutex::new(State {
+        fingerprint: fingerprint(root),
+        loaded: Ok(Arc::new(first)),
+    });
+    let root = root.to_owned();
+    // Reloads when a file changed; answers the app as it is now.
+    let current = Arc::new(move || {
+        let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
+        let now = fingerprint(&root);
+        if now != state.fingerprint {
+            state.fingerprint = now;
+            state.loaded = match load(&root, db.as_deref()) {
+                Ok(loaded) => {
+                    report(&[]);
+                    Ok(Arc::new(loaded))
+                }
+                Err(problems) => {
+                    report(&problems);
+                    Err(())
+                }
+            };
+        }
+        state.loaded.clone()
+    });
+    let reload = current.clone();
+    crate::http_runtime::__rt_set_static_hook(Arc::new(move || {
+        let _ = reload();
+    }));
+    let router: Arc<__RtRouter> = Arc::new(move |method, segs, query, body, media, bearer| {
+        let current = current();
+        match current {
+            Ok(loaded) => route(&loaded, method, segs, query, body, media, bearer).0,
+            Err(()) => __RtResponse::error(500, "AppHasErrors", None),
+        }
+    });
+    __rt_listen(host, port, router);
+    Ok(())
+}
+
+/// The route table: the first route whose pattern matches answers; a URL that
+/// matches only with other methods gets 405 with `Allow`. Also returns the
+/// index of the route that answered.
+pub(crate) fn route(
+    loaded: &Loaded,
+    method: &str,
+    segs: &[String],
+    query: &[(String, String)],
+    body: &str,
+    media: &str,
+    bearer: Option<&str>,
+) -> (__RtResponse, Option<usize>) {
+    let mut allowed: Vec<String> = Vec::new();
+    for (index, r) in loaded.app.routes.iter().enumerate() {
+        let pattern: Vec<Option<&str>> = r
+            .segments
+            .iter()
+            .map(|s| s.as_ref().ok().map(String::as_str))
+            .collect();
+        if let Some(params) = __rt_match(segs, &pattern) {
+            let upper = r.method.to_uppercase();
+            if method == upper {
+                return (
+                    handle(loaded, r, &params, query, body, media, bearer),
+                    Some(index),
+                );
+            }
+            allowed.push(upper);
+        }
+    }
+    let response = if allowed.is_empty() {
+        __RtResponse::error(404, "NotFound", None)
+    } else {
+        let mut r = __RtResponse::error(405, "MethodNotAllowed", None);
+        r.allow = Some(allowed.join(", "));
+        r
+    };
+    (response, None)
+}
+
+/// Whether a `Payload` can come from an HTML form: every field a scalar or
+/// `opt` of one (the same test as `server::form_fields`).
+pub(crate) fn form_fields(fields: &[(String, String)]) -> bool {
+    fields.iter().all(|(_, ty)| {
+        let base = irq_ast::opt_element(ty).unwrap_or(ty);
+        matches!(
+            base,
+            "str" | "bool" | "i32" | "i64" | "u32" | "u64" | "Upload"
+        )
+    })
+}
+
+/// Whether a `Payload` takes files: it then comes only as `multipart/form-data`.
+pub(crate) fn takes_files(fields: &[(String, String)]) -> bool {
+    fields.iter().any(|(_, ty)| irq_ast::mentions_upload(ty))
+}
+
+/// A form body as a `Payload` value. The rules (the same in the built server):
+/// unknown or repeated fields are 400 with the field; a missing field is 400,
+/// except `opt` (`none`, as is an empty value) and `bool` (an unticked checkbox
+/// sends nothing: `false`; `on` and `true` are `true`, `false` is `false`).
+fn form_payload(fields: &[(String, String)], body: &str) -> Result<Value, __RtResponse> {
+    let Some(pairs) = crate::http_runtime::__rt_form(body) else {
+        return Err(__RtResponse::error(400, "InvalidData", None));
+    };
+    for (k, _) in &pairs {
+        if !fields.iter().any(|(n, _)| n == k) {
+            return Err(__RtResponse::error(400, "InvalidData", Some(k)));
+        }
+    }
+    let flag = |raw: &str| match raw {
+        "on" | "true" => Some(Value::Bool(true)),
+        "false" => Some(Value::Bool(false)),
+        _ => None,
+    };
+    let mut values = Vec::new();
+    for (field, ty) in fields {
+        let bad = || __RtResponse::error(400, "InvalidData", Some(field));
+        let mut found = pairs.iter().filter(|(k, _)| k == field);
+        let first = found.next().map(|(_, v)| v.as_str());
+        if found.next().is_some() {
+            return Err(bad());
+        }
+        // A file field holds a handle the server made for this request.
+        let file = |raw: &str| {
+            crate::http_runtime::__rt_upload_known(raw)
+                .then(|| Value::Str(raw.to_owned()))
+                .ok_or_else(bad)
+        };
+        let value = match (irq_ast::opt_element(ty), first) {
+            (Some(_), None | Some("")) => Value::Opt(None),
+            (Some("Upload"), Some(raw)) => Value::Opt(Some(Box::new(file(raw)?))),
+            (None, Some(raw)) if ty == "Upload" => file(raw)?,
+            (Some("bool"), Some(raw)) => Value::Opt(Some(Box::new(flag(raw).ok_or_else(bad)?))),
+            (Some(inner), Some(raw)) => {
+                Value::Opt(Some(Box::new(scalar(raw, inner).ok_or_else(bad)?)))
+            }
+            (None, None) if ty == "bool" => Value::Bool(false),
+            (None, None) => return Err(bad()),
+            (None, Some(raw)) if ty == "bool" => flag(raw).ok_or_else(bad)?,
+            (None, Some(raw)) => scalar(raw, ty).ok_or_else(bad)?,
+        };
+        values.push((field.clone(), value));
+    }
+    Ok(Value::Struct(values))
+}
+
+/// A path or query value of a scalar type, parsed exactly as the built server
+/// parses it (Rust's `parse` for that integer type).
+fn scalar(raw: &str, ty: &str) -> Option<Value> {
+    Some(match ty {
+        "str" => Value::Str(raw.to_owned()),
+        "bool" => match raw {
+            "true" => Value::Bool(true),
+            "false" => Value::Bool(false),
+            _ => return None,
+        },
+        "i32" => Value::Int(raw.parse::<i32>().ok()?.into()),
+        "i64" => Value::Int(raw.parse::<i64>().ok()?.into()),
+        "u32" => Value::Int(raw.parse::<u32>().ok()?.into()),
+        "u64" => Value::Int(raw.parse::<u64>().ok()?.into()),
+        _ => return None,
+    })
+}
+
+fn handle(
+    loaded: &Loaded,
+    route: &Route,
+    params: &[String],
+    query: &[(String, String)],
+    body: &str,
+    media: &str,
+    bearer: Option<&str>,
+) -> __RtResponse {
+    let label = format!("{} {}", route.method.to_uppercase(), route.path);
+    // Who may call it comes first: an unauthorized client learns nothing more.
+    let user = match __rt_authorize(&route.auth, bearer) {
+        Ok(user) => user,
+        Err(401) => return __RtResponse::error(401, "Unauthorized", None),
+        Err(403) => return __RtResponse::error(403, "Forbidden", None),
+        Err(_) => return __rt_trap("the session store failed", &label),
+    };
+    let index = loaded
+        .app
+        .features
+        .iter()
+        .position(|f| f.name == route.feature)
+        .expect("a route belongs to a loaded feature");
+    let prefix = route
+        .function
+        .rsplit_once('_')
+        .map(|(p, _)| p.to_owned())
+        .unwrap_or_default();
+    let names: Vec<&str> = route
+        .segments
+        .iter()
+        .filter_map(|s| s.as_ref().err().map(String::as_str))
+        .collect();
+    let mut args = Vec::new();
+    for (_, input) in &route.inputs {
+        match input {
+            Input::Path(fields) => {
+                let mut values = Vec::new();
+                for (field, ty) in fields {
+                    let at = names.iter().position(|p| p == field).unwrap_or(0);
+                    let Some(value) = scalar(&params[at], ty) else {
+                        return __RtResponse::error(404, "NotFound", None);
+                    };
+                    values.push((field.clone(), value));
+                }
+                args.push(Value::Struct(values));
+            }
+            Input::Query(fields) => {
+                for (k, _) in query {
+                    if !fields.iter().any(|(n, _)| n == k) {
+                        return __RtResponse::error(400, "InvalidData", Some(k));
+                    }
+                }
+                let mut values = Vec::new();
+                for (field, ty) in fields {
+                    let bad = || __RtResponse::error(400, "InvalidData", Some(field));
+                    let mut found = query.iter().filter(|(k, _)| k == field);
+                    let first = found.next();
+                    if found.next().is_some() {
+                        return bad();
+                    }
+                    let value = match (irq_ast::opt_element(ty), first) {
+                        (Some(inner), Some((_, raw))) => match scalar(raw, inner) {
+                            Some(v) => Value::Opt(Some(Box::new(v))),
+                            None => return bad(),
+                        },
+                        (Some(_), None) => Value::Opt(None),
+                        (None, Some((_, raw))) => match scalar(raw, ty) {
+                            Some(v) => v,
+                            None => return bad(),
+                        },
+                        (None, None) => return bad(),
+                    };
+                    values.push((field.clone(), value));
+                }
+                args.push(Value::Struct(values));
+            }
+            Input::Payload(fields) => {
+                if takes_files(fields) && media != "multipart/form-data" {
+                    return __RtResponse::error(415, "UnsupportedMediaType", None);
+                }
+                let form =
+                    media == "application/x-www-form-urlencoded" || media == "multipart/form-data";
+                if form && form_fields(fields) {
+                    match form_payload(fields, body) {
+                        Ok(v) => args.push(v),
+                        Err(response) => return response,
+                    }
+                    continue;
+                }
+                if media != "application/json" {
+                    return __RtResponse::error(415, "UnsupportedMediaType", None);
+                }
+                let ty = Type::Struct(format!("{prefix}_Payload"));
+                match irq_interp::decode_json_at(body, &ty, &loaded.modules, index) {
+                    Ok(v) => args.push(v),
+                    Err(at) => {
+                        let field = (!at.is_empty()).then_some(at.as_str());
+                        return __RtResponse::error(400, "InvalidData", field);
+                    }
+                }
+            }
+            Input::Capability(cap) if cap == "CurrentUser" => {
+                let (id, roles, session) = user.clone().unwrap_or_default();
+                args.push(Value::Struct(vec![
+                    ("id".into(), Value::Int(i128::from(id))),
+                    (
+                        "roles".into(),
+                        Value::List(roles.into_iter().map(Value::Str).collect()),
+                    ),
+                    ("session".into(), Value::Str(session)),
+                ]));
+            }
+            Input::Capability(cap) => args.push(Value::Cap(cap.clone())),
+        }
+    }
+    // A route with `db: Db` runs in one transaction: `ok` commits, `err` and
+    // traps roll back.
+    let outcome = if route.uses_db() {
+        if let Err(e) = __rt_db_begin(route.writes_db) {
+            return __rt_trap(&format!("database: {e}"), &label);
+        }
+        let outcome = irq_interp::call_with_db(
+            &loaded.modules,
+            index,
+            &route.function,
+            args,
+            STEP_BUDGET,
+            &mut Sqlite,
+        );
+        if !__rt_db_end(matches!(outcome, Outcome::Ok(_))) {
+            return __rt_trap("database: the commit failed", &label);
+        }
+        outcome
+    } else {
+        // Without a database the native host still serves passwords and HTTP.
+        irq_interp::call_with_db(
+            &loaded.modules,
+            index,
+            &route.function,
+            args,
+            STEP_BUDGET,
+            &mut Sqlite,
+        )
+    };
+    match outcome {
+        Outcome::Ok(_) if route.output == "()" => __RtResponse::no_content(),
+        Outcome::Ok(Value::Str(page)) if route.output == "Html" => __RtResponse::html(200, page),
+        Outcome::Ok(Value::Str(to)) if route.output == "Redirect" => __RtResponse::redirect(&to),
+        Outcome::Ok(Value::Str(id)) if route.output == "Download" => {
+            crate::http_runtime::__rt_upload_response(&id)
+        }
+        Outcome::Ok(v) => __RtResponse::json(200, irq_interp::encode_json(&v)),
+        Outcome::Err(name) => {
+            let error = Value::Enum {
+                variant: name.clone(),
+                payload: None,
+            };
+            let status = match irq_interp::call_in(
+                &loaded.modules,
+                index,
+                "status",
+                vec![error],
+                STEP_BUDGET,
+            ) {
+                Outcome::Ok(Value::Int(code)) if (400..=599).contains(&code) => code as u16,
+                _ => 500,
+            };
+            __RtResponse::error(status, &name, None)
+        }
+        Outcome::Trap(trap) => __rt_trap(&format!("{trap:?}"), &label),
+    }
+}

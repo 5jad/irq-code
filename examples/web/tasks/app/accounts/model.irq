@@ -1,0 +1,59 @@
+pub struct AccountId
+  value: i64
+
+pub struct Account
+  id: AccountId
+  email: str
+
+pub struct Session
+  token: str
+
+pub struct Email
+  value: str
+
+# A rule, not a full check: an address has one `@` with text on both sides.
+pub fn email(text: str) -> Email | err(InvalidEmail)
+  body:
+    let parts: list<str> = split(text, "@")
+    if len(parts) != 2 or len(text) > 254:
+      return err(InvalidEmail)
+    if len(try_part(parts, 0)) == 0 or len(try_part(parts, 1)) == 0:
+      return err(InvalidEmail)
+    return ok(Email(value: text))
+
+fn try_part(parts: list<str>, i: u64) -> str
+  body:
+    match get(parts, i):
+      ok(p):
+        return p
+      err(e):
+        return ""
+
+pub fn strong_enough(password: str) -> bool
+  body:
+    return len(password) >= 8
+
+test "an email has one @ with text around it"
+  body:
+    match email("ada@example.com"):
+      ok(found):
+        assert(found.value == "ada@example.com")
+      err(e):
+        assert(false)
+    match email("ada.example.com"):
+      ok(found):
+        assert(false)
+      err(e):
+        assert(true)
+    match email("@example.com"):
+      ok(found):
+        assert(false)
+      err(e):
+        assert(true)
+
+test "passwords are stored as hashes that only the password matches"
+  body:
+    let hash: str = hash_password("correct horse")
+    assert(hash != "correct horse")
+    assert(verify_password("correct horse", hash))
+    assert(not verify_password("wrong horse", hash))

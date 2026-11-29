@@ -1,0 +1,21 @@
+use bookings
+
+pub struct Payload
+  name: str
+
+# GET /rooms
+pub fn get(db: Db) -> list<bookings.Room> | err(DbError)
+  auth: none
+  reads: db
+  body:
+    let found: list<bookings.Room> = try bookings.rooms(db)
+    return ok(found)
+
+# POST /rooms, for the admin.
+pub fn post(payload: Payload, db: Db) -> bookings.Room | err(InvalidName, DbError)
+  auth: role(admin)
+  writes: db
+  body:
+    let name: str = try bookings.room_name(payload.name)
+    let created: bookings.Room = try bookings.add_room(db, name)
+    return ok(created)

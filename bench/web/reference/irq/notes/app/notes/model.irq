@@ -1,0 +1,10 @@
+pub struct Note
+  id: i64
+  owner: i64
+  text: str
+
+pub fn note_text(value: str) -> str | err(InvalidText)
+  body:
+    if len(value) == 0 or len(value) > 5000:
+      return err(InvalidText)
+    return ok(value)

@@ -1,0 +1,10 @@
+pub struct Path
+  id: i64
+
+# GET /products/:id
+pub fn get(path: Path, db: Db) -> Product | err(NotFound, DbError)
+  auth: none
+  reads: db
+  body:
+    let found: Product = try find(db, path.id)
+    return ok(found)

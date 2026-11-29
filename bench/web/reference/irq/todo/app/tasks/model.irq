@@ -1,0 +1,32 @@
+pub struct Task
+  id: i64
+  title: str
+  done: bool
+
+pub struct OwnedTask
+  id: i64
+  title: str
+  done: bool
+  owner: i64
+
+pub struct Title
+  value: str
+
+pub fn title(text: str) -> Title | err(InvalidTitle)
+  body:
+    if len(text) == 0 or len(text) > 200:
+      return err(InvalidTitle)
+    return ok(Title(value: text))
+
+test "a title is 1 to 200 characters"
+  body:
+    match title(""):
+      ok(t):
+        assert(false)
+      err(e):
+        assert(true)
+    match title("buy tea"):
+      ok(t):
+        assert(t.value == "buy tea")
+      err(e):
+        assert(false)

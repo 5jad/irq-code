@@ -1,0 +1,29 @@
+use accounts
+
+pub struct Path
+  id: i64
+
+# GET /tasks/:id (404 for another user's task: it is not theirs to see)
+pub fn get(path: Path, user: CurrentUser, db: Db) -> Task | err(NotFound, DbError)
+  auth: user
+  reads: db
+  body:
+    let task: Task = try find(db, accounts.AccountId(value: user_id(user)), TaskId(value: path.id))
+    return ok(task)
+
+# PATCH /tasks/:id marks the task done.
+pub fn patch(path: Path, user: CurrentUser, db: Db) -> Task | err(NotFound, DbError)
+  auth: user
+  reads: db
+  writes: db
+  body:
+    let task: Task = try finish(db, accounts.AccountId(value: user_id(user)), TaskId(value: path.id))
+    return ok(task)
+
+# DELETE /tasks/:id
+pub fn delete(path: Path, user: CurrentUser, db: Db) -> () | err(NotFound, DbError)
+  auth: user
+  writes: db
+  body:
+    try delete_task(db, accounts.AccountId(value: user_id(user)), TaskId(value: path.id))
+    return ok(())

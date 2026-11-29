@@ -1,0 +1,19 @@
+pub fn all(db: Db) -> list<Entry> | err(DbError)
+  reads: db
+  body:
+    let found: list<Entry> = try query(db, "SELECT id, name, message FROM entries ORDER BY id", [])
+    return ok(found)
+
+pub fn sign(db: Db, s: Signature) -> Entry | err(DbError)
+  writes: db
+  body:
+    let id: i64 = try insert(db, "INSERT INTO entries (name, message) VALUES (?, ?)", [s.name, s.message])
+    return ok(Entry(id: id, name: s.name, message: s.message))
+
+pub fn remove_entry(db: Db, id: i64) -> () | err(NotFound, DbError)
+  writes: db
+  body:
+    let changed: u64 = try execute(db, "DELETE FROM entries WHERE id = ?", [id])
+    if changed == 0:
+      return err(NotFound)
+    return ok(())

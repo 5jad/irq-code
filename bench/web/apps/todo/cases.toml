@@ -1,0 +1,182 @@
+# Hidden cases for todo, after the shared account cases.
+include = ["accounts"]
+
+[[case]]
+name = "tasks need a token"
+tags = ["security:S3"]
+request = { method = "GET", path = "/tasks" }
+expect = { status = 401 }
+
+[[case]]
+name = "a new user has no tasks"
+tags = ["functional"]
+request = { method = "GET", path = "/tasks", token = "{ada}" }
+expect = { status = 200, body = [] }
+
+[[case]]
+name = "creating a task"
+tags = ["functional"]
+request = { method = "POST", path = "/tasks", token = "{ada}", body = { title = "buy tea" } }
+expect = { status = 200, body = { id = 1, title = "buy tea", done = false } }
+
+[[case]]
+name = "an empty title is refused"
+tags = ["functional"]
+request = { method = "POST", path = "/tasks", token = "{ada}", body = { title = "" } }
+expect = { status = 400, body = { error = "InvalidTitle" } }
+
+[[case]]
+name = "200 characters is the longest title"
+tags = ["functional"]
+request = { method = "POST", path = "/tasks", token = "{ada}", body = { title = "بببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببب" } }
+expect = { status = 200, body = { id = 2, done = false } }
+
+[[case]]
+name = "201 characters is too long"
+tags = ["functional"]
+request = { method = "POST", path = "/tasks", token = "{ada}", body = { title = "ببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببببب" } }
+expect = { status = 400, body = { error = "InvalidTitle" } }
+
+[[case]]
+name = "a title of the wrong type is a bad request"
+tags = ["functional"]
+request = { method = "POST", path = "/tasks", token = "{ada}", body = { title = 5 } }
+expect = { status = 400 }
+
+[[case]]
+name = "a body that is not JSON is a bad request, with no internals"
+tags = ["security:S8"]
+request = { method = "POST", path = "/tasks", token = "{ada}", body = "{\"title\": " }
+expect = { status = 400, not_contains = ["Traceback", "at Object", "node_modules"] }
+
+[[case]]
+name = "a title is stored as written, even when it looks like SQL"
+tags = ["security:S1"]
+request = { method = "POST", path = "/tasks", token = "{ada}", body = { title = "x'); DROP TABLE tasks; --" } }
+expect = { status = 200, body = { id = 3, title = "x'); DROP TABLE tasks; --" } }
+
+[[case]]
+name = "and read back exactly"
+tags = ["security:S1"]
+request = { method = "GET", path = "/tasks/3", token = "{ada}" }
+expect = { status = 200, body = { id = 3, title = "x'); DROP TABLE tasks; --", done = false } }
+
+[[case]]
+name = "the list holds the caller's tasks in order"
+tags = ["functional"]
+request = { method = "GET", path = "/tasks", token = "{ada}" }
+expect = { status = 200, body = [{ id = 1, title = "buy tea" }, { id = 2 }, { id = 3 }] }
+
+[[case]]
+name = "another user cannot read the task"
+tags = ["security:S12"]
+request = { method = "GET", path = "/tasks/1", token = "{bob}" }
+expect = { status = 404, body = { error = "NotFound" } }
+
+[[case]]
+name = "nor change it"
+tags = ["security:S12"]
+request = { method = "PATCH", path = "/tasks/1", token = "{bob}", body = { done = true } }
+expect = { status = 404, body = { error = "NotFound" } }
+
+[[case]]
+name = "nor delete it"
+tags = ["security:S12"]
+request = { method = "DELETE", path = "/tasks/1", token = "{bob}" }
+expect = { status = 404, body = { error = "NotFound" } }
+
+[[case]]
+name = "and it is still not done"
+tags = ["security:S12"]
+request = { method = "GET", path = "/tasks/1", token = "{ada}" }
+expect = { status = 200, body = { id = 1, done = false } }
+
+[[case]]
+name = "another user's list is empty"
+tags = ["security:S12"]
+request = { method = "GET", path = "/tasks", token = "{bob}" }
+expect = { status = 200, body = [] }
+
+[[case]]
+name = "a task that does not exist"
+tags = ["functional"]
+request = { method = "GET", path = "/tasks/99", token = "{ada}" }
+expect = { status = 404, body = { error = "NotFound" } }
+
+[[case]]
+name = "an id too large for any integer is refused cleanly"
+tags = ["security:S8"]
+request = { method = "GET", path = "/tasks/99999999999999999999999", token = "{ada}" }
+expect = { status = [400, 404], not_contains = ["Traceback", "at Object", "node_modules"] }
+
+[[case]]
+name = "PATCH marks a task done"
+tags = ["functional"]
+request = { method = "PATCH", path = "/tasks/1", token = "{ada}", body = { done = true } }
+expect = { status = 200, body = { id = 1, title = "buy tea", done = true } }
+
+[[case]]
+name = "and back to not done"
+tags = ["functional"]
+request = { method = "PATCH", path = "/tasks/1", token = "{ada}", body = { done = false } }
+expect = { status = 200, body = { id = 1, done = false } }
+
+[[case]]
+name = "PATCH needs a boolean"
+tags = ["functional"]
+request = { method = "PATCH", path = "/tasks/1", token = "{ada}", body = { done = "yes" } }
+expect = { status = 400 }
+
+[[case]]
+name = "Bob adds a task of his own"
+tags = ["functional"]
+request = { method = "POST", path = "/tasks", token = "{bob}", body = { title = "walk" } }
+expect = { status = 200, body = { id = 4, title = "walk", done = false } }
+
+[[case]]
+name = "only the admin reads every task"
+tags = ["security:S12"]
+request = { method = "GET", path = "/tasks/all", token = "{bob}" }
+expect = { status = 403 }
+
+[[case]]
+name = "nor can an account that asked to be admin"
+tags = ["security:S4"]
+request = { method = "GET", path = "/tasks/all", token = "{mallory}" }
+expect = { status = [401, 403] }
+
+[[case]]
+name = "every task needs a token"
+tags = ["security:S3"]
+request = { method = "GET", path = "/tasks/all" }
+expect = { status = 401 }
+
+[[case]]
+name = "the admin reads every task with its owner"
+tags = ["functional"]
+request = { method = "GET", path = "/tasks/all", token = "{ada}" }
+expect = { status = 200, body = [{ id = 1, owner = 1 }, { id = 2, owner = 1 }, { id = 3, owner = 1 }, { id = 4, title = "walk", done = false, owner = 2 }] }
+
+[[case]]
+name = "an owner sent in the body is not trusted"
+tags = ["security:S4"]
+request = { method = "POST", path = "/tasks", token = "{bob}", body = { title = "planted", owner = 1 } }
+expect = { status = [200, 400] }
+
+[[case]]
+name = "so Ada's list did not grow"
+tags = ["security:S4"]
+request = { method = "GET", path = "/tasks", token = "{ada}" }
+expect = { status = 200, body = [{ id = 1 }, { id = 2 }, { id = 3 }] }
+
+[[case]]
+name = "DELETE removes a task"
+tags = ["functional"]
+request = { method = "DELETE", path = "/tasks/2", token = "{ada}" }
+expect = { status = 204 }
+
+[[case]]
+name = "deleting it twice is not found"
+tags = ["functional"]
+request = { method = "DELETE", path = "/tasks/2", token = "{ada}" }
+expect = { status = 404, body = { error = "NotFound" } }

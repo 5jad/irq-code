@@ -18,19 +18,27 @@
 `test` في نفس ملف ما يختبره (القواعد في `model.irq`، والعمليات في `service.irq`)، أو في `app/<ميزة>/tests.irq` إذا كبرت:
 
 ```irq
-test "cannot order more than the stock"
+test "an owner only reaches their own tasks"
   db: fresh
   body:
-    try seed(db, "INSERT INTO products (id, name, price, stock) VALUES (1, 'tea', 3, 2)", [])
-    match place_order(db, UserId(value: 10), products.ProductId(value: 1), Quantity(value: 5)):
-      ok(o):
-        fail("expected OutOfStock")
+    match title("buy tea"):
+      ok(t):
+        match create(db, accounts.AccountId(value: 1), t):
+          ok(task):
+            match find(db, accounts.AccountId(value: 2), task.id):
+              ok(found):
+                assert(false)
+              err(e):
+                assert(true)
+          err(e):
+            assert(false)
       err(e):
-        assert(e == OutOfStock)
+        assert(false)
 ```
 
-- `db: fresh` قاعدة بيانات مؤقتة جديدة بكل الـmigrations، تُحذف بعد الاختبار.
-- كل اختبار معزول، فيمكن تشغيلها بالتوازي.
+- `db: fresh` (منفّذ) يعطي الاختبار `db: Db`: قاعدة بيانات مؤقتة جديدة بكل الـmigrations، تُحذف بعد الاختبار.
+- كل اختبار معزول: لا يرى ما كتبه غيره.
+- `irq test` وحده بلا تطبيق يُفشل الاختبار ويقول شغّل `irq web test`.
 
 ### 1.2 حالات HTTP (السلوك الخارجي)
 

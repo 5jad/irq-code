@@ -1,0 +1,21 @@
+pub struct Payload
+  question: str
+  options: list<str>
+
+# GET /polls
+pub fn get(db: Db) -> list<Summary> | err(DbError)
+  auth: none
+  reads: db
+  body:
+    let found: list<Summary> = try summaries(db)
+    return ok(found)
+
+# POST /polls
+pub fn post(payload: Payload, user: CurrentUser, db: Db) -> Poll | err(InvalidQuestion, InvalidOptions, NotFound, DbError)
+  auth: user
+  reads: db
+  writes: db
+  body:
+    let d: Draft = try draft(payload.question, payload.options)
+    let created: Poll = try create(db, user_id(user), d)
+    return ok(created)

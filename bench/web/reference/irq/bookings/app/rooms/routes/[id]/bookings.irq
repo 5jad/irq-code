@@ -1,0 +1,12 @@
+use bookings
+
+pub struct Path
+  id: i64
+
+# GET /rooms/:id/bookings: when the room is taken, not by whom.
+pub fn get(path: Path, db: Db) -> list<bookings.Span> | err(NotFound, DbError)
+  auth: none
+  reads: db
+  body:
+    let found: list<bookings.Span> = try bookings.spans(db, path.id)
+    return ok(found)

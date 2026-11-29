@@ -10,6 +10,173 @@ pub struct Module {
     pub structs: Vec<StructDef>,
     pub enums: Vec<EnumDef>,
     pub functions: Vec<Function>,
+    /// `test "name"` blocks: checked with the module, never built into programs.
+    pub tests: Vec<Test>,
+}
+
+/// `test "name"` with a `body:` that may call `assert(condition)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Test {
+    pub name: String,
+    pub line: usize,
+    pub body: Vec<Stmt>,
+    /// `db: fresh`: the test takes `db: Db`, a new database with the app's
+    /// migrations (irq-web only).
+    pub fresh_db: bool,
+}
+
+/// The internal function name of the `index`th test of a module.
+pub fn test_function_name(index: usize) -> String {
+    format!("__test_{index}")
+}
+
+/// The test name for an internal test function name (`__test_2` -> `test "..."`).
+pub fn test_label(module: &Module, function: &str) -> Option<String> {
+    let index: usize = function.strip_prefix("__test_")?.parse().ok()?;
+    module
+        .tests
+        .get(index)
+        .map(|t| format!("test {:?}", t.name))
+}
+
+/// The module with each test added as a private function `__test_<i>() -> ()`.
+/// A body that does not end in `return` gets `return ()`.
+pub fn with_tests(module: &Module) -> Module {
+    let mut out = module.clone();
+    for (index, test) in module.tests.iter().enumerate() {
+        let mut body = test.body.clone();
+        let returns = matches!(
+            body.last(),
+            Some(Stmt {
+                kind: Statement::Return(_),
+                ..
+            })
+        );
+        if !returns {
+            let line = body.last().map_or(test.line, |s| s.line);
+            body.push(Stmt {
+                line,
+                span: (0, 0),
+                kind: Statement::Return(Expression::Unit),
+            });
+        }
+        let db = || {
+            if test.fresh_db {
+                vec!["db".to_owned()]
+            } else {
+                Vec::new()
+            }
+        };
+        out.functions.push(Function {
+            name: test_function_name(index),
+            public: false,
+            signature: format!("test {:?}", test.name),
+            line: test.line,
+            parameters: if test.fresh_db {
+                vec![Parameter {
+                    name: "db".into(),
+                    ty: "Db".into(),
+                }]
+            } else {
+                Vec::new()
+            },
+            return_type: "()".into(),
+            errors: Vec::new(),
+            requires: Expression::Boolean(true),
+            ensures: Expression::Boolean(true),
+            reads: db(),
+            writes: db(),
+            auth: None,
+            body,
+        });
+    }
+    out.tests.clear();
+    out
+}
+
+/// Every call in a body (`callee`, statement line), in source order.
+pub fn calls_in(body: &[Stmt]) -> Vec<(String, usize)> {
+    fn expr(e: &Expression, line: usize, out: &mut Vec<(String, usize)>) {
+        match e {
+            Expression::Call { callee, arguments } => {
+                out.push((callee.clone(), line));
+                arguments.iter().for_each(|a| expr(a, line, out));
+            }
+            Expression::Unary { value, .. }
+            | Expression::Ok(value)
+            | Expression::Try(value)
+            | Expression::Some(value)
+            | Expression::Field { value, .. } => expr(value, line, out),
+            Expression::Binary { left, right, .. } => {
+                expr(left, line, out);
+                expr(right, line, out);
+            }
+            Expression::List(items) => items.iter().for_each(|i| expr(i, line, out)),
+            Expression::Map(entries) => {
+                for (k, v) in entries {
+                    expr(k, line, out);
+                    expr(v, line, out);
+                }
+            }
+            Expression::Construct { fields, .. } => {
+                fields.iter().for_each(|(_, v)| expr(v, line, out));
+            }
+            Expression::Unit
+            | Expression::Integer(_)
+            | Expression::Boolean(_)
+            | Expression::String(_)
+            | Expression::Name(_)
+            | Expression::Err(_)
+            | Expression::None => {}
+        }
+    }
+    fn block(body: &[Stmt], out: &mut Vec<(String, usize)>) {
+        for s in body {
+            let line = s.line;
+            match &s.kind {
+                Statement::Let { value, .. }
+                | Statement::Assign { value, .. }
+                | Statement::SetField { value, .. }
+                | Statement::Return(value)
+                | Statement::Expr(value) => expr(value, line, out),
+                Statement::If {
+                    condition,
+                    then_body,
+                    else_body,
+                } => {
+                    expr(condition, line, out);
+                    block(then_body, out);
+                    block(else_body, out);
+                }
+                Statement::While { condition, body } => {
+                    expr(condition, line, out);
+                    block(body, out);
+                }
+                Statement::For { iterable, body, .. } => {
+                    expr(iterable, line, out);
+                    block(body, out);
+                }
+                Statement::Match {
+                    scrutinee,
+                    ok_body,
+                    err_body,
+                    ..
+                } => {
+                    expr(scrutinee, line, out);
+                    block(ok_body, out);
+                    block(err_body, out);
+                }
+                Statement::MatchEnum { scrutinee, arms } => {
+                    expr(scrutinee, line, out);
+                    arms.iter().for_each(|a| block(&a.body, out));
+                }
+                Statement::Break | Statement::Continue => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    block(body, &mut out);
+    out
 }
 
 /// `use name`: makes `name.f(...)`, `name.Type` and `name.Type(...)` available.
@@ -65,6 +232,16 @@ pub struct InterfaceStruct {
 pub fn qualify_type(ty: &str, module: &Module) -> String {
     if let Some(elem) = list_element(ty) {
         return format!("list<{}>", qualify_type(elem, module));
+    }
+    if let Some(inner) = opt_element(ty) {
+        return format!("opt<{}>", qualify_type(inner, module));
+    }
+    if let Some((key, value)) = map_types(ty) {
+        return format!(
+            "map<{}, {}>",
+            qualify_type(key, module),
+            qualify_type(value, module)
+        );
     }
     if module.structs.iter().any(|s| s.name == ty) || module.enums.iter().any(|e| e.name == ty) {
         format!("{}.{ty}", module.name)
@@ -188,6 +365,9 @@ pub struct Function {
     pub reads: Vec<String>,
     /// `writes: fs` — resources the function (or something it calls) writes.
     pub writes: Vec<String>,
+    /// `auth: none`, `user` or `role(name)`: who may call a web route. Only
+    /// irq-web gives it meaning; elsewhere the checker rejects it.
+    pub auth: Option<String>,
     pub body: Vec<Stmt>,
 }
 
@@ -417,10 +597,243 @@ pub const INTRINSICS: &[(&str, &[&str])] = &[
     ("read_all", &["IoError", "InvalidData"]),
     ("env_var", &[]),
     ("now_ms", &[]),
+    ("assert", &[]),
+    ("query", &["DbError"]),
+    ("query_one", &["NotFound", "DbError"]),
+    ("query_opt", &["DbError"]),
+    ("execute", &["DbError"]),
+    ("insert", &["DbError"]),
+    ("user_id", &[]),
+    ("has_role", &[]),
+    ("hash_password", &[]),
+    ("verify_password", &[]),
+    ("start_session", &["DbError"]),
+    ("end_session", &["DbError"]),
+    ("read_secret", &[]),
+    ("http_get", &["HttpError"]),
+    ("http_post", &["HttpError"]),
+    ("text", &[]),
+    ("element", &[]),
+    ("fragment", &[]),
+    ("page", &[]),
+    ("trusted_html", &[]),
+    ("stylesheet", &[]),
+    ("script", &[]),
+    ("upload_name", &[]),
+    ("upload_type", &[]),
+    ("upload_size", &[]),
+    ("save_upload", &[]),
+    ("download", &["NotFound"]),
+    ("delete_upload", &["NotFound"]),
+    ("redirect", &[]),
+    ("sign_in", &[]),
+    ("sign_out", &[]),
 ];
 
+/// A path the server answers from the app's `static/` folder: `/static/` and
+/// then segments of letters, digits, `-`, `_` and `.`, none starting with a dot.
+pub fn static_path(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("/static/") else {
+        return false;
+    };
+    !rest.is_empty()
+        && rest.split('/').all(|seg| {
+            !seg.is_empty()
+                && !seg.starts_with('.')
+                && seg
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        })
+}
+
+/// Elements `element(...)` may build. Nothing here runs code or loads other
+/// documents: no `script`, `style`, `iframe`, `object`, `embed` or `base`.
+pub const HTML_ELEMENTS: &[&str] = &[
+    "a",
+    "abbr",
+    "article",
+    "aside",
+    "b",
+    "blockquote",
+    "br",
+    "button",
+    "caption",
+    "code",
+    "dd",
+    "details",
+    "div",
+    "dl",
+    "dt",
+    "em",
+    "fieldset",
+    "figcaption",
+    "figure",
+    "footer",
+    "form",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "header",
+    "hr",
+    "i",
+    "img",
+    "input",
+    "label",
+    "legend",
+    "li",
+    "main",
+    "mark",
+    "nav",
+    "ol",
+    "optgroup",
+    "option",
+    "p",
+    "pre",
+    "q",
+    "s",
+    "section",
+    "select",
+    "small",
+    "span",
+    "strong",
+    "sub",
+    "summary",
+    "sup",
+    "table",
+    "tbody",
+    "td",
+    "textarea",
+    "tfoot",
+    "th",
+    "thead",
+    "time",
+    "tr",
+    "u",
+    "ul",
+];
+
+/// Elements that have no children (`<br>`).
+pub const HTML_VOID: &[&str] = &["br", "hr", "img", "input"];
+
+/// Attributes `element(...)` may set: no `on...` handlers and no `style`.
+/// `aria-*` and `data-*` are allowed too.
+pub const HTML_ATTRIBUTES: &[&str] = &[
+    "action",
+    "alt",
+    "autocomplete",
+    "checked",
+    "class",
+    "cols",
+    "colspan",
+    "datetime",
+    "dir",
+    "disabled",
+    "for",
+    "height",
+    "hidden",
+    "href",
+    "id",
+    "lang",
+    "max",
+    "maxlength",
+    "method",
+    "min",
+    "minlength",
+    "multiple",
+    "name",
+    "open",
+    "pattern",
+    "placeholder",
+    "readonly",
+    "required",
+    "role",
+    "rows",
+    "rowspan",
+    "selected",
+    "src",
+    "step",
+    "title",
+    "type",
+    "value",
+    "width",
+];
+
+/// Whether `element(...)` may set the attribute `name`.
+pub fn html_attribute(name: &str) -> bool {
+    HTML_ATTRIBUTES.contains(&name)
+        || ["aria-", "data-"].iter().any(|p| {
+            name.strip_prefix(p).is_some_and(|rest| {
+                !rest.is_empty()
+                    && rest
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+            })
+        })
+}
+
+/// Built-ins of file uploads (irq-web): their runtime is in every web server.
+pub const UPLOAD_INTRINSICS: &[&str] = &[
+    "upload_name",
+    "upload_type",
+    "upload_size",
+    "save_upload",
+    "download",
+    "delete_upload",
+];
+
+/// Whether a type is or holds `Upload` (a file sent with a form).
+pub fn mentions_upload(ty: &str) -> bool {
+    ty == "Upload" || opt_element(ty).is_some_and(mentions_upload)
+}
+
+/// Whether a type is or holds `Html`.
+pub fn mentions_html(ty: &str) -> bool {
+    ty == "Html"
+        || list_element(ty).is_some_and(mentions_html)
+        || opt_element(ty).is_some_and(mentions_html)
+        || map_types(ty).is_some_and(|(_, v)| mentions_html(v))
+}
+
+/// Built-ins that need irq-web's native runtime (SQLite, Argon2, sessions).
+pub const NATIVE_INTRINSICS: &[&str] = &[
+    "query",
+    "query_one",
+    "query_opt",
+    "execute",
+    "insert",
+    "hash_password",
+    "verify_password",
+    "start_session",
+    "end_session",
+    "http_get",
+    "http_post",
+];
+
+/// Database built-ins: `(db, "literal SQL", [params])`.
+pub const DB_INTRINSICS: &[&str] = &["query", "query_one", "query_opt", "execute", "insert"];
+
+/// Database built-ins whose result type comes from the context (rows).
+pub fn is_db_query(name: &str) -> bool {
+    matches!(name, "query" | "query_one" | "query_opt")
+}
+
 /// Capability types: granted by the host, never built, stored or compared.
-pub const CAPABILITIES: &[&str] = &["Dir", "Stdout", "Stderr", "Stdin", "Env", "Clock"];
+pub const CAPABILITIES: &[&str] = &[
+    "Dir",
+    "Stdout",
+    "Stderr",
+    "Stdin",
+    "Env",
+    "Clock",
+    "Db",
+    "CurrentUser",
+    "Secrets",
+    "Http",
+    "Uploads",
+];
 
 pub fn is_capability(ty: &str) -> bool {
     CAPABILITIES.contains(&ty)
@@ -444,12 +857,16 @@ pub const BUILTIN_ERROR_TAGS: &[&str] = &[
     "InvalidPath",
     "InvalidData",
     "IoError",
+    "DbError",
+    "HttpError",
 ];
 
 /// Resources a function may declare in `reads:`.
-pub const READ_RESOURCES: &[&str] = &["clock", "env", "fs", "io"];
+pub const READ_RESOURCES: &[&str] = &[
+    "clock", "db", "env", "fs", "io", "net", "secrets", "uploads",
+];
 /// Resources a function may declare in `writes:`.
-pub const WRITE_RESOURCES: &[&str] = &["fs", "io"];
+pub const WRITE_RESOURCES: &[&str] = &["db", "fs", "io", "net", "uploads"];
 
 /// Effects of an intrinsic: `(reads, writes)` resources.
 pub fn intrinsic_effects(name: &str) -> (&'static [&'static str], &'static [&'static str]) {
@@ -459,7 +876,14 @@ pub fn intrinsic_effects(name: &str) -> (&'static [&'static str], &'static [&'st
         "print" => (&[], &["io"]),
         "read_line" | "read_all" => (&["io"], &[]),
         "env_var" => (&["env"], &[]),
+        "read_secret" => (&["secrets"], &[]),
+        "http_get" => (&["net"], &[]),
+        "http_post" => (&[], &["net"]),
         "now_ms" => (&["clock"], &[]),
+        "query" | "query_one" | "query_opt" => (&["db"], &[]),
+        "execute" | "insert" | "start_session" | "end_session" => (&[], &["db"]),
+        "download" => (&["uploads"], &[]),
+        "save_upload" | "delete_upload" => (&[], &["uploads"]),
         _ => (&[], &[]),
     }
 }

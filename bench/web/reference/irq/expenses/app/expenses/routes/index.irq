@@ -1,0 +1,20 @@
+pub struct Payload
+  amount: i64
+  category: str
+
+# GET /expenses: the caller's expenses.
+pub fn get(user: CurrentUser, db: Db) -> list<Expense> | err(DbError)
+  auth: user
+  reads: db
+  body:
+    let found: list<Expense> = try mine(db, user_id(user))
+    return ok(found)
+
+# POST /expenses
+pub fn post(payload: Payload, user: CurrentUser, db: Db) -> Expense | err(InvalidAmount, InvalidCategory, DbError)
+  auth: user
+  writes: db
+  body:
+    let e: Entry = try entry(payload.amount, payload.category)
+    let created: Expense = try record(db, user_id(user), e)
+    return ok(created)

@@ -1,0 +1,10 @@
+pub struct Path
+  id: i64
+
+# DELETE /entries/:id, for the admin.
+pub fn delete(path: Path, db: Db) -> () | err(NotFound, DbError)
+  auth: role(admin)
+  writes: db
+  body:
+    try remove_entry(db, path.id)
+    return ok(())

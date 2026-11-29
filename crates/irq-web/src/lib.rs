@@ -17,6 +17,19 @@
 
 #![forbid(unsafe_code)]
 
+pub mod audit;
+mod database;
+#[allow(non_camel_case_types, dead_code, clippy::all)]
+mod db_runtime;
+pub mod dev;
+mod map;
+pub mod openapi;
+pub mod scaffold;
+pub mod statics;
+pub mod testing;
+pub use map::{explain_json, map_json};
+#[allow(non_camel_case_types, dead_code, clippy::all)]
+mod http_runtime;
 mod server;
 
 use irq_ast::{EnumDef, Module, Variant};
@@ -28,6 +41,8 @@ pub use server::emit_server;
 
 pub const METHODS: &[&str] = &["get", "post", "put", "patch", "delete"];
 const MAX_FILES: usize = 1024;
+/// The folder of pure types and rules every feature may use.
+const SHARED: &str = "shared";
 const MAX_FILE_BYTES: u64 = 1_048_576;
 
 /// A problem in a web app: a file (relative to the app root), an optional line
@@ -62,9 +77,9 @@ pub enum Input {
     Path(Vec<(String, String)>),
     /// `query: Query` — fields filled from the query string.
     Query(Vec<(String, String)>),
-    /// `payload: Payload` — the request body, decoded as JSON. (`body` is a
-    /// reserved word: the `body:` section.)
-    Payload,
+    /// `payload: Payload` — the request body, decoded as JSON; its fields.
+    /// (`body` is a reserved word: the `body:` section.)
+    Payload(Vec<(String, String)>),
     /// A capability granted by the runtime (`Clock`, `Env`).
     Capability(String),
 }
@@ -86,6 +101,18 @@ pub struct Route {
     /// IRQ success type; `()` answers 204.
     pub output: String,
     pub errors: Vec<String>,
+    /// Declares `writes: db`: its transaction takes the write lock at once.
+    pub writes_db: bool,
+    /// `none`, `user` or `role(name)`.
+    pub auth: String,
+}
+
+impl Route {
+    pub fn uses_db(&self) -> bool {
+        self.inputs
+            .iter()
+            .any(|(_, i)| *i == Input::Capability("Db".into()))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -104,28 +131,164 @@ pub struct WebApp {
     pub port: u16,
     pub features: Vec<Feature>,
     pub routes: Vec<Route>,
+    /// The SQLite file, relative to where the server runs (`[database] path`).
+    pub database: String,
+    /// `db/migrations/*.sql`, in order.
+    pub migrations: Vec<Migration>,
+    /// `[secrets] names`: the only secrets the app may read.
+    pub secrets: Vec<String>,
+    /// The other `[web]` settings.
+    pub web: WebSettings,
+    /// `[http] allow`: the only hosts `http_get`/`http_post` may reach.
+    pub http: Vec<String>,
+    /// For `engine = "postgres"`: the environment variable that holds the URL.
+    pub postgres: Option<String>,
+    /// The files of `static/`, served at `/static/...`.
+    pub statics: Vec<statics::StaticFile>,
+    /// `[uploads]`: where files sent with forms are kept, and which.
+    pub uploads: UploadSettings,
+}
+
+/// `[uploads]` in irq.toml.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UploadSettings {
+    /// The folder (relative to where the server runs; to the app with `irq web dev`).
+    pub dir: String,
+    /// The largest request with files, in bytes.
+    pub max_bytes: usize,
+    /// Content types a file may have, read from its content.
+    pub types: Vec<String>,
+}
+
+/// File types `[uploads] types` may list (see `__rt_sniff`).
+pub const UPLOAD_TYPES: &[&str] = &[
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "application/pdf",
+    "text/plain",
+];
+
+impl Default for UploadSettings {
+    fn default() -> Self {
+        UploadSettings {
+            dir: "data/uploads".into(),
+            max_bytes: 10 * 1024 * 1024,
+            types: UPLOAD_TYPES[..4].iter().map(|t| t.to_string()).collect(),
+        }
+    }
+}
+
+/// One file of `db/migrations/`: `NNNN_<feature>_<what>.sql`. The feature owns
+/// the tables the migration creates.
+#[derive(Debug, Clone)]
+pub struct Migration {
+    pub name: String,
+    pub file: PathBuf,
+    pub feature: String,
+    pub sql: String,
 }
 
 // ------------------------------------------------------------------ manifest
 
-/// `[package]` with `name`, and an optional `[web]` with `port`. Anything else is
-/// rejected, not ignored.
-fn parse_manifest(text: &str) -> Result<(String, u16), String> {
+/// What `irq.toml` says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Manifest {
+    name: String,
+    port: u16,
+    database: Option<String>,
+    secrets: Vec<String>,
+    web: WebSettings,
+    http: Vec<String>,
+    postgres: Option<String>,
+    uploads: UploadSettings,
+}
+
+/// `[web]` settings past the port. The defaults are the safe ones; `irq web
+/// audit` lists any that is raised.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebSettings {
+    pub max_body_bytes: usize,
+    pub timeout_ms: u64,
+    pub max_connections: usize,
+    /// Origins allowed to call the API from a browser, exactly (`https://app.example`).
+    pub cors: Vec<String>,
+}
+
+impl Default for WebSettings {
+    fn default() -> Self {
+        WebSettings {
+            max_body_bytes: 1024 * 1024,
+            timeout_ms: 10_000,
+            max_connections: 256,
+            cors: Vec::new(),
+        }
+    }
+}
+
+/// `["a", "b"]` on one line.
+fn string_list(value: &str) -> Option<Vec<String>> {
+    let inner = value.strip_prefix('[')?.strip_suffix(']')?;
+    inner
+        .split(',')
+        .map(str::trim)
+        .filter(|i| !i.is_empty())
+        .map(|item| {
+            item.strip_prefix('"')
+                .and_then(|v| v.strip_suffix('"'))
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
+/// `https://host` or `http://host:port`: a scheme and a host, nothing else.
+fn origin_ok(origin: &str) -> bool {
+    let Some(rest) = origin
+        .strip_prefix("https://")
+        .or_else(|| origin.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let (host, port) = rest.split_once(':').unwrap_or((rest, ""));
+    !host.is_empty()
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+        && (port.is_empty() || port.parse::<u16>().is_ok_and(|p| p > 0))
+}
+
+/// `[package]` with `name`, an optional `[web]` with `port`, and an optional
+/// `[database]` with `path`. Anything else is rejected, not ignored.
+fn parse_manifest(text: &str) -> Result<Manifest, String> {
     let mut table = "";
     let mut name = None;
     let mut port = 8080u16;
+    let mut database = None;
+    let mut postgres: Option<String> = None;
+    let mut url_secret: Option<String> = None;
+    let mut secrets: Vec<String> = Vec::new();
+    let mut web = WebSettings::default();
+    let mut http: Vec<String> = Vec::new();
+    let mut uploads = UploadSettings::default();
+    let number = |value: &str, key: &str, low: u64, high: u64| -> Result<u64, String> {
+        value
+            .parse::<u64>()
+            .ok()
+            .filter(|n| (low..=high).contains(n))
+            .ok_or_else(|| format!("`{key}` must be a number from {low} to {high}"))
+    };
     for (index, raw) in text.lines().enumerate() {
         let line = raw.trim();
         let at = index + 1;
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if line == "[package]" || line == "[web]" {
-            table = if line == "[package]" {
-                "package"
-            } else {
-                "web"
-            };
+        if let Some(t) = ["package", "web", "database", "secrets", "http", "uploads"]
+            .into_iter()
+            .find(|t| line == format!("[{t}]"))
+        {
+            table = t;
             continue;
         }
         let Some((key, value)) = line.split_once('=') else {
@@ -147,6 +310,135 @@ fn parse_manifest(text: &str) -> Result<(String, u16), String> {
                     })?;
                 name = Some(v.to_owned());
             }
+            ("database", "engine") => match value {
+                "\"sqlite\"" => {}
+                "\"postgres\"" => {
+                    postgres.get_or_insert_with(String::new);
+                }
+                _ => {
+                    return Err(format!(
+                        "irq.toml line {at}: `engine` is \"sqlite\" (the default) or \"postgres\""
+                    ));
+                }
+            },
+            ("database", "url_secret") => {
+                let v = value
+                    .strip_prefix('"')
+                    .and_then(|v| v.strip_suffix('"'))
+                    .filter(|v| {
+                        v.starts_with(|c: char| c.is_ascii_uppercase())
+                            && v.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+                    })
+                    .ok_or_else(|| {
+                        format!(
+                            "irq.toml line {at}: `url_secret` names the environment variable that holds the URL, such as \"DATABASE_URL\" (never the URL itself)"
+                        )
+                    })?;
+                url_secret = Some(v.to_owned());
+            }
+            ("database", "path") => {
+                let v = value
+                    .strip_prefix('"')
+                    .and_then(|v| v.strip_suffix('"'))
+                    .filter(|v| !v.is_empty() && !v.contains(['"', '\\']))
+                    .ok_or_else(|| {
+                        format!("irq.toml line {at}: `path` must be a quoted file path")
+                    })?;
+                database = Some(v.to_owned());
+            }
+            ("secrets", "names") => {
+                let inner = value
+                    .strip_prefix('[')
+                    .and_then(|v| v.strip_suffix(']'))
+                    .ok_or_else(|| {
+                        format!("irq.toml line {at}: `names` is a list: [\"API_KEY\", ...]")
+                    })?;
+                for item in inner.split(',').map(str::trim).filter(|i| !i.is_empty()) {
+                    let name = item
+                        .strip_prefix('"')
+                        .and_then(|v| v.strip_suffix('"'))
+                        .filter(|v| {
+                            v.starts_with(|c: char| c.is_ascii_uppercase())
+                                && v.chars().all(|c| {
+                                    c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'
+                                })
+                        })
+                        .ok_or_else(|| {
+                            format!(
+                                "irq.toml line {at}: {item}: a secret is named like an environment variable, `\"API_KEY\"`"
+                            )
+                        })?;
+                    if secrets.iter().any(|s| s == name) {
+                        return Err(format!("irq.toml line {at}: secret {name} is listed twice"));
+                    }
+                    secrets.push(name.to_owned());
+                }
+            }
+            ("http", "allow") => {
+                let hosts = string_list(value).ok_or_else(|| {
+                    format!("irq.toml line {at}: `allow` is a list: [\"api.example.com\"]")
+                })?;
+                if let Some(bad) = hosts.iter().find(|h| !origin_ok(&format!("https://{h}"))) {
+                    return Err(format!(
+                        "irq.toml line {at}: {bad:?}: list hosts exactly, such as \"api.example.com\" or \"localhost:8080\" (no scheme, no `*`, no path)"
+                    ));
+                }
+                http = hosts.iter().map(|h| h.to_ascii_lowercase()).collect();
+            }
+            ("uploads", "dir") => {
+                uploads.dir = value
+                    .strip_prefix('"')
+                    .and_then(|v| v.strip_suffix('"'))
+                    .filter(|v| !v.is_empty() && !v.contains(['"', '\\']))
+                    .ok_or_else(|| {
+                        format!("irq.toml line {at}: `dir` must be a quoted folder path")
+                    })?
+                    .to_owned();
+            }
+            ("uploads", "max_bytes") => {
+                uploads.max_bytes = number(value, key, 1, 1024 * 1024 * 1024)
+                    .map_err(|m| format!("irq.toml line {at}: {m}"))?
+                    as usize;
+            }
+            ("uploads", "types") => {
+                let types = string_list(value).ok_or_else(|| {
+                    format!(
+                        "irq.toml line {at}: `types` is a list: [\"image/png\", \"image/jpeg\"]"
+                    )
+                })?;
+                if let Some(bad) = types.iter().find(|t| !UPLOAD_TYPES.contains(&t.as_str())) {
+                    return Err(format!(
+                        "irq.toml line {at}: {bad:?} is not a type uploads can have; the types are {}",
+                        UPLOAD_TYPES.join(", ")
+                    ));
+                }
+                uploads.types = types;
+            }
+            ("web", "max_body_bytes") => {
+                web.max_body_bytes = number(value, key, 1, 64 * 1024 * 1024)
+                    .map_err(|m| format!("irq.toml line {at}: {m}"))?
+                    as usize;
+            }
+            ("web", "timeout_ms") => {
+                web.timeout_ms = number(value, key, 100, 300_000)
+                    .map_err(|m| format!("irq.toml line {at}: {m}"))?;
+            }
+            ("web", "max_connections") => {
+                web.max_connections = number(value, key, 1, 65_535)
+                    .map_err(|m| format!("irq.toml line {at}: {m}"))?
+                    as usize;
+            }
+            ("web", "cors") => {
+                let origins = string_list(value).ok_or_else(|| {
+                    format!("irq.toml line {at}: `cors` is a list: [\"https://app.example\"]")
+                })?;
+                if let Some(bad) = origins.iter().find(|o| !origin_ok(o)) {
+                    return Err(format!(
+                        "irq.toml line {at}: {bad:?}: an origin is a scheme and a host, such as \"https://app.example\" (no `*`, no path)"
+                    ));
+                }
+                web.cors = origins;
+            }
             ("web", "port") => {
                 port = value
                     .parse()
@@ -159,12 +451,60 @@ fn parse_manifest(text: &str) -> Result<(String, u16), String> {
             }
         }
     }
-    Ok((name.ok_or("irq.toml needs `[package]` with `name`")?, port))
+    let postgres = match (postgres, url_secret) {
+        (None, None) => None,
+        (Some(_), Some(secret)) if database.is_none() => Some(secret),
+        (Some(_), Some(_)) => {
+            return Err(
+                "irq.toml: a PostgreSQL database has no `path`; its address comes from `url_secret`"
+                    .into(),
+            );
+        }
+        (Some(_), None) => {
+            return Err(
+                "irq.toml: engine = \"postgres\" needs url_secret = \"DATABASE_URL\" (the variable that holds the URL)"
+                    .into(),
+            );
+        }
+        (None, Some(_)) => {
+            return Err("irq.toml: `url_secret` is for engine = \"postgres\"".into());
+        }
+    };
+    Ok(Manifest {
+        name: name
+            .ok_or("irq.toml needs `[package]` with `name`")?
+            .to_owned(),
+        port,
+        database,
+        secrets,
+        web,
+        http,
+        postgres,
+        uploads,
+    })
 }
 
 // ----------------------------------------------------------------- discovery
 
+thread_local! {
+    /// Editor buffers that replace files on disk (`load_with`).
+    static OVERLAY: std::cell::RefCell<BTreeMap<PathBuf, String>> =
+        const { std::cell::RefCell::new(BTreeMap::new()) };
+}
+
+/// Like [`load`], but the given files (relative to the app) are read from the
+/// given texts instead of the disk: an editor's unsaved buffers.
+pub fn load_with(root: &Path, buffers: &[(PathBuf, String)]) -> Result<WebApp, Vec<WebDiagnostic>> {
+    OVERLAY.with(|o| *o.borrow_mut() = buffers.iter().cloned().collect());
+    let result = load(root);
+    OVERLAY.with(|o| o.borrow_mut().clear());
+    result
+}
+
 fn read(root: &Path, relative: &Path) -> Result<String, WebDiagnostic> {
+    if let Some(text) = OVERLAY.with(|o| o.borrow().get(relative).cloned()) {
+        return Ok(text.replace("\r\n", "\n"));
+    }
     let full = root.join(relative);
     let meta = std::fs::symlink_metadata(&full).map_err(|e| {
         WebDiagnostic::web(Some(relative.to_owned()), None, format!("cannot read: {e}"))
@@ -316,7 +656,16 @@ fn type_is(ty: &str, allowed: &[&str]) -> bool {
 /// Loads, builds and checks the app at `root`. All problems are returned together.
 pub fn load(root: &Path) -> Result<WebApp, Vec<WebDiagnostic>> {
     let manifest = read(root, Path::new("irq.toml")).map_err(|e| vec![e])?;
-    let (name, port) = parse_manifest(&manifest)
+    let Manifest {
+        name,
+        port,
+        database,
+        secrets,
+        web,
+        http,
+        postgres,
+        uploads,
+    } = parse_manifest(&manifest)
         .map_err(|m| vec![WebDiagnostic::web(Some("irq.toml".into()), None, m)])?;
     let app_dir = Path::new("app");
     let mut feature_names: Vec<String> = std::fs::read_dir(root.join(app_dir))
@@ -337,19 +686,19 @@ pub fn load(root: &Path) -> Result<WebApp, Vec<WebDiagnostic>> {
     let mut routes = Vec::new();
     for feature in &feature_names {
         let dir = app_dir.join(feature);
+        if feature == "static" {
+            problems.push(WebDiagnostic::web(
+                Some(dir.clone()),
+                None,
+                "`/static/...` is the app's static/ folder; name this feature otherwise".into(),
+            ));
+            continue;
+        }
         if !is_ident(feature) {
             problems.push(WebDiagnostic::web(
                 Some(dir.clone()),
                 None,
                 format!("feature folder `{feature}`: use snake_case (lowercase, digits, `_`)"),
-            ));
-            continue;
-        }
-        if feature == "shared" {
-            problems.push(WebDiagnostic::web(
-                Some(dir.clone()),
-                None,
-                "`app/shared/` is not supported yet (phase W2.2); keep shared types in a feature for now".into(),
             ));
             continue;
         }
@@ -367,6 +716,16 @@ pub fn load(root: &Path) -> Result<WebApp, Vec<WebDiagnostic>> {
         if let Ok(entries) = std::fs::read_dir(root.join(&dir)) {
             for entry in entries.filter_map(Result::ok) {
                 let file = entry.file_name().to_string_lossy().into_owned();
+                if feature.name == SHARED {
+                    if file != "model.irq" {
+                        problems.push(WebDiagnostic::web(
+                            Some(dir.join(&file)),
+                            None,
+                            "app/shared/ holds only model.irq: pure types and rules that features share".into(),
+                        ));
+                    }
+                    continue;
+                }
                 let allowed = matches!(
                     file.as_str(),
                     "model.irq" | "service.irq" | "errors.irq" | "routes" | "tests.http.toml"
@@ -381,6 +740,7 @@ pub fn load(root: &Path) -> Result<WebApp, Vec<WebDiagnostic>> {
             }
         }
     }
+    check_shared_and_root(&features, &mut problems);
     if !problems.is_empty() {
         return Err(problems);
     }
@@ -409,16 +769,206 @@ pub fn load(root: &Path) -> Result<WebApp, Vec<WebDiagnostic>> {
         }
     }
     check_features(&features, &mut problems);
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+    // A literal segment wins over a parameter in the same place: `/tasks/all`
+    // is not `/tasks/:id`. Otherwise the order is the files' order.
+    routes.sort_by_key(|r| {
+        r.segments
+            .iter()
+            .map(|s| u8::from(s.is_err()))
+            .collect::<Vec<_>>()
+    });
+    let names: Vec<String> = features.iter().map(|f| f.name.clone()).collect();
+    let migrations = database::load_migrations(root, &names)?;
+    let statics = statics::load(root)?;
+    let app = WebApp {
+        root: root.to_owned(),
+        database: database.unwrap_or_else(|| format!("data/{name}.db")),
+        name,
+        port,
+        features,
+        routes,
+        migrations,
+        secrets,
+        web,
+        http,
+        postgres,
+        statics,
+        uploads,
+    };
+    // Every SQL literal, prepared against the schema the migrations build.
+    let schema = database::build_schema(&app.migrations)?;
+    if app.postgres.is_some() {
+        database::check_portable(&app.migrations)?;
+    }
+    let modules = lower(&app).map_err(|m| vec![WebDiagnostic::web(None, None, m)])?;
+    let mut problems = database::check_sql(&app, &modules, &schema);
+    problems.extend(check_secrets(&app, &modules));
+    problems.extend(check_hosts(&app, &modules));
+    problems.extend(statics::check_references(&app, &modules));
     if problems.is_empty() {
-        Ok(WebApp {
-            root: root.to_owned(),
-            name,
-            port,
-            features,
-            routes,
-        })
+        Ok(app)
     } else {
         Err(problems)
+    }
+}
+
+/// The literal start of a URL expression (`"https://api.x/" + id` gives
+/// `https://api.x/`), if the expression starts with one.
+pub(crate) fn url_prefix(e: &irq_hir::Expression) -> Option<&str> {
+    match &e.kind {
+        irq_hir::ExpressionKind::String(s) => Some(s),
+        irq_hir::ExpressionKind::Binary { left, .. } => url_prefix(left),
+        _ => None,
+    }
+}
+
+/// The host a literal URL start names, when the start includes the whole
+/// authority (`https://api.x/...`, or the whole literal URL).
+pub(crate) fn literal_authority(e: &irq_hir::Expression) -> Option<Result<String, String>> {
+    let prefix = url_prefix(e)?;
+    let whole = matches!(e.kind, irq_hir::ExpressionKind::String(_));
+    let rest = prefix.split_once("://").map_or(prefix, |(_, r)| r);
+    if !whole && !rest.contains(['/', '?', '#']) {
+        return None; // the host is not known until run time
+    }
+    Some(db_runtime::__rt_url_authority(prefix))
+}
+
+/// Every URL that starts with a literal reaches a host listed in `[http] allow`.
+fn check_hosts(app: &WebApp, modules: &[irq_hir::Module]) -> Vec<WebDiagnostic> {
+    let mut problems = Vec::new();
+    for (index, feature) in app.features.iter().enumerate() {
+        for f in &modules[index].functions {
+            let file = feature
+                .origins
+                .get(&f.name)
+                .cloned()
+                .unwrap_or_else(|| Path::new("app").join(&feature.name));
+            irq_hir::visit_expressions(f, &mut |e| {
+                let irq_hir::ExpressionKind::Intrinsic { name, args, .. } = &e.kind else {
+                    return;
+                };
+                if name != "http_get" && name != "http_post" {
+                    return;
+                }
+                let line =
+                    url_prefix(&args[1]).and_then(|p| database::line_of(&app.root, &file, p));
+                match literal_authority(&args[1]) {
+                    Some(Err(m)) => problems.push(WebDiagnostic::web(Some(file.clone()), line, m)),
+                    Some(Ok(host)) if !app.http.contains(&host) => {
+                        problems.push(WebDiagnostic::web(
+                            Some(file.clone()),
+                            line,
+                            format!(
+                                "{host} is not in irq.toml; list every host the app calls: [http] allow = [{host:?}]"
+                            ),
+                        ));
+                    }
+                    _ => {}
+                }
+            });
+        }
+    }
+    problems
+}
+
+/// Every `read_secret(s, "NAME")` names a secret listed in `[secrets] names`.
+fn check_secrets(app: &WebApp, modules: &[irq_hir::Module]) -> Vec<WebDiagnostic> {
+    let mut problems = Vec::new();
+    for (index, feature) in app.features.iter().enumerate() {
+        for f in &modules[index].functions {
+            let file = feature
+                .origins
+                .get(&f.name)
+                .cloned()
+                .unwrap_or_else(|| Path::new("app").join(&feature.name));
+            irq_hir::visit_expressions(f, &mut |e| {
+                if let irq_hir::ExpressionKind::Intrinsic { name, args, .. } = &e.kind
+                    && name == "read_secret"
+                    && let irq_hir::ExpressionKind::String(secret) = &args[1].kind
+                    && !app.secrets.contains(secret)
+                {
+                    problems.push(WebDiagnostic::web(
+                        Some(file.clone()),
+                        database::line_of(&app.root, &file, secret),
+                        format!(
+                            "secret {secret:?} is not in irq.toml; list every secret the app reads: [secrets] names = [{secret:?}]"
+                        ),
+                    ));
+                }
+            });
+        }
+    }
+    problems
+}
+
+/// `app/shared/` is pure and stands alone; every `model.irq` is pure;
+/// `app/root/` is used by no one.
+fn check_shared_and_root(features: &[Feature], problems: &mut Vec<WebDiagnostic>) {
+    for f in features {
+        for u in &f.module.uses {
+            if u.module == "root" {
+                problems.push(WebDiagnostic::web(
+                    Some(Path::new("app").join(&f.name)),
+                    Some(u.line),
+                    "`root` holds the app's own routes; no feature can use it".into(),
+                ));
+            }
+        }
+        // model.irq is pure in every feature: rules are data in, data out.
+        if f.name != SHARED {
+            let model = Path::new("app").join(&f.name).join("model.irq");
+            for function in &f.module.functions {
+                if f.origins.get(&function.name) != Some(&model) {
+                    continue;
+                }
+                let capability = function
+                    .parameters
+                    .iter()
+                    .any(|p| irq_ast::is_capability(&p.ty));
+                if !function.reads.is_empty() || !function.writes.is_empty() || capability {
+                    problems.push(WebDiagnostic::web(
+                        Some(model.clone()),
+                        Some(function.line),
+                        format!(
+                            "`fn {}`: model.irq holds pure rules (no capabilities, no effects); move it to service.irq",
+                            function.name
+                        ),
+                    ));
+                }
+            }
+            continue;
+        }
+        let file = Path::new("app").join(SHARED).join("model.irq");
+        for u in &f.module.uses {
+            problems.push(WebDiagnostic::web(
+                Some(file.clone()),
+                Some(u.line),
+                format!(
+                    "`use {}`: shared code uses no feature (features use shared, not the other way)",
+                    u.module
+                ),
+            ));
+        }
+        for function in &f.module.functions {
+            let capability = function
+                .parameters
+                .iter()
+                .find(|p| irq_ast::is_capability(&p.ty));
+            if !function.reads.is_empty() || !function.writes.is_empty() || capability.is_some() {
+                problems.push(WebDiagnostic::web(
+                    Some(file.clone()),
+                    Some(function.line),
+                    format!(
+                        "`fn {}`: shared code is pure: no capabilities and `reads: none`, `writes: none`",
+                        function.name
+                    ),
+                ));
+            }
+        }
     }
 }
 
@@ -435,6 +985,7 @@ fn build_feature(
         structs: Vec::new(),
         enums: Vec::new(),
         functions: Vec::new(),
+        tests: Vec::new(),
     };
     let mut origins = BTreeMap::new();
     let parse_file = |relative: &Path, problems: &mut Vec<WebDiagnostic>| -> Option<Module> {
@@ -478,13 +1029,32 @@ fn build_feature(
             origins.insert(f.name.clone(), relative.to_owned());
             merged.functions.push(f);
         }
+        for t in module.tests {
+            origins.insert(
+                irq_ast::test_function_name(merged.tests.len()),
+                relative.to_owned(),
+            );
+            merged.tests.push(t);
+        }
     };
     for file in ["model.irq", "service.irq", "errors.irq"] {
         let relative = dir.join(file);
         if !root.join(&relative).exists() {
             continue;
         }
-        if let Some(module) = parse_file(&relative, &mut problems) {
+        if let Some(mut module) = parse_file(&relative, &mut problems) {
+            for f in &mut module.functions {
+                if f.auth.take().is_some() {
+                    problems.push(WebDiagnostic::web(
+                        Some(relative.clone()),
+                        Some(f.line),
+                        format!(
+                            "`fn {}`: `auth:` belongs on routes (app/<feature>/routes/); this function is reached only through them",
+                            f.name
+                        ),
+                    ));
+                }
+            }
             let allowed_here = |what: &str| -> Option<String> {
                 match (file, what) {
                     ("errors.irq", "struct") | ("errors.irq", "enum") => {
@@ -538,6 +1108,13 @@ fn build_feature(
         let Some(mut module) = parse_file(relative, &mut problems) else {
             continue;
         };
+        if let Some(t) = module.tests.first() {
+            problems.push(WebDiagnostic::web(
+                Some(relative.clone()),
+                Some(t.line),
+                "tests go in model.irq or service.irq, next to what they check; test routes with tests.http.toml".into(),
+            ));
+        }
         for f in &module.functions {
             if !METHODS.contains(&f.name.as_str()) {
                 problems.push(WebDiagnostic::web(
@@ -555,6 +1132,15 @@ fn build_feature(
                     format!(
                         "`fn {}` answers HTTP requests: write `pub fn {}`",
                         f.name, f.name
+                    ),
+                ));
+            } else if f.auth.is_none() {
+                problems.push(WebDiagnostic::web(
+                    Some(relative.clone()),
+                    Some(f.line),
+                    format!(
+                        "`fn {}`: every route says who may call it: add `auth: none` (public), `auth: user` or `auth: role(name)` before the other sections",
+                        f.name
                     ),
                 ));
             }
@@ -587,7 +1173,8 @@ fn build_feature(
         }
         let path_struct = module.structs.iter().find(|s| s.name == "Path").cloned();
         let query_struct = module.structs.iter().find(|s| s.name == "Query").cloned();
-        let has_payload = module.structs.iter().any(|s| s.name == "Payload");
+        let payload_struct = module.structs.iter().find(|s| s.name == "Payload").cloned();
+        let has_payload = payload_struct.is_some();
         let path = {
             let mut p = String::new();
             for s in &segments {
@@ -667,7 +1254,10 @@ fn build_feature(
             .filter(|f| METHODS.contains(&f.name.as_str()))
         {
             let mut inputs = Vec::new();
-            let order = ["path", "query", "payload", "clock", "env"];
+            let order = [
+                "path", "query", "payload", "user", "clock", "env", "secrets", "http", "uploads",
+                "db",
+            ];
             let mut last = 0;
             for p in &f.parameters {
                 let (expected_ty, input) = match p.name.as_str() {
@@ -699,15 +1289,33 @@ fn build_feature(
                                 .unwrap_or_default(),
                         ),
                     ),
-                    "payload" => ("Payload", Input::Payload),
+                    "payload" => (
+                        "Payload",
+                        Input::Payload(
+                            payload_struct
+                                .as_ref()
+                                .map(|s| {
+                                    s.fields
+                                        .iter()
+                                        .map(|x| (x.name.clone(), x.ty.clone()))
+                                        .collect()
+                                })
+                                .unwrap_or_default(),
+                        ),
+                    ),
                     "clock" => ("Clock", Input::Capability("Clock".into())),
                     "env" => ("Env", Input::Capability("Env".into())),
+                    "db" => ("Db", Input::Capability("Db".into())),
+                    "secrets" => ("Secrets", Input::Capability("Secrets".into())),
+                    "http" => ("Http", Input::Capability("Http".into())),
+                    "uploads" => ("Uploads", Input::Capability("Uploads".into())),
+                    "user" => ("CurrentUser", Input::Capability("CurrentUser".into())),
                     other => {
                         problems.push(WebDiagnostic::web(
                             Some(relative.clone()),
                             Some(f.line),
                             format!(
-                                "`{}` parameter `{other}`: a route takes `path: Path`, `query: Query`, `payload: Payload`, `clock: Clock` and `env: Env`, in that order",
+                                "`{}` parameter `{other}`: a route takes `path: Path`, `query: Query`, `payload: Payload`, `user: CurrentUser`, `clock: Clock`, `env: Env`, `secrets: Secrets`, `http: Http`, `uploads: Uploads` and `db: Db`, in that order",
                                 f.name
                             ),
                         ));
@@ -720,7 +1328,7 @@ fn build_feature(
                         Some(relative.clone()),
                         Some(f.line),
                         format!(
-                            "`{}`: parameters go in the order path, query, payload, clock, env",
+                            "`{}`: parameters go in the order path, query, payload, user, clock, env, secrets, http, uploads, db",
                             f.name
                         ),
                     ));
@@ -748,6 +1356,16 @@ fn build_feature(
                         Some(relative.clone()),
                         Some(f.line),
                         "declare `struct Payload` with the request body's fields".into(),
+                    ));
+                }
+                if p.name == "user" && f.auth.as_deref() == Some("none") {
+                    problems.push(WebDiagnostic::web(
+                        Some(relative.clone()),
+                        Some(f.line),
+                        format!(
+                            "`{}` is public (`auth: none`), so there is no user: use `auth: user` to take `user: CurrentUser`",
+                            f.name
+                        ),
                     ));
                 }
                 if p.name == "query" && query_struct.is_none() {
@@ -780,7 +1398,13 @@ fn build_feature(
                 inputs,
                 output: f.return_type.clone(),
                 errors: f.errors.clone(),
+                writes_db: f.writes.iter().any(|w| w == "db"),
+                auth: f.auth.clone().unwrap_or_else(|| "none".into()),
             });
+        }
+        // `auth:` is the framework's; the language checker does not know it.
+        for f in &mut module.functions {
+            f.auth = None;
         }
         mangle_route_file(&mut module, index);
         add(module, relative, &mut merged);
@@ -922,6 +1546,15 @@ fn check_features(features: &[Feature], problems: &mut Vec<WebDiagnostic>) {
                     file: Some(
                         f.origins
                             .get(&e.function)
+                            .or_else(|| {
+                                // A test is named as written: `test "..."`.
+                                let index = f
+                                    .module
+                                    .tests
+                                    .iter()
+                                    .position(|t| format!("test {:?}", t.name) == e.function)?;
+                                f.origins.get(&irq_ast::test_function_name(index))
+                            })
                             .cloned()
                             .unwrap_or_else(|| Path::new("app").join(&f.name))
                             .into(),
@@ -957,6 +1590,65 @@ pub fn lower(app: &WebApp) -> Result<Vec<irq_hir::Module>, String> {
         .collect()
 }
 
+/// One IRQ test of an app: which feature module runs it, and where it is written.
+#[derive(Debug, Clone)]
+pub struct AppTest {
+    pub feature: usize,
+    pub name: String,
+    pub function: String,
+    pub file: PathBuf,
+    pub line: usize,
+    /// `db: fresh`: run with `testing::run_db_test`.
+    pub fresh_db: bool,
+}
+
+/// Lowers every feature with its tests as functions, for `irq web test`.
+pub fn lower_with_tests(app: &WebApp) -> Result<(Vec<irq_hir::Module>, Vec<AppTest>), String> {
+    let interfaces: Vec<irq_ast::Interface> = app
+        .features
+        .iter()
+        .map(|f| irq_ast::interface(&f.module))
+        .collect();
+    let mut modules = Vec::new();
+    let mut tests = Vec::new();
+    for (index, f) in app.features.iter().enumerate() {
+        let imports: Vec<irq_ast::Interface> = interfaces
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != index)
+            .map(|(_, iface)| iface.clone())
+            .collect();
+        let (module, names) =
+            irq_hir::lower_with_tests(&f.module, &imports).map_err(|e| e.to_string())?;
+        for ((name, function), test) in names.into_iter().zip(&f.module.tests) {
+            tests.push(AppTest {
+                feature: index,
+                file: f
+                    .origins
+                    .get(&function)
+                    .cloned()
+                    .unwrap_or_else(|| Path::new("app").join(&f.name)),
+                name,
+                function,
+                line: test.line,
+                fresh_db: test.fresh_db,
+            });
+        }
+        modules.push(module);
+    }
+    Ok((modules, tests))
+}
+
+/// Whether the app needs irq-web's native runtime (SQLite, Argon2, sessions):
+/// a database, a password or session built-in, or a route that is not public.
+/// Such an app is built with cargo.
+pub fn needs_native(app: &WebApp, modules: &[irq_hir::Module]) -> bool {
+    irq_codegen_rust::needs_database(modules)
+        || !app.migrations.is_empty()
+        || app.postgres.is_some()
+        || app.routes.iter().any(|r| r.auth != "none")
+}
+
 /// The route table as JSON (`irq web routes`).
 pub fn routes_json(app: &WebApp) -> String {
     let rows: Vec<String> = app
@@ -973,7 +1665,7 @@ pub fn routes_json(app: &WebApp) -> String {
                             .map(|(n, t)| format!("{n}: {t}"))
                             .collect::<Vec<_>>()
                             .join(", "),
-                        Input::Payload => "Payload".into(),
+                        Input::Payload(_) => "Payload".into(),
                         Input::Capability(c) => c.clone(),
                     };
                     format!("{name:?}:{detail:?}")
@@ -1004,18 +1696,104 @@ mod tests {
     use super::*;
 
     #[test]
+    fn uploads_settings_are_checked() {
+        let parsed = parse_manifest(
+            "[package]\nname = \"a\"\n[uploads]\ndir = \"files\"\nmax_bytes = 2048\ntypes = [\"image/png\", \"application/pdf\"]\n",
+        )
+        .unwrap();
+        assert_eq!(
+            parsed.uploads,
+            UploadSettings {
+                dir: "files".into(),
+                max_bytes: 2048,
+                types: vec!["image/png".into(), "application/pdf".into()],
+            }
+        );
+        for bad in [
+            "types = [\"text/html\"]",
+            "types = [\"image/svg+xml\"]",
+            "max_bytes = 0",
+            "dir = \"\"",
+            "folder = \"x\"",
+        ] {
+            assert!(
+                parse_manifest(&format!("[package]\nname = \"a\"\n[uploads]\n{bad}\n")).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
     fn manifest_is_strict() {
+        let m = |name: &str, port, database: Option<&str>| Manifest {
+            name: name.into(),
+            port,
+            database: database.map(str::to_owned),
+            secrets: Vec::new(),
+            web: WebSettings::default(),
+            http: Vec::new(),
+            postgres: None,
+            uploads: UploadSettings::default(),
+        };
         assert_eq!(
             parse_manifest("[package]\nname = \"shop\"\n"),
-            Ok(("shop".into(), 8080))
+            Ok(m("shop", 8080, None))
         );
         assert_eq!(
             parse_manifest("[package]\nname = \"shop\"\n[web]\nport = 9000\n"),
-            Ok(("shop".into(), 9000))
+            Ok(m("shop", 9000, None))
+        );
+        assert_eq!(
+            parse_manifest("[package]\nname = \"shop\"\n[database]\npath = \"data/shop.db\"\n"),
+            Ok(m("shop", 8080, Some("data/shop.db")))
         );
         assert!(parse_manifest("[package]\nname = \"shop\"\nsources = []\n").is_err());
         assert!(parse_manifest("[web]\nport = 1\n").is_err());
         assert!(parse_manifest("[package]\nname = \"a\"\n[web]\nport = 70000\n").is_err());
+        let web = parse_manifest(
+            "[package]\nname = \"a\"\n[web]\nmax_body_bytes = 4096\ntimeout_ms = 2000\ncors = [\"https://app.example\", \"http://localhost:5173\"]\n",
+        )
+        .unwrap()
+        .web;
+        assert_eq!(
+            web,
+            WebSettings {
+                max_body_bytes: 4096,
+                timeout_ms: 2000,
+                max_connections: 256,
+                cors: vec!["https://app.example".into(), "http://localhost:5173".into()],
+            }
+        );
+        let pg = parse_manifest(
+            "[package]\nname = \"a\"\n[database]\nengine = \"postgres\"\nurl_secret = \"DATABASE_URL\"\n",
+        )
+        .unwrap();
+        assert_eq!(pg.postgres.as_deref(), Some("DATABASE_URL"));
+        for bad in [
+            "[database]\nengine = \"postgres\"\n",
+            "[database]\nengine = \"postgres\"\nurl_secret = \"postgres://u:p@h/db\"\n",
+            "[database]\nengine = \"postgres\"\nurl_secret = \"DATABASE_URL\"\npath = \"x.db\"\n",
+            "[database]\nurl_secret = \"DATABASE_URL\"\n",
+            "[database]\nengine = \"mysql\"\n",
+        ] {
+            assert!(
+                parse_manifest(&format!("[package]\nname = \"a\"\n{bad}")).is_err(),
+                "{bad}"
+            );
+        }
+        for bad in [
+            "max_body_bytes = 0",
+            "timeout_ms = 5",
+            "max_connections = 100000",
+            "cors = [\"*\"]",
+            "cors = [\"https://app.example/path\"]",
+            "cors = [\"app.example\"]",
+        ] {
+            assert!(
+                parse_manifest(&format!("[package]\nname = \"a\"\n[web]\n{bad}\n")).is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]
@@ -1037,6 +1815,29 @@ mod tests {
         assert_eq!(
             unmangle("function `__r3_post` returns `__r12_Payload`; __rx stays"),
             "function `post` returns `Payload`; __rx stays"
+        );
+    }
+}
+
+#[cfg(test)]
+mod dialect_tests {
+    use crate::db_runtime::{__rt_pg_dialect, __rt_pg_placeholders};
+
+    #[test]
+    fn placeholders_become_numbered_outside_quotes() {
+        assert_eq!(
+            __rt_pg_placeholders("SELECT id FROM t WHERE a = ? AND b = '?' AND c = ?"),
+            "SELECT id FROM t WHERE a = $1 AND b = '?' AND c = $2"
+        );
+    }
+
+    #[test]
+    fn migrations_are_translated_for_postgres() {
+        assert_eq!(
+            __rt_pg_dialect(
+                "CREATE TABLE t (id INTEGER PRIMARY KEY, n integer NOT NULL DEFAULT 0, s TEXT DEFAULT 'INTEGER');"
+            ),
+            "CREATE TABLE t (id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, n BIGINT NOT NULL DEFAULT 0, s TEXT DEFAULT 'INTEGER');"
         );
     }
 }

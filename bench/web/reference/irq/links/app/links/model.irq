@@ -1,0 +1,53 @@
+pub struct Link
+  id: i64
+  url: str
+
+pub struct Url
+  value: str
+
+# `https://` or `http://` (lower case) and more, at most 2000 characters, and no
+# space, tab or line break.
+pub fn url(text: str) -> Url | err(InvalidUrl)
+  body:
+    if len(text) > 2000:
+      return err(InvalidUrl)
+    if not (starts(text, "https://") or starts(text, "http://")):
+      return err(InvalidUrl)
+    for c in split(text, ""):
+      if c == " " or c == "\t" or c == "\n" or c == "\r":
+        return err(InvalidUrl)
+    return ok(Url(value: text))
+
+# `text` begins with `prefix` and has at least one more character.
+fn starts(text: str, prefix: str) -> bool
+  body:
+    if len(text) <= len(prefix):
+      return false
+    match slice(text, 0, len(prefix)):
+      ok(head):
+        return head == prefix
+      err(e):
+        return false
+
+test "only http and https links, with no spaces"
+  body:
+    match url("https://example.com"):
+      ok(u):
+        assert(u.value == "https://example.com")
+      err(e):
+        assert(false)
+    match url("javascript:alert(1)"):
+      ok(u):
+        assert(false)
+      err(e):
+        assert(true)
+    match url("https://"):
+      ok(u):
+        assert(false)
+      err(e):
+        assert(true)
+    match url("https://a b"):
+      ok(u):
+        assert(false)
+      err(e):
+        assert(true)

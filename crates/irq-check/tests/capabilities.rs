@@ -86,11 +86,11 @@ fn capabilities_are_not_stored_compared_misused_or_renamed() {
 #[test]
 fn effect_sections_list_known_resources_once() {
     for (section, needle) in [
-        ("  reads: net\n", "`reads:` accepts `none` or resources"),
+        ("  reads: web\n", "`reads:` accepts `none` or resources"),
         ("  reads: io,env\n", "`reads:` accepts `none` or resources"),
         (
             "  writes: env\n",
-            "`writes:` accepts `none` or resources separated by `, `: fs, io",
+            "`writes:` accepts `none` or resources separated by `, `: db, fs, io, net",
         ),
         ("  reads: io, io\n", "`io` is listed twice in `reads:`"),
     ] {

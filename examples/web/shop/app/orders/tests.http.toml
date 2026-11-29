@@ -1,0 +1,24 @@
+[[case]]
+name = "a quote adds up its lines"
+request = { method = "POST", path = "/orders/quote", body = { items = [{ product = { value = 1 }, quantity = 3 }, { product = { value = 2 }, quantity = 1 }] } }
+expect = { status = 200, body = { total = 16, lines = [{ subtotal = 9 }, { subtotal = 7 }] } }
+
+[[case]]
+name = "more than the stock is a conflict"
+request = { method = "POST", path = "/orders/quote", body = { items = [{ product = { value = 2 }, quantity = 5 }] } }
+expect = { status = 409, body = { error = "OutOfStock" } }
+
+[[case]]
+name = "zero is not a quantity"
+request = { method = "POST", path = "/orders/quote", body = { items = [{ product = { value = 1 }, quantity = 0 }] } }
+expect = { status = 400, body = { error = "InvalidQuantity" } }
+
+[[case]]
+name = "a bad body names the field"
+request = { method = "POST", path = "/orders/quote", body = { items = [{ product = { value = 1 }, quantity = -1 }] } }
+expect = { status = 400, body = { error = "InvalidData", field = "items[0].quantity" } }
+
+[[case]]
+name = "an unknown product cannot be quoted"
+request = { method = "POST", path = "/orders/quote", body = { items = [{ product = { value = 7 }, quantity = 1 }] } }
+expect = { status = 404, body = { error = "NotFound" } }

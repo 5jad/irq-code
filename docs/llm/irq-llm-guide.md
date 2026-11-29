@@ -105,10 +105,51 @@ Capabilities passed as parameters, like `Dir`; declare the effect:
 newline added); `read_line(input) -> opt<str> | err(IoError, InvalidData)` and
 `read_all(input) -> str | err(IoError, InvalidData)` with `input: Stdin` (`reads: io`);
 `env_var(env, name) -> opt<str>` (`reads: env`); `now_ms(clock) -> i64` (`reads: clock`).
-Effects list resources: `reads: clock, env, fs, io`, `writes: fs, io`.
+Effects list resources: `reads: clock, db, env, fs, io, net, secrets`, `writes: db, fs, io, net`.
 A program is `pub fn main(...) -> () | err(...)` whose parameters are only capabilities and an
 optional final `args: list<str>`; build it with `irq build --bin file.irq name`.
 Read all lines: `match try read_line(input):` with `some(line):` / `none:` inside a `while`.
+
+## Database (irq-web apps only)
+A route or service takes `db: Db` and declares `reads: db` (queries) or `writes: db`
+(changes). SQL is always a string literal with `?`, and the values go in a list written
+in place:
+`let rows: list<Task> = try query(db, "SELECT id, title FROM tasks WHERE done = ?", [false])`.
+`query_one` gives one row (`NotFound` when there is none), `query_opt` gives `opt<R>`,
+`execute` gives the rows changed (`u64`), and `insert` gives the new id (`i64`). All of them
+can fail with `DbError`. A row is a struct whose fields are the column names (use
+`AS name`), or one column. Columns are scalars, `opt` of one, or typed IDs (a struct with
+one field, such as `TaskId(value: i64)`). Tables come from `db/migrations/NNNN_<feature>_<what>.sql`,
+and SQL in a feature may touch only that feature's tables. `irq web check` prepares every
+query against the migrations. Each request runs in one transaction: `ok` commits, while
+`err` and traps roll back.
+
+## Web routes: who may call them
+Every route's first section is `auth: none` (public), `auth: user` or `auth: role(name)`.
+For a signed-in user, take `user: CurrentUser` (after `payload`, before `db`) and use
+`user_id(user) -> i64` and `has_role(user, "admin") -> bool`. A `CurrentUser` is never
+built by code. Sessions: `try start_session(db, id, roles) -> str` (the token) and
+`try end_session(user)`, both `writes: db`. Passwords: `hash_password(p) -> str` and
+`verify_password(p, hash) -> bool`. Filter every query by its owner (`WHERE owner = ?`).
+If unsure, use `auth: user`, not `none`.
+Secrets: list names in irq.toml `[secrets] names = ["API_KEY"]`; read with
+`read_secret(secrets, "API_KEY") -> opt<str>` (`secrets: Secrets`, `reads: secrets`, literal name).
+Other services: list hosts in irq.toml `[http] allow = ["api.example.com"]`; take `http: Http`;
+`try http_get(http, "https://api.example.com/x")` (`reads: net`) or `try http_post(http, url, json)`
+(`writes: net`) give the body `str`; any failure or non-2xx is `HttpError`.
+
+## Web pages (HTML)
+`Html` is a type; a `str` is never `Html`. Build it with `text(s)` (escapes),
+`element("div", {"class": "x"}, [children])` (literal element names and attribute
+names, a map written in place, `{}` for none), `fragment([..])`, `page(title, [body])`, `stylesheet("/static/x.css")` and `script("/static/x.js")` (literal paths of files in the app's `static/` folder, served at `/static/...`). No
+`script`/`style` elements (use `script(...)`/`stylesheet(...)`), no `on*`/`style` attributes. A route returning `Html` answers a
+page; returning `Redirect` answers 303: `redirect("/path")`, `sign_in("/path", token)` (sets
+the session cookie), `sign_out("/")`. A `Payload` of scalars also accepts HTML forms.
+Never use `trusted_html` with user text. `Html` cannot be a struct field.
+Files: a `Payload` field `file: Upload` (form with files); route takes `uploads: Uploads`;
+`save_upload(uploads, f) -> str` (id; `writes: uploads`), `upload_name/upload_type/upload_size(f)`,
+`download(uploads, id) -> Download | err(NotFound)` (`reads: uploads`, a route's answer),
+`delete_upload(uploads, id) -> () | err(NotFound)`. Keep the id (`str`) in the database.
 
 ## JSON
 `encode_json(v) -> str` writes any value. `decode_json(text)` reads the type the context
@@ -224,6 +265,14 @@ successfully (`result` is the returned value). A violation is a runtime trap. Co
 see only parameters and `result`. `irq verify` can also prove them for loop-free integer and
 bool code; a caller only knows what a callee's `ensures` promises, so state results exactly
 (`ensures: result == high - low`) when callers rely on them.
+
+## Tests
+`test "what it checks"` + `  body:` at top level, next to the code. Only tests may call
+`assert(bool)`. A test has no parameters, no other section and needs no final `return`.
+`irq test file.irq` runs them (JSON: passed/failed/reason). In an irq-web `service.irq`,
+`  db: fresh` before `  body:` gives the test `db: Db`, a new migrated database
+(`irq web test` only). Errors cannot be compared with
+`==`; check them with `match f(...): ok(v): assert(false)` / `err(e): return ()`.
 
 ## Complete example
 ```

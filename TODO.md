@@ -186,7 +186,21 @@
 - [x] W0: `enum`، و`opt`، و`map`، وJSON (`bytes` مؤجل).
 - [x] W1: برامج سطر الأوامر.
 - [x] W2.1: أول خادم: ميزات، وroutes من الملفات، و`Path`/`Query`/`Payload`، وJSON، و`errors.irq`، و`irq web check/routes/build/serve` ([`docs/web.md`](docs/web.md)).
-- [ ] W2.2: `shared/`، و`irq web new/add/map/explain`، و`dev` بالمفسّر، ومسار الحقل في أخطاء 400.
-- [ ] W3: قاعدة البيانات (`Db`، وSQL حرفي، وملكية الجداول، وmigrations، واختبارات HTTP كبيانات).
-- [ ] W4: `auth:`، والأمان، والأدوات المتقدمة.
-- [ ] W5: تطبيقات مرجعية وbenchmark الإطار.
+- [x] W2.2: `shared/`، ونقاء `model.irq`، و`irq web new/add/map/explain`، و`dev` بالمفسّر (نفس الردود بايت ببايت)، ومسار الحقل في أخطاء 400.
+- [ ] تنبيه `_id: i64` (يحتاج نظام تنبيهات في اللغة).
+- [x] W3.1: `test` داخل اللغة (L9) و`irq test`، و`irq web test` (اختبارات IRQ + حالات `tests.http.toml` + `--cover`).
+- [x] W3.2: قاعدة البيانات SQLite: قدرة `Db`، و`query`/`query_one`/`query_opt`/`execute`/`insert`، وSQL حرفي، وmigrations، وفحص كل استعلام مقابل المخطط، وملكية الجداول بالـauthorizer، وtransaction لكل طلب، وبناء بـcargo.
+- [x] PostgreSQL (W3.3): نفس الكود، وmigrations مشتركة، وتجمّع اتصالات، وTLS، وschema لكل ملف اختبار، وCI.
+- [x] `db: fresh` داخل `test`: قاعدة جديدة بالـmigrations لكل اختبار (SQLite وPostgreSQL)، تُحذف بعده.
+- [x] ملفات `static/` (CSS، وJS، وصور، وخطوط) مع `stylesheet()` و`script()`: مسار حرفي لملف موجود، و`ETag`/`304`، ومضمّنة بالخادم المبني، وبلا كود inline.
+- [x] رفع الملفات وتنزيلها: `Upload` و`Uploads` و`Download`، والنوع من المحتوى لا من الاسم، والحفظ فقط إذا نجح الطلب، وحد للحجم، واختبارات `files`.
+- [x] W6: صفحات HTML (`Html` آمن بالبناء، ونماذج، و`Redirect`، وكوكي جلسات مع حماية CSRF).
+- [x] W4.1: `auth:` إجباري، و`CurrentUser`، وجلسات bearer، وArgon2، و401/403 بنفس الطريقة بكل مكان.
+- [x] W4.2a: `irq web audit`، و`irq web openapi`.
+- [x] W4.2b: `Secrets` (أسماء بـ`irq.toml`، وقيم من البيئة، وفحص ثابت، و`audit`).
+- [x] W4.2c: إعدادات الإنتاج (الحدود، وCORS، ورؤوس الأمان).
+- [x] W4.2d: قدرة `Http` بقائمة نطاقات (L8).
+- [x] W4.3: LSP للإطار (فحص التطبيق كامل بالملفات غير المحفوظة، وhover للـroutes، والانتقال بين الميزات، وتنسيق ملفات الميزات).
+- [x] W5 (البنية): 10 تطبيقات مرجعية بحالات HTTP مخفية (446 لكل إطار، 134 منها أمنية)، بحلول IRQ (dev ومبني) وFastAPI وExpress تمر كلها، و`selftest` يثبت أن الحالات تكشف 13 خطأ مزروعاً وأن المترجم يرفض 4 نظائرها، ومسار توليد بحلقة إصلاح، وCI ([`bench/web/`](bench/web/README.md)).
+- [ ] W5 (القياس): تشغيل المقارنة بنموذج حقيقي ونشر النتائج كما هي. **يحتاج مفتاح API.**
+- [ ] حسم `service.irq` مقابل `actions/` بأرقام القياس، وقرار irq-web 1.0 حسب معايير [09 §3](docs/framework/09-testing-and-quality.md).

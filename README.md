@@ -157,7 +157,7 @@ pub fn demo() -> u64 | err(Overflow)
 | `irq lsp` | Language server: diagnostics, formatting, go to definition, hover |
 | `irq prompt` | Print the compact guide to put in a model's prompt |
 | `irq build --bin file.irq name` | Build `pub fn main` into a native command-line program |
-| `irq web check/routes/build/serve app/` | HTTP APIs from a folder of features ([`docs/web.md`](docs/web.md)) |
+| `irq web new/add/check/map/explain/dev/build/serve` | HTTP APIs from a folder of features ([`docs/web.md`](docs/web.md)) |
 | `irq emit-rust file.irq`, `irq build file.irq out.rlib` | Inspect or build the generated Rust |
 
 Results are one JSON line, with exit codes `0` ok, `1` declared error or compile error,

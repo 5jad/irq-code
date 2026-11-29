@@ -1,0 +1,8 @@
+[package]
+name = "photos"
+
+[uploads]
+# Where saved files live, the largest form with files, and the types allowed.
+dir = "data/uploads"
+max_bytes = 5242880
+types = ["image/png", "image/jpeg", "image/gif", "image/webp"]

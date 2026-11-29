@@ -1,0 +1,13 @@
+pub fn status(error: Error) -> u32
+  body:
+    match error:
+      DbError:
+        return 500
+      EmailTaken:
+        return 409
+      InvalidEmail:
+        return 400
+      WeakPassword:
+        return 400
+      WrongPassword:
+        return 401

@@ -1,0 +1,7 @@
+# GET /accounts/me
+pub fn get(user: CurrentUser, db: Db) -> Account | err(NotFound, DbError)
+  auth: user
+  reads: db
+  body:
+    let me: Account = try account(db, user_id(user))
+    return ok(me)

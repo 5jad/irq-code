@@ -1,0 +1,11 @@
+pub struct Path
+  id: i64
+
+# POST /books/:id/borrow
+pub fn post(path: Path, user: CurrentUser, db: Db) -> Book | err(NotFound, Unavailable, LimitReached, DbError)
+  auth: user
+  reads: db
+  writes: db
+  body:
+    let book: Book = try borrow(db, user_id(user), path.id)
+    return ok(book)

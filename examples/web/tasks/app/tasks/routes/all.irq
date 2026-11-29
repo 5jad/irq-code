@@ -1,0 +1,7 @@
+# GET /tasks/all: every user's tasks, for admins only.
+pub fn get(db: Db) -> list<Task> | err(DbError)
+  auth: role(admin)
+  reads: db
+  body:
+    let tasks: list<Task> = try everyone(db)
+    return ok(tasks)

@@ -311,6 +311,7 @@ pub(crate) fn parse_inner(source: &str) -> Result<Module, ParseError> {
             ensures,
             reads: Vec::new(),
             writes: Vec::new(),
+            auth: None,
             body,
         });
     }
@@ -319,6 +320,7 @@ pub(crate) fn parse_inner(source: &str) -> Result<Module, ParseError> {
     }
     Ok(Module {
         enums: Vec::new(),
+        tests: Vec::new(),
         name: name.to_owned(),
         uses: Vec::new(),
         structs,

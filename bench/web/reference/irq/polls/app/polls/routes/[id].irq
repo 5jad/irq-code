@@ -1,0 +1,10 @@
+pub struct Path
+  id: i64
+
+# GET /polls/:id with its counts.
+pub fn get(path: Path, db: Db) -> Poll | err(NotFound, DbError)
+  auth: none
+  reads: db
+  body:
+    let found: Poll = try find(db, path.id)
+    return ok(found)

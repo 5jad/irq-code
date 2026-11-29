@@ -1,0 +1,20 @@
+pub struct Payload
+  name: str
+  message: str
+
+# GET /entries
+pub fn get(db: Db) -> list<Entry> | err(DbError)
+  auth: none
+  reads: db
+  body:
+    let found: list<Entry> = try all(db)
+    return ok(found)
+
+# POST /entries: the form on `/` posts here, then the visitor goes back to `/`.
+pub fn post(payload: Payload, db: Db) -> Redirect | err(InvalidName, InvalidMessage, DbError)
+  auth: none
+  writes: db
+  body:
+    let s: Signature = try signature(payload.name, payload.message)
+    let saved: Entry = try sign(db, s)
+    return ok(redirect("/"))

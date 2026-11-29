@@ -1,0 +1,5 @@
+# GET /accounts/me
+pub fn get(user: CurrentUser) -> AccountId
+  auth: user
+  body:
+    return AccountId(value: user_id(user))

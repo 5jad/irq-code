@@ -1,0 +1,9 @@
+pub fn status(error: Error) -> u32
+  body:
+    match error:
+      DbError:
+        return 500
+      InvalidName:
+        return 400
+      NotFound:
+        return 404

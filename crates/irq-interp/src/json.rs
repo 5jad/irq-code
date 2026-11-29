@@ -333,8 +333,46 @@ impl Parser {
 // ------------------------------------------------------------------ decoding
 
 /// Decodes `text` as a value of `ty`; `None` means `InvalidData`.
-pub fn decode(text: &str, ty: &Type, module: &Module) -> Option<Value> {
-    from_json(&parse(text)?, ty, module)
+pub fn decode(text: &str, ty: &Type, module: &Module, modules: &[Module]) -> Option<Value> {
+    decode_at(text, ty, module, modules).ok()
+}
+
+/// Like [`decode`], but a failure says where: `items[0].quantity`, or `""` when
+/// the text is not JSON or the top-level value has the wrong shape. The same
+/// rules as `__rt_json_error_path` in the Rust backend.
+pub fn decode_at(
+    text: &str,
+    ty: &Type,
+    module: &Module,
+    modules: &[Module],
+) -> Result<Value, String> {
+    let json = parse(text).ok_or_else(String::new)?;
+    let mut crumbs = Vec::new();
+    from_json(&json, ty, &Scope { module, modules }, &mut crumbs).ok_or_else(|| {
+        let path: String = crumbs.iter().rev().cloned().collect();
+        path.trim_start_matches('.').to_owned()
+    })
+}
+
+/// Where type names resolve: the current module, then qualified names among all.
+#[derive(Clone, Copy)]
+struct Scope<'m> {
+    module: &'m Module,
+    modules: &'m [Module],
+}
+
+impl<'m> Scope<'m> {
+    /// The module that declares `name`, as a scope, and the name inside it.
+    fn of<'n>(self, name: &'n str) -> Option<(Scope<'m>, &'n str)> {
+        let (module, local) = crate::resolve(self.modules, self.module, name)?;
+        Some((
+            Scope {
+                module,
+                modules: self.modules,
+            },
+            local,
+        ))
+    }
 }
 
 fn integer(text: &str, ty: &Type) -> Option<Value> {
@@ -366,64 +404,87 @@ fn fields_of(name: &str, module: &Module) -> Option<Vec<(String, Type)>> {
         .clone()
 }
 
-fn from_json(json: &Json, ty: &Type, module: &Module) -> Option<Value> {
+/// `crumbs` gets where decoding failed, innermost first (`.quantity`, `[0]`).
+fn from_json(json: &Json, ty: &Type, scope: &Scope, crumbs: &mut Vec<String>) -> Option<Value> {
     match (ty, json) {
         (Type::I32 | Type::I64 | Type::U32 | Type::U64, Json::Int(text)) => integer(text, ty),
         (Type::Bool, Json::Bool(b)) => Some(Value::Bool(*b)),
         (Type::Str, Json::Str(s)) => Some(Value::Str(s.clone())),
-        (Type::List(elem), Json::Arr(items)) => Some(Value::List(
-            items
-                .iter()
-                .map(|item| from_json(item, elem, module))
-                .collect::<Option<_>>()?,
-        )),
-        (Type::Opt(_), Json::Null) => Some(Value::Opt(None)),
-        (Type::Opt(inner), other) => {
-            Some(Value::Opt(Some(Box::new(from_json(other, inner, module)?))))
+        (Type::List(elem), Json::Arr(items)) => {
+            let mut out = Vec::with_capacity(items.len());
+            for (i, item) in items.iter().enumerate() {
+                match from_json(item, elem, scope, crumbs) {
+                    Some(v) => out.push(v),
+                    None => {
+                        crumbs.push(format!("[{i}]"));
+                        return None;
+                    }
+                }
+            }
+            Some(Value::List(out))
         }
+        (Type::Opt(_), Json::Null) => Some(Value::Opt(None)),
+        (Type::Opt(inner), other) => Some(Value::Opt(Some(Box::new(from_json(
+            other, inner, scope, crumbs,
+        )?)))),
         (Type::Map(key, value), Json::Obj(entries)) => {
             let mut map: Vec<(Value, Value)> = Vec::new();
             for (k, v) in entries {
-                let key = match key.as_ref() {
-                    Type::Str => Value::Str(k.clone()),
-                    // Integer keys are strings in canonical form: exactly what
-                    // encoding the number produces (no `+`, leading zeros or `-0`).
-                    int => {
-                        let n: i128 = k.parse().ok()?;
-                        if n.to_string() != *k {
-                            return None;
+                let mut entry = || -> Option<(Value, Value)> {
+                    let key = match key.as_ref() {
+                        Type::Str => Value::Str(k.clone()),
+                        // Integer keys are strings in canonical form: exactly what
+                        // encoding the number produces (no `+`, leading zeros or `-0`).
+                        int => {
+                            let n: i128 = k.parse().ok()?;
+                            if n.to_string() != *k {
+                                return None;
+                            }
+                            integer(k, int)?
                         }
-                        integer(k, int)?
-                    }
+                    };
+                    let value = from_json(v, value, scope, crumbs)?;
+                    Some((key, value))
                 };
-                let value = from_json(v, value, module)?;
+                let Some((key, value)) = entry() else {
+                    crumbs.push(format!("[{k}]"));
+                    return None;
+                };
                 crate::map_put(&mut map, key, value);
             }
             Some(Value::Map(map))
         }
         (Type::Struct(name), Json::Obj(entries)) => {
-            let fields = fields_of(name, module)?;
-            if entries
+            let (scope, local) = scope.of(name)?;
+            let scope = &scope;
+            let fields = fields_of(local, scope.module)?;
+            if let Some((k, _)) = entries
                 .iter()
-                .any(|(k, _)| !fields.iter().any(|(f, _)| f == k))
+                .find(|(k, _)| !fields.iter().any(|(f, _)| f == k))
             {
+                crumbs.push(format!(".{k}"));
                 return None; // unknown field
             }
             let values = fields
                 .iter()
                 .map(|(field, field_ty)| {
                     let value = match entries.iter().find(|(k, _)| k == field) {
-                        Some((_, v)) => from_json(v, field_ty, module)?,
-                        None if matches!(field_ty, Type::Opt(_)) => Value::Opt(None),
-                        None => return None,
+                        Some((_, v)) => from_json(v, field_ty, scope, crumbs),
+                        None if matches!(field_ty, Type::Opt(_)) => Some(Value::Opt(None)),
+                        None => None,
                     };
-                    Some((field.clone(), value))
+                    if value.is_none() {
+                        crumbs.push(format!(".{field}"));
+                    }
+                    Some((field.clone(), value?))
                 })
                 .collect::<Option<Vec<_>>>()?;
             Some(Value::Struct(values))
         }
         (Type::Enum(name), json) => {
-            let def = module.enums.iter().find(|e| &e.name == name)?;
+            let (scope, local) = scope.of(name)?;
+            let scope = &scope;
+            let def = scope.module.enums.iter().find(|e| e.name == local)?;
             match json {
                 Json::Str(variant) => def
                     .variants
@@ -438,11 +499,15 @@ fn from_json(json: &Json, ty: &Type, module: &Module) -> Option<Value> {
                     def.variants
                         .iter()
                         .find(|(v, fields)| v == variant && fields.is_some())?;
-                    let payload = from_json(
+                    let Some(payload) = from_json(
                         inner,
-                        &Type::Struct(irq_ast::payload_type(name, variant)),
-                        module,
-                    )?;
+                        &Type::Struct(irq_ast::payload_type(local, variant)),
+                        scope,
+                        crumbs,
+                    ) else {
+                        crumbs.push(format!(".{variant}"));
+                        return None;
+                    };
                     Some(Value::Enum {
                         variant: variant.clone(),
                         payload: Some(Box::new(payload)),

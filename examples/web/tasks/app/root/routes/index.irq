@@ -1,0 +1,22 @@
+use pages
+
+pub struct Query
+  failed: opt<bool>
+
+# GET /: the sign-in page.
+pub fn get(query: Query) -> Html
+  auth: none
+  body:
+    let mut parts: list<Html> = []
+    match query.failed:
+      some(failed):
+        if failed:
+          parts = push(parts, pages.notice("Wrong email or password."))
+      none:
+        parts = parts
+    let email: Html = element("input", {"type": "email", "name": "email", "required": "", "autocomplete": "username"}, [])
+    let password: Html = element("input", {"type": "password", "name": "password", "required": "", "autocomplete": "current-password"}, [])
+    let send: Html = element("button", {"type": "submit"}, [text("Sign in")])
+    let form: Html = element("form", {"method": "post", "action": "/pages/login"}, [element("label", {}, [text("Email "), email]), element("label", {}, [text("Password "), password]), send])
+    parts = push(parts, form)
+    return pages.frame("Sign in", parts)

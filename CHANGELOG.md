@@ -5,6 +5,165 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **File uploads and downloads:** a `Payload` field of type `Upload` takes a file from a
+  `multipart/form-data` form; `save_upload`, `download`, `delete_upload` and
+  `upload_name`/`upload_type`/`upload_size` work with the `Uploads` capability. A file's
+  type is read from its content and must be one `[uploads] types` allows; a handle
+  cannot be typed in; saves and deletes take effect only when the request succeeds;
+  `[uploads] max_bytes` caps a form; `Download` answers with the file's type,
+  `nosniff` and a sandbox policy. Both servers take `--uploads DIR`. `tests.http.toml`
+  cases send files with `files`. OpenAPI describes multipart bodies and binary answers;
+  `irq web audit` lists routes that take files. Example: `examples/web/photos`.
+
+- **Static files, stylesheets and scripts:** an app's `static/` folder is served at
+  `/static/...` with a fixed type per extension, an `ETag` and `304`, and is carried inside
+  a built server. `stylesheet("/static/x.css")` and `script("/static/x.js")` add them to a
+  page: the path is a literal and the file must exist. A page's policy allows its own
+  styles, scripts, fonts and API calls; inline code still cannot run. `irq web new` starts
+  with `static/site.css`, and `examples/web/tasks` has a stylesheet.
+
+- **Framework benchmark (W5), `bench/web/`:** ten reference apps (tasks, blog, shop,
+  bookings, library, polls, expenses, notes, links, guestbook) specified in text, with
+  446 hidden HTTP cases each (134 of them security cases, tagged S1–S12). Reference
+  solutions in irq-web (dev and built), FastAPI and Express all pass. `selftest.py`
+  plants 13 known bugs that the cases must catch and 4 IRQ equivalents that
+  `irq web check` must refuse. `generate.py` has a model write every app in all three
+  frameworks with the same start-up repair loop, and reports correctness and
+  vulnerabilities. The model comparison itself has not been run yet: it needs an API
+  key.
+
+- **`irq web dev --db FILE`:** the interpreter server keeps its SQLite data in `FILE`,
+  as a built server's `--db` does, instead of `<app>/data/<app>.db`.
+
+- **Fix:** a struct of another module inside `opt<...>` or `map<..., ...>` (for example
+  `opt<accounts.Account>` returned by `accounts.by_email`) kept its unqualified name,
+  so the caller's correct type annotation was refused. Only `list<...>` was handled.
+
+- **`db: fresh` tests:** a `test` in an irq-web app can start with `db: fresh` to get
+  `db: Db`, a new database with every migration (a temporary SQLite file, or a new
+  PostgreSQL schema), removed afterwards. `irq web test` runs it; plain `irq test` fails it
+  with a clear reason. `examples/web/tasks` tests that an owner reaches only their tasks.
+
+- **HTML pages (W6):**
+  - **`Html` type:** built only by `text` (escapes), `element`, `fragment`, `page` and
+    `trusted_html` (audited). Elements and attributes come from fixed safe lists, written
+    as literals. `href`/`src`/`action` values with unsafe schemes become `#`. `Html`
+    cannot be a struct or enum field or come from `decode_json`. One shared builder
+    (`html_runtime.rs`) serves the interpreter and compiled code.
+  - **Responses:** a page is `text/html` with a strict CSP.
+  - **Forms:** `application/x-www-form-urlencoded` payloads, with strict rules, for a
+    `Payload` of scalars.
+  - **`Redirect`:** `redirect`, `sign_in` and `sign_out` answer `303` to local paths
+    only.
+  - **Cookie sessions:** `irq_session`, `HttpOnly; Secure; SameSite=Strict`, alongside
+    bearer tokens. A state-changing request counts the cookie only from the same origin
+    (CSRF).
+  - **Tooling:** OpenAPI describes pages, redirects and form bodies.
+  - **Example:** `examples/web/tasks` has a sign-in page, a task list with forms, and
+    sign-out. It has 52 HTTP cases, and a test shows XSS escaped and CSRF refused on both
+    servers.
+- **PostgreSQL (W3.3):** `[database] engine = "postgres"`, with `url_secret` naming the
+  environment variable that holds the URL.
+  - **Runtime:** one shared runtime (`db_runtime.rs`) runs both engines. On PostgreSQL
+    it numbers `?` placeholders, gets `insert` ids with `RETURNING`, and sends each
+    value as the type the server expects.
+  - **Connections:** pooled, with TLS through rustls when the server offers it.
+  - **Migrations:** a portable subset, translated for PostgreSQL. SQLite-only words are
+    refused. Static checks still run on SQLite.
+  - **Tests:** `irq web test` uses a fresh schema per file.
+  - **Builds:** the server's cargo feature `postgres` compiles the client only when an
+    app needs it.
+  - **CI:** a PostgreSQL 16 job runs the tasks app's cases and compares `dev` with the
+    built server.
+- **LSP for irq-web apps (W4.3):** files under `app/` are checked as part of the whole app,
+  with unsaved buffers through `irq_web::load_with`. Hover on a route method shows its
+  map entry. Hover and go to definition work across features. Formatting works on feature
+  files (`irq_parser::format_unit`).
+- **Outgoing HTTP (W4.2d, language item L8):**
+  - **In the language:** the `Http` capability, the `net` effect resource, and
+    `http_get` / `http_post`, which return the reply body or fail with `HttpError`.
+  - **Hosts:** only those in `[http] allow`, exactly, checked on every request (SSRF), and
+    statically for URLs that start with a literal.
+  - **Rules:** HTTPS (plain HTTP only for localhost), no redirects, 10 s and 1 MiB
+    limits, and the host-only log.
+  - **Audit:** `irq web audit` lists calls out. The client is ureq with rustls.
+- **Server settings (W4.2c):**
+  - **Limits:** `[web] max_body_bytes`, `timeout_ms` and `max_connections`, with safe
+    defaults and bounds.
+  - **CORS:** closed by default. `cors` lists exact origins, and preflights are answered
+    from the route table.
+  - **Headers:** every response adds `Content-Security-Policy`, `X-Frame-Options` and
+    `Referrer-Policy`.
+  - **Audit:** raised limits and CORS origins appear in `irq web audit`.
+- **Secrets:** the `Secrets` capability, the `secrets` effect resource, and
+  `read_secret(secrets, "NAME") -> opt<str>`. Values come from the environment.
+  - **Names:** `[secrets] names` in `irq.toml` lists them, and `irq web check` requires
+    every name to be a listed literal.
+  - **Startup:** servers warn about missing secrets, by name only.
+  - **Audit:** `irq web audit` lists the routes that read secrets.
+- **`irq web audit [--markdown]`:** lists what a person should review, with file and
+  line: `UPDATE`/`DELETE` without `WHERE`, public routes that write or start sessions,
+  and rows chosen by the URL with one condition (IDOR, heuristic).
+- **`irq web openapi`:** an OpenAPI 3.1 document from routes, types, `status` and
+  `auth:`. Both examples pass `openapi-spec-validator`.
+- **Auth (W4.1):** who may call each route.
+  - **`auth:` on every route** (`none`, `user` or `role(name)`), as the first section. A
+    route without it does not compile. Elsewhere it is an error.
+  - **`user: CurrentUser`:** a capability only the framework makes, read with `user_id`
+    and `has_role`.
+  - **Sessions:** bearer tokens from `start_session(db, id, roles)` and `end_session(user)`.
+    Each token is 32 random bytes, and only its SHA-256 is stored, in `irq_sessions`.
+  - **Passwords:** `hash_password` and `verify_password` (Argon2id).
+  - **Enforcement:** 401/403 come before any input is read, identically in `dev`, tests
+    and built servers.
+  - **Routing:** literal segments now win over parameters.
+  - **HTTP cases:** `save = { name = "field" }` and `request.token = "{name}"`.
+  - **Tools:** `map` and `explain` show `auth` and its responses. `add route` writes
+    `auth: user` by default.
+  - **Example:** `examples/web/tasks` now has accounts, per-user tasks and an admin route.
+    It has 38 cases with full coverage, and the built server is compared byte for byte.
+- **Database (W3.2, language item L7):** SQLite for irq-web apps.
+  - **In the language:** the `Db` capability, the `db` effect resource, and the
+    built-ins `query`, `query_one`, `query_opt`, `execute` and `insert`. A query's row
+    type comes from the context, like `decode_json`. SQL must be a string literal, and
+    the values are a list of `?` arguments written in place, so SQL injection does not
+    compile. A row is a struct matched by column names, or one column. Typed IDs map
+    to columns.
+  - **Migrations and checks:** migrations live in `db/migrations/NNNN_<feature>_<what>.sql`.
+    `irq web check` prepares every SQL literal against the schema the migrations build,
+    catching columns, `?` count, reads versus writes, row fields and column types.
+    Table ownership comes from SQLite's authorizer.
+  - **Transactions:** one per request. `ok` commits; `err` and traps roll back.
+  - **One shared runtime:** `db_runtime.rs` is pasted into built servers and compiled
+    into irq-web. The interpreter reaches it through the new `irq_interp::DbHost` trait.
+  - **Builds:** an app with a database builds with cargo against a lock file that ships
+    with `irq`. `irq build`/`run` refuse a single module that takes `Db`.
+  - **Example:** `examples/web/tasks`, with CRUD, a transactional bulk route and full HTTP
+    coverage. Tests compare `dev` and the built server byte for byte.
+- **Tests in the language (L9):** `test "name"` with a `body:` can call `assert(bool)`.
+  Only tests may call `assert`. Tests are checked with the module, never built, and run by
+  `irq test file.irq`, which prints JSON with a reason for each failure. The formatter,
+  EBNF and GBNF know them. The parser now rejects `( )` with a space.
+- **`irq web test <app> [--cover]`:** runs each feature's IRQ tests and its
+  `tests.http.toml` cases. The cases are strict TOML data, sent in-process through the
+  servers' URL and route code, with partial body matching and field-named failures.
+  `--cover` lists routes and declared errors no case reaches. `new` and `add feature`
+  write a first case, and the shop example is fully covered.
+- **irq-web W2.2.**
+  - **`app/shared/`:** pure types and rules any feature can use. Every `model.irq` is pure
+    too, and no feature can use `root`.
+  - **`irq web dev`:** serves the app with the interpreter and reloads when files change.
+    The HTTP layer is one shared Rust file (`http_runtime.rs`), and tests compare `dev`
+    and `build` responses byte for byte.
+  - **`irq web map [feature]` and `irq web explain METHOD URL`:** interfaces, routes,
+    calls, effects and every response. Error statuses are computed by the feature's
+    `status` function.
+  - **`irq web new` and `irq web add feature|route`:** templates that pass `check`, and
+    nothing is overwritten.
+  - **Field paths:** a 400 for a bad body names the field, such as `items[1].quantity`.
+- The interpreter runs several modules together (`irq_interp::call_in`), resolving
+  qualified calls, types and JSON decoding.
+- `irq_hir::callees` lists the functions a function calls.
 - **irq-web, first server** (framework phase W2.1). Commands: `irq web check`, `routes`,
   `build` and `serve`.
   - **Features:** an app is `app/<feature>/` folders, and each feature is one namespace

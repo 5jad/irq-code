@@ -1,0 +1,14 @@
+pub struct Path
+  id: i64
+
+pub struct Payload
+  option: i64
+
+# POST /polls/:id/votes: once per user and poll.
+pub fn post(path: Path, payload: Payload, user: CurrentUser, db: Db) -> Poll | err(NotFound, InvalidOption, AlreadyVoted, DbError)
+  auth: user
+  reads: db
+  writes: db
+  body:
+    let counted: Poll = try vote(db, user_id(user), path.id, payload.option)
+    return ok(counted)

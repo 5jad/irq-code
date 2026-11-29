@@ -210,6 +210,12 @@ impl ExprParser<'_> {
             }
             TokenKind::LParen => {
                 if matches!(self.peek(), TokenKind::RParen) {
+                    // `()` is one word: no space inside.
+                    let open = &self.tokens[self.pos - 1];
+                    let close = &self.tokens[self.pos];
+                    if open.span.end != close.span.start {
+                        return Err(self.err("the unit value is written `()`, without a space"));
+                    }
                     self.take();
                     return Ok(Expression::Unit);
                 }
@@ -387,7 +393,7 @@ mod format;
 mod legacy;
 mod structure;
 
-pub use format::format_source;
+pub use format::{format_source, format_unit};
 
 /// Parses a module and returns every independent syntax error (in source order).
 pub fn parse_all(source: &str) -> Result<Module, Vec<ParseError>> {
@@ -1048,6 +1054,8 @@ mod differential {
                 || l.contains('{')
                 || l.contains("some(")
                 || l.contains("none")
+                || l.starts_with("test ")
+                || l.trim_start().starts_with("auth:")
         }) {
             return None;
         }

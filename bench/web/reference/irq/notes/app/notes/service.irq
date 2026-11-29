@@ -1,0 +1,63 @@
+# A user sees the notes they own and the notes shared with them. Only the owner
+# changes, deletes or shares a note.
+use accounts
+
+pub fn visible(db: Db, caller: i64) -> list<Note> | err(DbError)
+  reads: db
+  body:
+    let found: list<Note> = try query(db, "SELECT id, owner, text FROM notes WHERE owner = ? OR id IN (SELECT note FROM shares WHERE reader = ?) ORDER BY id", [caller, caller])
+    return ok(found)
+
+pub fn seen(db: Db, caller: i64, id: i64) -> Note | err(NotFound, DbError)
+  reads: db
+  body:
+    let found: Note = try query_one(db, "SELECT id, owner, text FROM notes WHERE id = ? AND (owner = ? OR id IN (SELECT note FROM shares WHERE reader = ?))", [id, caller, caller])
+    return ok(found)
+
+fn owned(db: Db, caller: i64, id: i64) -> Note | err(NotFound, NotOwner, DbError)
+  reads: db
+  body:
+    let note: Note = try seen(db, caller, id)
+    if note.owner != caller:
+      return err(NotOwner)
+    return ok(note)
+
+pub fn write(db: Db, caller: i64, text: str) -> Note | err(DbError)
+  writes: db
+  body:
+    let id: i64 = try insert(db, "INSERT INTO notes (owner, text) VALUES (?, ?)", [caller, text])
+    return ok(Note(id: id, owner: caller, text: text))
+
+# Sees, then owns, then the text.
+pub fn change(db: Db, caller: i64, id: i64, text: str) -> Note | err(NotFound, NotOwner, InvalidText, DbError)
+  reads: db
+  writes: db
+  body:
+    let note: Note = try owned(db, caller, id)
+    let checked: str = try note_text(text)
+    let changed: u64 = try execute(db, "UPDATE notes SET text = ? WHERE id = ?", [checked, id])
+    return ok(Note(id: note.id, owner: note.owner, text: checked))
+
+pub fn remove_note(db: Db, caller: i64, id: i64) -> () | err(NotFound, NotOwner, DbError)
+  reads: db
+  writes: db
+  body:
+    let note: Note = try owned(db, caller, id)
+    let unshared: u64 = try execute(db, "DELETE FROM shares WHERE note = ?", [id])
+    let removed: u64 = try execute(db, "DELETE FROM notes WHERE id = ?", [id])
+    return ok(())
+
+# Sees, then owns, then the email has an account.
+pub fn share(db: Db, caller: i64, id: i64, email: str) -> () | err(NotFound, NotOwner, NoSuchAccount, DbError)
+  reads: db
+  writes: db
+  body:
+    let note: Note = try owned(db, caller, id)
+    let reader: opt<accounts.Account> = try accounts.by_email(db, email)
+    match reader:
+      some(a):
+        if a.id != note.owner:
+          let added: u64 = try execute(db, "INSERT OR IGNORE INTO shares (note, reader) VALUES (?, ?)", [id, a.id])
+        return ok(())
+      none:
+        return err(NoSuchAccount)

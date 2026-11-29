@@ -1,0 +1,1211 @@
+// ---------------------------------------------------------------- HTTP runtime
+//
+// This file is used twice, so both servers answer every request the same way:
+// - `irq web build` pastes its text into the generated program (`include_str!`);
+// - `irq web dev` compiles it as a module and serves the app with the
+//   interpreter.
+// It must stay plain Rust that compiles under editions 2021 and 2024, without
+// `use` lines (it is pasted at the top level of another file) and without
+// referring to anything outside itself.
+
+const __MAX_HEAD: usize = 16 * 1024;
+
+/// The settings from `[web]` in irq.toml; the defaults are the safe ones.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct __RtConfig {
+    pub(crate) max_body: usize,
+    pub(crate) timeout_ms: u64,
+    pub(crate) max_connections: usize,
+    /// Origins allowed to call the API from a browser (CORS); empty = none.
+    pub(crate) cors: Vec<String>,
+}
+
+impl Default for __RtConfig {
+    fn default() -> Self {
+        __RtConfig {
+            max_body: 1024 * 1024,
+            timeout_ms: 10_000,
+            max_connections: 256,
+            cors: Vec::new(),
+        }
+    }
+}
+
+static __RT_CONFIG: std::sync::Mutex<Option<__RtConfig>> = std::sync::Mutex::new(None);
+
+pub(crate) fn __rt_configure(config: __RtConfig) {
+    *__RT_CONFIG.lock().unwrap_or_else(|e| e.into_inner()) = Some(config);
+}
+
+fn __rt_config() -> __RtConfig {
+    __RT_CONFIG
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .unwrap_or_default()
+}
+
+const __RT_PAGE_POLICY: &str = "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' https: data:; font-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+
+/// One file of the app's `static/` folder, served at its URL.
+pub(crate) struct __RtStatic {
+    pub(crate) url: String,
+    pub(crate) content_type: &'static str,
+    pub(crate) bytes: std::sync::Arc<Vec<u8>>,
+    pub(crate) etag: String,
+}
+
+static __RT_STATIC: std::sync::Mutex<Vec<std::sync::Arc<__RtStatic>>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Sets the files `/static/...` answers with: (URL, content type, bytes).
+pub(crate) fn __rt_set_static(files: Vec<(String, &'static str, Vec<u8>)>) {
+    let table = files
+        .into_iter()
+        .map(|(url, content_type, bytes)| {
+            // FNV-1a: a stable fingerprint of the content, for `ETag`.
+            let mut hash: u64 = 0xcbf29ce484222325;
+            for b in &bytes {
+                hash ^= u64::from(*b);
+                hash = hash.wrapping_mul(0x100000001b3);
+            }
+            std::sync::Arc::new(__RtStatic {
+                url,
+                content_type,
+                etag: format!("\"{hash:016x}-{}\"", bytes.len()),
+                bytes: std::sync::Arc::new(bytes),
+            })
+        })
+        .collect();
+    *__RT_STATIC.lock().unwrap_or_else(|e| e.into_inner()) = table;
+}
+
+/// Called before a file is looked up: `irq web dev` reloads the app here when a
+/// file changed, so an edited stylesheet is sent at once. A built server sets none.
+pub(crate) type __RtStaticHook = dyn Fn() + Send + Sync;
+static __RT_STATIC_HOOK: std::sync::Mutex<Option<std::sync::Arc<__RtStaticHook>>> =
+    std::sync::Mutex::new(None);
+
+#[allow(dead_code)]
+pub(crate) fn __rt_set_static_hook(hook: std::sync::Arc<__RtStaticHook>) {
+    *__RT_STATIC_HOOK.lock().unwrap_or_else(|e| e.into_inner()) = Some(hook);
+}
+
+/// `GET /static/...`: the file, or 404. Only `GET` and `HEAD` reach a file.
+fn __rt_static(method: &str, path: &str) -> __RtResponse {
+    let hook = __RT_STATIC_HOOK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if let Some(hook) = hook {
+        hook();
+    }
+    if method != "GET" && method != "HEAD" {
+        let mut r = __RtResponse::error(405, "MethodNotAllowed", None);
+        r.allow = Some("GET, HEAD".into());
+        return r;
+    }
+    let found = __RT_STATIC
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|f| f.url == path)
+        .cloned();
+    match found {
+        None => __RtResponse::error(404, "NotFound", None),
+        Some(file) => __RtResponse {
+            status: 200,
+            body: String::new(),
+            allow: None,
+            headers: vec![
+                ("Content-Type".into(), file.content_type.into()),
+                ("ETag".into(), file.etag.clone()),
+                // Asked again each time, answered 304 while unchanged.
+                ("Cache-Control".into(), "no-cache".into()),
+                // An SVG opened on its own runs nothing either.
+                (
+                    "Content-Security-Policy".into(),
+                    "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; sandbox".into(),
+                ),
+            ],
+            bytes: Some(file.bytes.clone()),
+        },
+    }
+}
+
+pub(crate) struct __RtResponse {
+    pub(crate) status: u16,
+    pub(crate) body: String,
+    pub(crate) allow: Option<String>,
+    /// More headers (CORS).
+    pub(crate) headers: Vec<(String, String)>,
+    /// A file of `static/`, sent instead of `body`.
+    pub(crate) bytes: Option<std::sync::Arc<Vec<u8>>>,
+}
+
+impl __RtResponse {
+    pub(crate) fn json(status: u16, body: String) -> Self {
+        __RtResponse {
+            status,
+            body,
+            allow: None,
+            headers: Vec::new(),
+            bytes: None,
+        }
+    }
+    /// A page: `Html` from a route. Its policy lets the page use its own
+    /// stylesheets, scripts, fonts and images (files of `static/`), call its own
+    /// API, and post its own forms; nothing inline runs and nothing else loads.
+    pub(crate) fn html(status: u16, body: String) -> Self {
+        __RtResponse {
+            status,
+            body,
+            allow: None,
+            bytes: None,
+            headers: vec![
+                ("Content-Type".into(), "text/html; charset=utf-8".into()),
+                ("Content-Security-Policy".into(), __RT_PAGE_POLICY.into()),
+            ],
+        }
+    }
+    /// `303 See Other` for a `Redirect` value (see `__rt_redirect`): the path,
+    /// and the session cookie to set (`+token`) or clear (`-`).
+    pub(crate) fn redirect(value: &str) -> Self {
+        let (to, cookie) = value.split_once('\n').unwrap_or((value, ""));
+        let mut headers = vec![("Location".to_string(), to.to_string())];
+        let attributes = "Path=/; HttpOnly; Secure; SameSite=Strict";
+        if let Some(token) = cookie.strip_prefix('+') {
+            headers.push((
+                "Set-Cookie".into(),
+                format!("irq_session={token}; {attributes}; Max-Age=2592000"),
+            ));
+        } else if cookie == "-" {
+            headers.push((
+                "Set-Cookie".into(),
+                format!("irq_session=; {attributes}; Max-Age=0"),
+            ));
+        }
+        __RtResponse {
+            status: 303,
+            body: String::new(),
+            allow: None,
+            headers,
+            bytes: None,
+        }
+    }
+    pub(crate) fn no_content() -> Self {
+        __RtResponse {
+            status: 204,
+            body: String::new(),
+            allow: None,
+            headers: Vec::new(),
+            bytes: None,
+        }
+    }
+    pub(crate) fn error(status: u16, name: &str, field: Option<&str>) -> Self {
+        let mut body = String::from("{\"error\":");
+        __rt_http_str(name, &mut body);
+        if let Some(field) = field {
+            body.push_str(",\"field\":");
+            __rt_http_str(field, &mut body);
+        }
+        body.push('}');
+        __RtResponse {
+            status,
+            body,
+            allow: None,
+            headers: Vec::new(),
+            bytes: None,
+        }
+    }
+}
+
+/// Answers one parsed request: method, URL segments, query pairs, body, the
+/// body's media type (`application/json`; `""` when it says none), and the
+/// bearer token (`Authorization: Bearer t`).
+pub(crate) type __RtRouter = dyn Fn(&str, &[String], &[(String, String)], &str, &str, Option<&str>) -> __RtResponse
+    + Send
+    + Sync;
+
+/// A JSON string literal (the same escaping as the JSON runtime).
+pub(crate) fn __rt_http_str(s: &str, out: &mut String) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+static __TRACE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// A trap is a bug: the client gets 500 and a trace id, the log gets the details.
+pub(crate) fn __rt_trap(trap: &str, route: &str) -> __RtResponse {
+    let id = __TRACE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut line = format!("{{\"level\":\"error\",\"trace_id\":{id},\"route\":");
+    __rt_http_str(route, &mut line);
+    line.push_str(",\"trap\":");
+    __rt_http_str(trap, &mut line);
+    line.push('}');
+    eprintln!("{line}");
+    __RtResponse::json(
+        500,
+        format!("{{\"error\":\"InternalError\",\"trace_id\":{id}}}"),
+    )
+}
+
+/// Matches URL segments against a pattern (`None` = parameter); returns parameters.
+pub(crate) fn __rt_match(segs: &[String], pattern: &[Option<&str>]) -> Option<Vec<String>> {
+    if segs.len() != pattern.len() {
+        return None;
+    }
+    let mut params = Vec::new();
+    for (seg, part) in segs.iter().zip(pattern) {
+        match part {
+            Some(lit) if seg == lit => {}
+            Some(_) => return None,
+            None => params.push(seg.clone()),
+        }
+    }
+    Some(params)
+}
+
+fn __rt_hex(b: u8) -> Option<u8> {
+    (b as char).to_digit(16).map(|d| d as u8)
+}
+
+/// Percent-decoding (`+` is a space in a query); `None` for malformed input.
+fn __rt_decode(text: &str, plus_is_space: bool) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' => {
+                let h = __rt_hex(*bytes.get(i + 1)?)?;
+                let l = __rt_hex(*bytes.get(i + 2)?)?;
+                out.push(h * 16 + l);
+                i += 3;
+            }
+            b'+' if plus_is_space => {
+                out.push(b' ');
+                i += 1;
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn __rt_reason(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        204 => "No Content",
+        303 => "See Other",
+        304 => "Not Modified",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        408 => "Request Timeout",
+        409 => "Conflict",
+        411 => "Length Required",
+        413 => "Content Too Large",
+        415 => "Unsupported Media Type",
+        422 => "Unprocessable Content",
+        431 => "Request Header Fields Too Large",
+        500 => "Internal Server Error",
+        501 => "Not Implemented",
+        503 => "Service Unavailable",
+        505 => "HTTP Version Not Supported",
+        _ => "Status",
+    }
+}
+
+fn __rt_write(stream: &mut std::net::TcpStream, r: &__RtResponse) {
+    __rt_write_as(stream, r, false);
+}
+
+/// Writes the response; `head_only` (a `HEAD` request) leaves the body out but
+/// keeps its `Content-Length`.
+fn __rt_write_as(stream: &mut std::net::TcpStream, r: &__RtResponse, head_only: bool) {
+    use std::io::Write;
+    // An API answers JSON only: nothing in it may run, be framed or leak a referrer.
+    let length = r.bytes.as_ref().map_or(r.body.len(), |b| b.len());
+    let has = |name: &str| r.headers.iter().any(|(n, _)| n == name);
+    let mut head = format!(
+        "HTTP/1.1 {} {}\r\nContent-Length: {}\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\n",
+        r.status,
+        __rt_reason(r.status),
+        length
+    );
+    if !has("Cache-Control") {
+        head.push_str("Cache-Control: no-store\r\n");
+    }
+    if !has("Content-Security-Policy") {
+        head.push_str("Content-Security-Policy: default-src 'none'; frame-ancestors 'none'\r\n");
+    }
+    if length > 0 && !has("Content-Type") {
+        head.push_str("Content-Type: application/json\r\n");
+    }
+    if let Some(allow) = &r.allow {
+        head.push_str(&format!("Allow: {allow}\r\n"));
+    }
+    for (name, value) in &r.headers {
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    head.push_str("\r\n");
+    let _ = stream.write_all(head.as_bytes());
+    if !head_only {
+        match &r.bytes {
+            Some(bytes) => {
+                let _ = stream.write_all(bytes);
+            }
+            None => {
+                let _ = stream.write_all(r.body.as_bytes());
+            }
+        }
+    }
+    let _ = stream.flush();
+}
+
+fn __rt_fail(stream: &mut std::net::TcpStream, status: u16, name: &str) -> (String, String, u16) {
+    __rt_write(stream, &__RtResponse::error(status, name, None));
+    (String::new(), String::new(), status)
+}
+
+/// Reads and answers one request; returns (method, path, status) for the log.
+fn __rt_serve(stream: &mut std::net::TcpStream, router: &__RtRouter) -> (String, String, u16) {
+    use std::io::Read;
+    let config = __rt_config();
+    let timeout = Some(std::time::Duration::from_millis(config.timeout_ms));
+    let _ = stream.set_read_timeout(timeout);
+    let _ = stream.set_write_timeout(timeout);
+    let mut buf: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let head_end = loop {
+        if let Some(at) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break at;
+        }
+        if buf.len() > __MAX_HEAD {
+            return __rt_fail(stream, 431, "HeadersTooLarge");
+        }
+        match stream.read(&mut chunk) {
+            Ok(0) => return (String::new(), String::new(), 0),
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(_) => return __rt_fail(stream, 408, "RequestTimeout"),
+        }
+    };
+    if head_end > __MAX_HEAD {
+        return __rt_fail(stream, 431, "HeadersTooLarge");
+    }
+    let head = match std::str::from_utf8(&buf[..head_end]) {
+        Ok(head) => head,
+        Err(_) => return __rt_fail(stream, 400, "BadRequest"),
+    };
+    let mut lines = head.split("\r\n");
+    let request_line = lines.next().unwrap_or("");
+    let parts: Vec<&str> = request_line.split(' ').collect();
+    if parts.len() != 3 || !parts[1].starts_with('/') {
+        return __rt_fail(stream, 400, "BadRequest");
+    }
+    if parts[2] != "HTTP/1.1" && parts[2] != "HTTP/1.0" {
+        return __rt_fail(stream, 505, "HttpVersionNotSupported");
+    }
+    let (method, target) = (parts[0].to_string(), parts[1].to_string());
+    let mut length: usize = 0;
+    let mut media = String::new();
+    let mut content_type = String::new();
+    let mut has_content_type = false;
+    let mut bearer: Option<String> = None;
+    let mut origin: Option<String> = None;
+    let mut host: Option<String> = None;
+    let mut cookie: Option<String> = None;
+    let mut cross_site = false;
+    let mut preflight = false;
+    let mut if_none_match: Option<String> = None;
+    for line in lines {
+        let (name, value) = match line.split_once(':') {
+            Some(pair) => pair,
+            None => return __rt_fail(stream, 400, "BadRequest"),
+        };
+        let (name, value) = (name.trim().to_ascii_lowercase(), value.trim());
+        match name.as_str() {
+            "content-length" => match value.parse::<usize>() {
+                Ok(n) => length = n,
+                Err(_) => return __rt_fail(stream, 400, "BadRequest"),
+            },
+            "transfer-encoding" => return __rt_fail(stream, 411, "LengthRequired"),
+            "content-type" => {
+                has_content_type = true;
+                content_type = value.to_string();
+                media = value
+                    .split(';')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+            }
+            "origin" => origin = Some(value.to_string()),
+            "host" => host = Some(value.to_ascii_lowercase()),
+            "sec-fetch-site" => cross_site = value.eq_ignore_ascii_case("cross-site"),
+            "cookie" => {
+                cookie = value
+                    .split(';')
+                    .filter_map(|c| c.trim().strip_prefix("irq_session="))
+                    .next()
+                    .map(|t| t.to_string())
+                    .filter(|t| !t.is_empty());
+            }
+            "access-control-request-method" => preflight = true,
+            "if-none-match" => if_none_match = Some(value.to_string()),
+            "authorization" => {
+                bearer = value
+                    .strip_prefix("Bearer ")
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty());
+            }
+            _ => {}
+        }
+    }
+    // A form with files may be as large as `[uploads] max_bytes`.
+    let uploads = __rt_uploads();
+    let multipart = media == "multipart/form-data";
+    let limit = match (&uploads, multipart) {
+        (Some(u), true) => u.max_bytes.max(config.max_body),
+        _ => config.max_body,
+    };
+    if length > limit {
+        return __rt_fail(stream, 413, "PayloadTooLarge");
+    }
+    let mut body: Vec<u8> = buf[head_end + 4..].to_vec();
+    while body.len() < length {
+        match stream.read(&mut chunk) {
+            Ok(0) => return __rt_fail(stream, 400, "BadRequest"),
+            Ok(n) => body.extend_from_slice(&chunk[..n]),
+            Err(_) => return __rt_fail(stream, 408, "RequestTimeout"),
+        }
+    }
+    body.truncate(length);
+    __rt_uploads_finish(false);
+    let body = if multipart {
+        let Some(config) = &uploads else {
+            return __rt_fail(stream, 415, "UnsupportedMediaType");
+        };
+        match __rt_multipart(&body, &content_type, config) {
+            Ok(fields) => __rt_form_encode(&fields),
+            Err((status, name, field)) => {
+                __rt_uploads_finish(false);
+                __rt_write(stream, &__RtResponse::error(status, name, field.as_deref()));
+                return (String::new(), String::new(), status);
+            }
+        }
+    } else {
+        match String::from_utf8(body) {
+            Ok(body) => body,
+            Err(_) => return __rt_fail(stream, 400, "InvalidData"),
+        }
+    };
+    // No Content-Type with an empty body is fine; a body must say it is JSON.
+    let media = if !has_content_type && body.is_empty() {
+        "application/json".to_string()
+    } else {
+        media
+    };
+    let path = target
+        .split_once('?')
+        .map_or(target.as_str(), |(p, _)| p)
+        .to_string();
+    // The session cookie counts only for requests a page of this site sent
+    // (CSRF): any request that only reads, or one whose `Origin` is this host.
+    // Browsers send `Origin` with every form post; with `SameSite=Strict` the
+    // cookie is not even sent from other sites. A bearer token always counts:
+    // browsers never add it on their own.
+    let reads_only = method == "GET" || method == "HEAD" || method == "OPTIONS";
+    let same_origin = match (&origin, &host) {
+        (Some(o), Some(h)) => o
+            .split_once("://")
+            .is_some_and(|(_, rest)| rest.eq_ignore_ascii_case(h)),
+        (None, _) => !cross_site,
+        _ => false,
+    };
+    let token = bearer.or(cookie.filter(|_| reads_only || same_origin));
+    let mut response = __rt_dispatch(&method, &target, &body, &media, token.as_deref(), router);
+    // CORS: only the origins irq.toml lists, exactly. A preflight is answered
+    // from the route table (no route runs): its methods are the URL's `Allow`.
+    if let Some(origin) = origin.filter(|o| config.cors.iter().any(|c| c == o)) {
+        if method == "OPTIONS" && preflight && response.status == 405 {
+            let methods = response.allow.take().unwrap_or_default();
+            response = __RtResponse::no_content();
+            response
+                .headers
+                .push(("Access-Control-Allow-Methods".into(), methods));
+            response.headers.push((
+                "Access-Control-Allow-Headers".into(),
+                "Content-Type, Authorization".into(),
+            ));
+            response
+                .headers
+                .push(("Access-Control-Max-Age".into(), "600".into()));
+        }
+        response
+            .headers
+            .push(("Access-Control-Allow-Origin".into(), origin));
+        response.headers.push(("Vary".into(), "Origin".into()));
+    }
+    // A file the browser already has: `304`, without the file.
+    if response.bytes.is_some()
+        && if_none_match.is_some_and(|tags| {
+            response
+                .headers
+                .iter()
+                .find(|(n, _)| n == "ETag")
+                .is_some_and(|(_, etag)| tags.split(',').any(|t| t.trim() == etag))
+        })
+    {
+        response.status = 304;
+        response.bytes = None;
+        response
+            .headers
+            .retain(|(n, _)| n == "ETag" || n == "Cache-Control");
+    }
+    // Saves happen before the answer, so the next request finds the file.
+    __rt_uploads_finish(response.status < 400);
+    __rt_write_as(stream, &response, method == "HEAD");
+    (method, path, response.status)
+}
+
+/// Answers a request whose head and body have been read: decodes the URL
+/// (404 for a bad path segment, 400 for a bad query) and calls the router;
+/// a panic becomes a 500. `irq web test` calls this directly, without a socket.
+pub(crate) fn __rt_dispatch<F>(
+    method: &str,
+    target: &str,
+    body: &str,
+    media: &str,
+    bearer: Option<&str>,
+    router: &F,
+) -> __RtResponse
+where
+    F: Fn(&str, &[String], &[(String, String)], &str, &str, Option<&str>) -> __RtResponse + ?Sized,
+{
+    let (path, query) = match target.split_once('?') {
+        Some((p, q)) => (p, q),
+        None => (target, ""),
+    };
+    // The app's `static/` folder answers every URL under `/static/`; no route can.
+    if path.starts_with("/static/") {
+        return __rt_static(method, path);
+    }
+    let trimmed = if path.len() > 1 {
+        path.trim_end_matches('/')
+    } else {
+        path
+    };
+    let mut segs = Vec::new();
+    for raw in trimmed
+        .split('/')
+        .skip(1)
+        .filter(|s| !s.is_empty() || trimmed != "/")
+    {
+        match __rt_decode(raw, false) {
+            Some(s) if !s.is_empty() => segs.push(s),
+            _ => return __RtResponse::error(404, "NotFound", None),
+        }
+    }
+    let mut pairs = Vec::new();
+    for part in query.split('&').filter(|p| !p.is_empty()) {
+        let (k, v) = part.split_once('=').unwrap_or((part, ""));
+        match (__rt_decode(k, true), __rt_decode(v, true)) {
+            (Some(k), Some(v)) => pairs.push((k, v)),
+            _ => return __RtResponse::error(400, "InvalidData", None),
+        }
+    }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        router(method, &segs, &pairs, body, media, bearer)
+    }))
+    .unwrap_or_else(|_| __rt_trap("panic", "panic"))
+}
+
+/// Serves until the process ends: a thread per connection, at most
+/// `max_connections` at once, and one JSON log line per request on stderr.
+pub(crate) fn __rt_listen(host: &str, port: u16, router: std::sync::Arc<__RtRouter>) {
+    let listener = std::net::TcpListener::bind((host, port)).unwrap_or_else(|e| {
+        eprintln!("cannot listen on {host}:{port}: {e}");
+        std::process::exit(1)
+    });
+    let address = listener
+        .local_addr()
+        .map(|a| a.to_string())
+        .unwrap_or_default();
+    eprintln!("listening on http://{address}");
+    let active = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    for stream in listener.incoming() {
+        let mut stream = match stream {
+            Ok(stream) => stream,
+            Err(_) => continue,
+        };
+        if active.load(std::sync::atomic::Ordering::SeqCst) >= __rt_config().max_connections {
+            __rt_write(
+                &mut stream,
+                &__RtResponse::error(503, "ServiceUnavailable", None),
+            );
+            continue;
+        }
+        active.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let active = active.clone();
+        let router = router.clone();
+        std::thread::spawn(move || {
+            let started = std::time::Instant::now();
+            let (method, path, status) = __rt_serve(&mut stream, &*router);
+            if status != 0 {
+                let mut line = String::from("{\"method\":");
+                __rt_http_str(&method, &mut line);
+                line.push_str(",\"path\":");
+                __rt_http_str(&path, &mut line);
+                line.push_str(&format!(
+                    ",\"status\":{status},\"ms\":{}}}",
+                    started.elapsed().as_millis()
+                ));
+                eprintln!("{line}");
+            }
+            active.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        });
+    }
+}
+
+/// `[--port N] [--host ADDRESS] [--uploads DIR]`, then serve.
+pub(crate) fn __rt_main(default_port: u16, router: std::sync::Arc<__RtRouter>) {
+    let (host, port, _) = __rt_args(default_port, false);
+    __rt_listen(&host, port, router);
+}
+
+/// The server's options: `[--port N] [--host ADDRESS] [--uploads DIR]`, and
+/// `[--db PATH]` when the app has a database. Returns (host, port, database
+/// path); `--uploads` replaces the uploads folder at once.
+pub(crate) fn __rt_args(default_port: u16, database: bool) -> (String, u16, Option<String>) {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut port = default_port;
+    let mut host = String::from("127.0.0.1");
+    let mut db = None;
+    let usage = if database {
+        "usage: [--port N] [--host ADDRESS] [--db PATH] [--uploads DIR]"
+    } else {
+        "usage: [--port N] [--host ADDRESS] [--uploads DIR]"
+    };
+    let mut i = 0;
+    while i < args.len() {
+        match (args[i].as_str(), args.get(i + 1)) {
+            ("--port", Some(p)) => {
+                port = p.parse().unwrap_or_else(|_| {
+                    eprintln!("--port needs a number");
+                    std::process::exit(2)
+                });
+            }
+            ("--host", Some(h)) => host = h.clone(),
+            ("--db", Some(path)) if database => db = Some(path.clone()),
+            // Only an app that takes files has an uploads folder.
+            ("--uploads", Some(dir)) => {
+                if let Some(c) = __rt_uploads() {
+                    __rt_set_uploads(dir, c.max_bytes, c.types.clone());
+                }
+            }
+            _ => {
+                eprintln!("{usage}");
+                std::process::exit(2);
+            }
+        }
+        i += 2;
+    }
+    (host, port, db)
+}
+
+/// The fields of an `application/x-www-form-urlencoded` body; `None` when it
+/// is malformed.
+pub(crate) fn __rt_form(body: &str) -> Option<Vec<(String, String)>> {
+    let mut pairs = Vec::new();
+    for part in body.split('&').filter(|p| !p.is_empty()) {
+        let (k, v) = part.split_once('=').unwrap_or((part, ""));
+        pairs.push((__rt_decode(k, true)?, __rt_decode(v, true)?));
+    }
+    Some(pairs)
+}
+
+// ---------------------------------------------------------------- uploads
+//
+// A form with files (`multipart/form-data`) is read here, before any route
+// runs. Each file goes to `<uploads>/.incoming/` under a random name and is
+// known only to this request, by a handle the route's `Upload` field holds: a
+// text field cannot pose as a file. A file's type is read from its first
+// bytes, never from what the browser says, and must be one irq.toml allows.
+// `save_upload` and `delete_upload` take effect only when the request
+// succeeds (a status below 400), like a database transaction; files nobody
+// saved are deleted once the answer is sent.
+
+/// `[uploads]` in irq.toml.
+pub(crate) struct __RtUploadConfig {
+    pub(crate) dir: std::path::PathBuf,
+    /// The largest request with files, in bytes.
+    pub(crate) max_bytes: usize,
+    /// The content types a file may have (from its content).
+    pub(crate) types: Vec<String>,
+}
+
+static __RT_UPLOADS: std::sync::Mutex<Option<std::sync::Arc<__RtUploadConfig>>> =
+    std::sync::Mutex::new(None);
+
+#[allow(dead_code)]
+pub(crate) fn __rt_set_uploads(dir: &str, max_bytes: usize, types: Vec<String>) {
+    // The folder is made when the first file arrives.
+    let dir = std::path::PathBuf::from(dir);
+    *__RT_UPLOADS.lock().unwrap_or_else(|e| e.into_inner()) =
+        Some(std::sync::Arc::new(__RtUploadConfig {
+            dir,
+            max_bytes,
+            types,
+        }));
+}
+
+fn __rt_uploads() -> Option<std::sync::Arc<__RtUploadConfig>> {
+    __RT_UPLOADS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+struct __RtIncoming {
+    handle: String,
+    path: std::path::PathBuf,
+    name: String,
+    kind: &'static str,
+    extension: &'static str,
+    size: u64,
+}
+
+enum __RtUploadChange {
+    Save(std::path::PathBuf, std::path::PathBuf),
+    Delete(std::path::PathBuf),
+}
+
+thread_local! {
+    static __RT_INCOMING: std::cell::RefCell<Vec<__RtIncoming>> = const { std::cell::RefCell::new(Vec::new()) };
+    static __RT_CHANGES: std::cell::RefCell<Vec<__RtUploadChange>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// 128 random bits as hex, from the standard library's OS-seeded hasher keys.
+fn __rt_random_hex() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let mut out = String::new();
+    for part in 0..2u64 {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u128(nanos);
+        h.write_u64(n);
+        h.write_u64(part);
+        out.push_str(&format!("{:016x}", h.finish()));
+    }
+    out
+}
+
+/// A file's type from its content: (content type, extension).
+fn __rt_sniff(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]) {
+        Some(("image/png", "png"))
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some(("image/jpeg", "jpg"))
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some(("image/gif", "gif"))
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some(("image/webp", "webp"))
+    } else if bytes.starts_with(b"%PDF-") {
+        Some(("application/pdf", "pdf"))
+    } else if std::str::from_utf8(bytes).is_ok_and(|text| {
+        !text.is_empty()
+            && !text
+                .chars()
+                .any(|c| c.is_control() && c != '\n' && c != '\r' && c != '\t')
+    }) {
+        Some(("text/plain", "txt"))
+    } else {
+        None
+    }
+}
+
+fn __rt_type_of_extension(extension: &str) -> Option<&'static str> {
+    Some(match extension {
+        "png" => "image/png",
+        "jpg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "pdf" => "application/pdf",
+        "txt" => "text/plain; charset=utf-8",
+        _ => return None,
+    })
+}
+
+/// The name the browser gave, made safe to show: no folders, no control
+/// characters, at most 255 characters.
+fn __rt_file_name(raw: &str) -> String {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or("");
+    let clean: String = base
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(255)
+        .collect::<String>()
+        .trim()
+        .to_string();
+    if clean.is_empty() || clean == "." || clean == ".." {
+        "file".to_string()
+    } else {
+        clean
+    }
+}
+
+/// `form-data; name="x"; filename="y"` → (name, filename).
+fn __rt_disposition(value: &str) -> Option<(String, Option<String>)> {
+    let mut parts = value.split(';');
+    if !parts.next()?.trim().eq_ignore_ascii_case("form-data") {
+        return None;
+    }
+    let mut name = None;
+    let mut file = None;
+    for part in parts {
+        let (key, raw) = part.trim().split_once('=')?;
+        let text = raw
+            .trim()
+            .strip_prefix('"')
+            .and_then(|r| r.strip_suffix('"'))
+            .unwrap_or(raw.trim())
+            .replace("%22", "\"");
+        match key.trim().to_ascii_lowercase().as_str() {
+            "name" => name = Some(text),
+            "filename" => file = Some(text),
+            _ => {}
+        }
+    }
+    Some((name.filter(|n| !n.is_empty())?, file))
+}
+
+fn __rt_find(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    (from..=haystack.len() - needle.len()).find(|&i| &haystack[i..i + needle.len()] == needle)
+}
+
+/// Reads a `multipart/form-data` body: text fields as they are, each file
+/// stored under `.incoming/` and named by its handle. An error is
+/// (status, error name, field).
+fn __rt_multipart(
+    body: &[u8],
+    content_type: &str,
+    config: &__RtUploadConfig,
+) -> Result<Vec<(String, String)>, (u16, &'static str, Option<String>)> {
+    let bad = || (400, "InvalidData", None);
+    let boundary = content_type
+        .split(';')
+        .skip(1)
+        .find_map(|p| {
+            let (k, v) = p.trim().split_once('=')?;
+            k.trim()
+                .eq_ignore_ascii_case("boundary")
+                .then(|| v.trim().trim_matches('"').to_string())
+        })
+        .filter(|b| !b.is_empty() && b.len() <= 70)
+        .ok_or_else(bad)?;
+    let delimiter = format!("--{boundary}").into_bytes();
+    let mut at = __rt_find(body, &delimiter, 0).ok_or_else(bad)? + delimiter.len();
+    let next = format!("\r\n--{boundary}").into_bytes();
+    let mut fields = Vec::new();
+    loop {
+        if body[at..].starts_with(b"--") {
+            return Ok(fields);
+        }
+        if !body[at..].starts_with(b"\r\n") {
+            return Err(bad());
+        }
+        at += 2;
+        let head_end = __rt_find(body, b"\r\n\r\n", at).ok_or_else(bad)?;
+        let head = std::str::from_utf8(&body[at..head_end]).map_err(|_| bad())?;
+        let content_start = head_end + 4;
+        let content_end = __rt_find(body, &next, content_start).ok_or_else(bad)?;
+        let content = &body[content_start..content_end];
+        at = content_end + next.len();
+        if fields.len() >= 100 {
+            return Err(bad());
+        }
+        let disposition = head
+            .split("\r\n")
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.trim()
+                    .eq_ignore_ascii_case("content-disposition")
+                    .then(|| value.trim().to_string())
+            })
+            .ok_or_else(bad)?;
+        let (name, file) = __rt_disposition(&disposition).ok_or_else(bad)?;
+        match file {
+            None => {
+                let text = std::str::from_utf8(content)
+                    .map_err(|_| (400, "InvalidData", Some(name.clone())))?;
+                fields.push((name, text.to_string()));
+            }
+            // An empty file input sends a part with no name and no bytes: no file.
+            Some(file) if file.is_empty() && content.is_empty() => {}
+            Some(file) => {
+                let handle = __rt_accept_file(&name, &file, content, config)?;
+                fields.push((name, handle));
+            }
+        }
+    }
+}
+
+/// Keeps one file of this request under `.incoming/` and returns its handle,
+/// if its content is a type irq.toml allows.
+fn __rt_accept_file(
+    field: &str,
+    file: &str,
+    content: &[u8],
+    config: &__RtUploadConfig,
+) -> Result<String, (u16, &'static str, Option<String>)> {
+    let (kind, extension) = __rt_sniff(content)
+        .filter(|(kind, _)| config.types.iter().any(|t| t == kind))
+        .ok_or((415, "UnsupportedFileType", Some(field.to_string())))?;
+    let handle = __rt_random_hex();
+    let path = config.dir.join(".incoming").join(&handle);
+    std::fs::create_dir_all(config.dir.join(".incoming"))
+        .and_then(|()| std::fs::write(&path, content))
+        .map_err(|_| (500, "UploadFailed", None))?;
+    __RT_INCOMING.with(|list| {
+        list.borrow_mut().push(__RtIncoming {
+            handle: handle.clone(),
+            path,
+            name: __rt_file_name(file),
+            kind,
+            extension,
+            size: content.len() as u64,
+        })
+    });
+    Ok(handle)
+}
+
+/// A form with files, given as its parts rather than as bytes (`irq web
+/// test`): the body the routes decode, or the error a server would answer.
+#[allow(dead_code)]
+pub(crate) fn __rt_accept_form(
+    texts: &[(String, String)],
+    files: &[(String, String, Vec<u8>)],
+) -> Result<String, __RtResponse> {
+    __rt_uploads_finish(false);
+    let Some(config) = __rt_uploads() else {
+        return Err(__RtResponse::error(415, "UnsupportedMediaType", None));
+    };
+    let mut fields = texts.to_vec();
+    for (field, file, content) in files {
+        match __rt_accept_file(field, file, content, &config) {
+            Ok(handle) => fields.push((field.clone(), handle)),
+            Err((status, name, at)) => {
+                __rt_uploads_finish(false);
+                return Err(__RtResponse::error(status, name, at.as_deref()));
+            }
+        }
+    }
+    Ok(__rt_form_encode(&fields))
+}
+
+/// The end of a request that `__rt_serve` did not read (`irq web test`).
+#[allow(dead_code)]
+pub(crate) fn __rt_uploads_done(success: bool) {
+    __rt_uploads_finish(success);
+}
+
+/// `application/x-www-form-urlencoded` text of the fields: what the routes
+/// decode, with each file field holding its handle.
+fn __rt_form_encode(fields: &[(String, String)]) -> String {
+    let encode = |s: &str| {
+        let mut out = String::new();
+        for b in s.bytes() {
+            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                out.push(b as char);
+            } else {
+                out.push_str(&format!("%{b:02X}"));
+            }
+        }
+        out
+    };
+    fields
+        .iter()
+        .map(|(k, v)| format!("{}={}", encode(k), encode(v)))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+fn __rt_incoming<T>(handle: &str, read: impl FnOnce(&__RtIncoming) -> T) -> Option<T> {
+    __RT_INCOMING.with(|list| list.borrow().iter().find(|f| f.handle == handle).map(read))
+}
+
+/// Whether `handle` names a file of this request (an `Upload` field's value).
+#[allow(dead_code)]
+pub(crate) fn __rt_upload_known(handle: &str) -> bool {
+    __rt_incoming(handle, |_| ()).is_some()
+}
+
+#[allow(dead_code)]
+pub(crate) fn __rt_upload_name(handle: &str) -> String {
+    __rt_incoming(handle, |f| f.name.clone()).unwrap_or_default()
+}
+
+#[allow(dead_code)]
+pub(crate) fn __rt_upload_type(handle: &str) -> String {
+    __rt_incoming(handle, |f| f.kind.to_string()).unwrap_or_default()
+}
+
+#[allow(dead_code)]
+pub(crate) fn __rt_upload_size(handle: &str) -> u64 {
+    __rt_incoming(handle, |f| f.size).unwrap_or(0)
+}
+
+/// The id a saved file will have: 32 hex digits and its extension. The file
+/// is moved in place when the request succeeds.
+#[allow(dead_code)]
+pub(crate) fn __rt_upload_save(handle: &str) -> String {
+    let Some(config) = __rt_uploads() else {
+        return String::new();
+    };
+    let Some((from, extension)) = __rt_incoming(handle, |f| (f.path.clone(), f.extension)) else {
+        return String::new();
+    };
+    let id = format!("{}.{extension}", __rt_random_hex());
+    let to = config.dir.join(&id);
+    __RT_CHANGES.with(|c| c.borrow_mut().push(__RtUploadChange::Save(from, to)));
+    id
+}
+
+/// An id as `save_upload` makes them; anything else names no file.
+fn __rt_upload_id_ok(id: &str) -> bool {
+    match id.split_once('.') {
+        Some((hex, extension)) => {
+            hex.len() == 32
+                && hex.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
+                && __rt_type_of_extension(extension).is_some()
+        }
+        None => false,
+    }
+}
+
+/// Where a stored file's bytes are now: the folder, or a file this request saved.
+fn __rt_upload_source(id: &str) -> Option<std::path::PathBuf> {
+    if !__rt_upload_id_ok(id) {
+        return None;
+    }
+    let config = __rt_uploads()?;
+    let path = config.dir.join(id);
+    let pending = __RT_CHANGES.with(|c| {
+        let mut found = None;
+        for change in c.borrow().iter() {
+            match change {
+                __RtUploadChange::Save(from, to) if *to == path => found = Some(Some(from.clone())),
+                __RtUploadChange::Delete(gone) if *gone == path => found = Some(None),
+                _ => {}
+            }
+        }
+        found
+    });
+    match pending {
+        Some(source) => source,
+        None => path.is_file().then_some(path),
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn __rt_upload_exists(id: &str) -> bool {
+    __rt_upload_source(id).is_some()
+}
+
+#[allow(dead_code)]
+pub(crate) fn __rt_upload_delete(id: &str) -> bool {
+    if __rt_upload_source(id).is_none() {
+        return false;
+    }
+    if let Some(config) = __rt_uploads() {
+        let path = config.dir.join(id);
+        __RT_CHANGES.with(|c| c.borrow_mut().push(__RtUploadChange::Delete(path)));
+    }
+    true
+}
+
+/// A route's `Download`: the stored file. Images and plain text show in the
+/// browser; anything else (a PDF) is saved as a file. Nothing in it can run.
+#[allow(dead_code)]
+pub(crate) fn __rt_upload_response(id: &str) -> __RtResponse {
+    let extension = id.rsplit('.').next().unwrap_or("");
+    let (Some(path), Some(kind)) = (__rt_upload_source(id), __rt_type_of_extension(extension))
+    else {
+        return __RtResponse::error(404, "NotFound", None);
+    };
+    let Ok(bytes) = std::fs::read(&path) else {
+        return __RtResponse::error(404, "NotFound", None);
+    };
+    let inline = kind.starts_with("image/") || kind.starts_with("text/plain");
+    __RtResponse {
+        status: 200,
+        body: String::new(),
+        allow: None,
+        headers: vec![
+            ("Content-Type".into(), kind.into()),
+            (
+                "Content-Disposition".into(),
+                format!(
+                    "{}; filename=\"{id}\"",
+                    if inline { "inline" } else { "attachment" }
+                ),
+            ),
+            ("Cache-Control".into(), "private, no-cache".into()),
+            (
+                "Content-Security-Policy".into(),
+                "default-src 'none'; frame-ancestors 'none'; sandbox".into(),
+            ),
+        ],
+        bytes: Some(std::sync::Arc::new(bytes)),
+    }
+}
+
+/// After the answer: a success applies this request's saves and deletes; then
+/// files nobody saved are removed.
+fn __rt_uploads_finish(success: bool) {
+    let changes = __RT_CHANGES.with(|c| std::mem::take(&mut *c.borrow_mut()));
+    if success {
+        for change in changes {
+            match change {
+                __RtUploadChange::Save(from, to) => {
+                    if std::fs::rename(&from, &to).is_err() {
+                        let _ = std::fs::copy(&from, &to);
+                    }
+                }
+                __RtUploadChange::Delete(path) => {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+        }
+    }
+    let incoming = __RT_INCOMING.with(|list| std::mem::take(&mut *list.borrow_mut()));
+    for file in incoming {
+        let _ = std::fs::remove_file(file.path);
+    }
+}

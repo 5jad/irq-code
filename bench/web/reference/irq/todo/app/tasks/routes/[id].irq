@@ -1,0 +1,30 @@
+pub struct Path
+  id: i64
+
+pub struct Payload
+  done: bool
+
+# GET /tasks/:id (404 for another user's task)
+pub fn get(path: Path, user: CurrentUser, db: Db) -> Task | err(NotFound, DbError)
+  auth: user
+  reads: db
+  body:
+    let task: Task = try find(db, user_id(user), path.id)
+    return ok(task)
+
+# PATCH /tasks/:id sets `done`.
+pub fn patch(path: Path, payload: Payload, user: CurrentUser, db: Db) -> Task | err(NotFound, DbError)
+  auth: user
+  reads: db
+  writes: db
+  body:
+    let task: Task = try mark(db, user_id(user), path.id, payload.done)
+    return ok(task)
+
+# DELETE /tasks/:id
+pub fn delete(path: Path, user: CurrentUser, db: Db) -> () | err(NotFound, DbError)
+  auth: user
+  writes: db
+  body:
+    try remove_task(db, user_id(user), path.id)
+    return ok(())

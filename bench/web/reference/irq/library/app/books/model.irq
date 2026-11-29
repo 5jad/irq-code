@@ -1,0 +1,14 @@
+pub struct Book
+  id: i64
+  title: str
+  available: bool
+
+pub struct Loan
+  id: i64
+  title: str
+
+pub fn book_title(text: str) -> str | err(InvalidTitle)
+  body:
+    if len(text) == 0 or len(text) > 200:
+      return err(InvalidTitle)
+    return ok(text)

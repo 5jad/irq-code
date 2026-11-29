@@ -1,0 +1,74 @@
+# The tasks table belongs to this feature (db/migrations/0001 and 0003). Every
+# query names its owner, so a user only ever reaches their own tasks.
+use accounts
+
+pub fn all(db: Db, owner: accounts.AccountId) -> list<Task> | err(DbError)
+  reads: db
+  body:
+    let tasks: list<Task> = try query(db, "SELECT id, title, done FROM tasks WHERE owner = ? ORDER BY id", [owner])
+    return ok(tasks)
+
+pub fn everyone(db: Db) -> list<Task> | err(DbError)
+  reads: db
+  body:
+    let tasks: list<Task> = try query(db, "SELECT id, title, done FROM tasks ORDER BY id", [])
+    return ok(tasks)
+
+pub fn find(db: Db, owner: accounts.AccountId, id: TaskId) -> Task | err(NotFound, DbError)
+  reads: db
+  body:
+    let task: Task = try query_one(db, "SELECT id, title, done FROM tasks WHERE id = ? AND owner = ?", [id, owner])
+    return ok(task)
+
+pub fn create(db: Db, owner: accounts.AccountId, t: Title) -> Task | err(DbError)
+  writes: db
+  body:
+    let id: i64 = try insert(db, "INSERT INTO tasks (title, owner) VALUES (?, ?)", [t, owner])
+    return ok(Task(id: TaskId(value: id), title: t.value, done: false))
+
+pub fn finish(db: Db, owner: accounts.AccountId, id: TaskId) -> Task | err(NotFound, DbError)
+  reads: db
+  writes: db
+  body:
+    let changed: u64 = try execute(db, "UPDATE tasks SET done = 1 WHERE id = ? AND owner = ?", [id, owner])
+    if changed == 0:
+      return err(NotFound)
+    let task: Task = try find(db, owner, id)
+    return ok(task)
+
+pub fn delete_task(db: Db, owner: accounts.AccountId, id: TaskId) -> () | err(NotFound, DbError)
+  writes: db
+  body:
+    let changed: u64 = try execute(db, "DELETE FROM tasks WHERE id = ? AND owner = ?", [id, owner])
+    if changed == 0:
+      return err(NotFound)
+    return ok(())
+
+test "an owner only reaches their own tasks"
+  db: fresh
+  body:
+    let me: accounts.AccountId = accounts.AccountId(value: 1)
+    let other: accounts.AccountId = accounts.AccountId(value: 2)
+    match title("buy tea"):
+      ok(t):
+        match create(db, me, t):
+          ok(task):
+            match find(db, other, task.id):
+              ok(found):
+                assert(false)
+              err(e):
+                assert(true)
+            match finish(db, me, task.id):
+              ok(done):
+                assert(done.done)
+              err(e):
+                assert(false)
+          err(e):
+            assert(false)
+      err(e):
+        assert(false)
+    match all(db, other):
+      ok(tasks):
+        assert(len(tasks) == 0)
+      err(e):
+        assert(false)

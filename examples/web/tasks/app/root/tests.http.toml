@@ -1,0 +1,4 @@
+[[case]]
+name = "the app is healthy"
+request = { method = "GET", path = "/health" }
+expect = { status = 200, body = { status = "ok" } }

@@ -1,0 +1,20 @@
+pub struct Payload
+  title: str
+  content: str
+
+# GET /posts: every post, without its content.
+pub fn get(db: Db) -> list<Summary> | err(DbError)
+  auth: none
+  reads: db
+  body:
+    let found: list<Summary> = try summaries(db)
+    return ok(found)
+
+# POST /posts: the author is the caller, never a field of the request.
+pub fn post(payload: Payload, user: CurrentUser, db: Db) -> Post | err(InvalidTitle, InvalidContent, DbError)
+  auth: user
+  writes: db
+  body:
+    let d: Draft = try draft(payload.title, payload.content)
+    let created: Post = try write(db, user_id(user), d)
+    return ok(created)

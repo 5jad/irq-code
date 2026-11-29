@@ -33,7 +33,7 @@ fn main() -> ExitCode {
     }
     let valid_args = match command {
         "check" | "check-project" | "emit-rust" | "fmt" | "fix" | "emit-rust-project"
-        | "verify" => args.len() == 3,
+        | "verify" | "test" => args.len() == 3,
         "run-project" => args.len() >= 5,
         "build" => args.len() == 4,
         "run" | "interpret" => args.len() >= 4,
@@ -44,7 +44,7 @@ fn main() -> ExitCode {
             &[Diagnostic::error(
                 codes::INVALID_USAGE,
                 "usage_error",
-                "usage: irq <check|check-project|emit-rust|fmt|fix|verify> <file.irq|project-dir> | irq build [--bin] <file.irq> <output> | irq run <file.irq> <function> [args...] | irq interpret <file.irq> <function> [args...] | irq emit-rust-project <dir> | irq run-project <dir> <module> <function> [args...] | irq web <check|routes|build|serve> <app> ... | irq prompt | irq lsp",
+                "usage: irq <check|check-project|emit-rust|fmt|fix|verify|test> <file.irq|project-dir> | irq build [--bin] <file.irq> <output> | irq run <file.irq> <function> [args...] | irq interpret <file.irq> <function> [args...] | irq emit-rust-project <dir> | irq run-project <dir> <module> <function> [args...] | irq web <check|routes|build|serve> <app> ... | irq prompt | irq lsp",
             )],
             &SourceMap::default(),
         );
@@ -201,6 +201,51 @@ fn main() -> ExitCode {
         emit_error(&diagnostics, &sources);
         return ExitCode::FAILURE;
     }
+    if command == "test" {
+        return match irq_hir::lower_with_tests(&module, &[]) {
+            Ok((hir, tests)) => {
+                let results: Vec<TestResult> = tests
+                    .iter()
+                    .zip(&module.tests)
+                    .map(|((name, function), test)| {
+                        if test.fresh_db {
+                            return TestResult {
+                                name: name.clone(),
+                                kind: "irq",
+                                file: None,
+                                line: test.line,
+                                failure: Some(
+                                    "`db: fresh` needs an irq-web app's database: run `irq web test`"
+                                        .to_owned(),
+                                ),
+                            };
+                        }
+                        run_irq_test(
+                            std::slice::from_ref(&hir),
+                            0,
+                            name,
+                            function,
+                            test.line,
+                            None,
+                            None,
+                        )
+                    })
+                    .collect();
+                test_report(&results)
+            }
+            Err(error) => {
+                emit_error(
+                    &[Diagnostic::error(
+                        codes::TYPE_EXPRESSION,
+                        "hir_lowering_error",
+                        error.to_string(),
+                    )],
+                    &sources,
+                );
+                ExitCode::FAILURE
+            }
+        };
+    }
     let hir = match irq_hir::lower(&module) {
         Ok(hir) => hir,
         Err(error) => {
@@ -216,6 +261,32 @@ fn main() -> ExitCode {
         }
     };
 
+    if matches!(command, "emit-rust" | "build" | "run")
+        && irq_codegen_rust::needs_database(std::slice::from_ref(&hir))
+    {
+        emit_error(
+            &[Diagnostic::error(
+                codes::INVALID_USAGE,
+                "usage_error",
+                "a module that takes `Db` runs inside an irq-web app: `irq web dev`, `irq web test` or `irq web build`",
+            )],
+            &sources,
+        );
+        return ExitCode::FAILURE;
+    }
+    if matches!(command, "emit-rust" | "build" | "run")
+        && irq_codegen_rust::needs_uploads(std::slice::from_ref(&hir))
+    {
+        emit_error(
+            &[Diagnostic::error(
+                codes::INVALID_USAGE,
+                "usage_error",
+                "a module that takes files (`Upload`, `Uploads`, `Download`) runs inside an irq-web app: `irq web dev`, `irq web test` or `irq web build`",
+            )],
+            &sources,
+        );
+        return ExitCode::FAILURE;
+    }
     match command {
         "emit-rust" => match irq_codegen_rust::emit(&hir) {
             Ok(code) => {
@@ -969,7 +1040,7 @@ fn web_command(args: &[String]) -> ExitCode {
             &[Diagnostic::error(
                 codes::INVALID_USAGE,
                 "usage_error",
-                "usage: irq web check <app> | irq web routes <app> | irq web build <app> <output> | irq web serve <app> [--port N] [--host ADDRESS]",
+                "usage: irq web check <app> | irq web routes <app> | irq web build <app> <output> | irq web serve <app> [--port N] [--host ADDRESS] | irq web dev <app> [--port N] [--host ADDRESS] [--db FILE] [--uploads DIR] | irq web map <app> [feature] | irq web explain <app> <METHOD> <url> | irq web test <app> [--cover] | irq web audit <app> [--markdown] | irq web openapi <app> | irq web new <dir> | irq web add feature <app> <name> | irq web add route <app> <feature/path> [method]",
             )],
             &SourceMap::default(),
         );
@@ -978,16 +1049,66 @@ fn web_command(args: &[String]) -> ExitCode {
     let (Some(sub), Some(root)) = (args.get(2), args.get(3)) else {
         return usage();
     };
+    // Scaffolding: no app to load first.
+    let made = match (sub.as_str(), args.len()) {
+        ("new", 4) => Some(irq_web::scaffold::new_app(Path::new(root))),
+        ("add", 6) if root == "feature" => Some(irq_web::scaffold::add_feature(
+            Path::new(&args[4]),
+            &args[5],
+        )),
+        ("add", 6 | 7) if root == "route" => Some(irq_web::scaffold::add_route(
+            Path::new(&args[4]),
+            &args[5],
+            args.get(6).map_or("get", String::as_str),
+        )),
+        ("new" | "add", _) => return usage(),
+        _ => None,
+    };
+    if let Some(made) = made {
+        return match made {
+            Ok(files) => {
+                let files: Vec<String> = files
+                    .iter()
+                    .map(|f| format!("{:?}", f.to_string_lossy().replace('\\', "/")))
+                    .collect();
+                println!(
+                    "{{\"status\":\"ok\",\"kind\":\"web_scaffold\",\"files\":[{}]}}",
+                    files.join(",")
+                );
+                ExitCode::SUCCESS
+            }
+            Err(message) => {
+                emit_error(
+                    &[Diagnostic::error(
+                        codes::INVALID_USAGE,
+                        "web_error",
+                        message,
+                    )],
+                    &SourceMap::default(),
+                );
+                ExitCode::FAILURE
+            }
+        };
+    }
     let valid = match sub.as_str() {
         "check" | "routes" => args.len() == 4,
         "build" => args.len() == 5,
         "serve" => args.len() >= 4,
+        "dev" => args.len() >= 4,
+        "map" => args.len() == 4 || args.len() == 5,
+        "explain" => args.len() == 6,
+        "test" => args.len() == 4 || (args.len() == 5 && args[4] == "--cover"),
+        "audit" => args.len() == 4 || (args.len() == 5 && args[4] == "--markdown"),
+        "openapi" => args.len() == 4,
         _ => false,
     };
     if !valid {
         return usage();
     }
     let root = Path::new(root);
+    if sub == "dev" {
+        return web_dev(root, &args[4..]).unwrap_or_else(|()| usage());
+    }
     let app = match irq_web::load(root) {
         Ok(app) => app,
         Err(problems) => {
@@ -1008,6 +1129,72 @@ fn web_command(args: &[String]) -> ExitCode {
         "routes" => {
             println!("{}", irq_web::routes_json(&app));
             ExitCode::SUCCESS
+        }
+        "test" => web_test(&app, args.len() == 5),
+        "openapi" => match irq_web::lower(&app) {
+            Ok(modules) => {
+                println!("{}", irq_web::openapi::openapi_json(&app, &modules));
+                ExitCode::SUCCESS
+            }
+            Err(message) => {
+                emit_error(
+                    &[Diagnostic::error(
+                        codes::CODEGEN_ERROR,
+                        "web_error",
+                        message,
+                    )],
+                    &SourceMap::default(),
+                );
+                ExitCode::FAILURE
+            }
+        },
+        "audit" => match irq_web::lower(&app) {
+            Ok(modules) => {
+                let report = irq_web::audit::audit(&app, &modules);
+                if args.len() == 5 {
+                    print!("{}", irq_web::audit::audit_markdown(&app, &report));
+                } else {
+                    println!("{}", irq_web::audit::audit_json(&app, &report));
+                }
+                ExitCode::SUCCESS
+            }
+            Err(message) => {
+                emit_error(
+                    &[Diagnostic::error(
+                        codes::CODEGEN_ERROR,
+                        "web_error",
+                        message,
+                    )],
+                    &SourceMap::default(),
+                );
+                ExitCode::FAILURE
+            }
+        },
+        "map" | "explain" => {
+            let answer = irq_web::lower(&app).and_then(|modules| {
+                if sub == "map" {
+                    irq_web::map_json(&app, &modules, args.get(4).map(String::as_str))
+                } else {
+                    irq_web::explain_json(&app, &modules, &args[4], &args[5])
+                }
+            });
+            match answer {
+                Ok(json) => {
+                    println!("{json}");
+                    ExitCode::SUCCESS
+                }
+                Err(message) => {
+                    emit_error(
+                        &[Diagnostic::error(
+                            codes::INVALID_USAGE,
+                            "web_error",
+                            message,
+                        )],
+                        &SourceMap::default(),
+                    );
+                    ExitCode::FAILURE
+                }
+            }
         }
         "build" => match web_build(&app, Path::new(&args[4])) {
             Ok(()) => {
@@ -1036,6 +1223,42 @@ fn web_command(args: &[String]) -> ExitCode {
     }
 }
 
+/// `irq web dev`: the interpreter serves the app and reloads it when files change.
+/// Diagnostics go to stdout as JSON (like `irq web check`); the request log and
+/// `listening on ...` go to stderr, as with the built server.
+fn web_dev(root: &Path, options: &[String]) -> Result<ExitCode, ()> {
+    let mut port = None;
+    let mut host = String::from("127.0.0.1");
+    let mut db = None;
+    let mut uploads = None;
+    let mut i = 0;
+    while i < options.len() {
+        match (options[i].as_str(), options.get(i + 1)) {
+            ("--port", Some(p)) => port = Some(p.parse().map_err(|_| ())?),
+            ("--host", Some(h)) => host = h.clone(),
+            ("--db", Some(d)) => db = Some(PathBuf::from(d)),
+            ("--uploads", Some(d)) => uploads = Some(PathBuf::from(d)),
+            _ => return Err(()),
+        }
+        i += 2;
+    }
+    let report_root = root.to_owned();
+    let report = move |problems: &[irq_web::WebDiagnostic]| {
+        if problems.is_empty() {
+            eprintln!("{{\"level\":\"info\",\"event\":\"loaded\",\"mode\":\"interpreter\"}}");
+        } else {
+            web_diagnostics(&report_root, problems);
+        }
+    };
+    match irq_web::dev::serve(root, &host, port, db, uploads, report) {
+        Ok(()) => Ok(ExitCode::SUCCESS),
+        Err(problems) => {
+            web_diagnostics(root, &problems);
+            Ok(ExitCode::FAILURE)
+        }
+    }
+}
+
 /// Generates the server and compiles it with `rustc` into `output`.
 fn web_build(app: &irq_web::WebApp, output: &Path) -> Result<(), ExitCode> {
     let fail = |code: &'static str, kind: &'static str, message: String| {
@@ -1049,6 +1272,10 @@ fn web_build(app: &irq_web::WebApp, output: &Path) -> Result<(), ExitCode> {
         irq_web::lower(app).map_err(|m| fail(codes::CODEGEN_ERROR, "codegen_error", m))?;
     let generated = irq_web::emit_server(app, &modules)
         .map_err(|m| fail(codes::CODEGEN_ERROR, "codegen_error", m))?;
+    if irq_web::needs_native(app, &modules) {
+        return cargo_build_server(&generated, output, app.postgres.is_some())
+            .map_err(|(code, kind, message)| fail(code, kind, message));
+    }
     let source = env::temp_dir().join(format!("irq_web_{}_server.rs", std::process::id()));
     fs::write(&source, generated).map_err(|e| fail(codes::IO_ERROR, "io_error", e.to_string()))?;
     let compile = Command::new("rustc")
@@ -1069,6 +1296,86 @@ fn web_build(app: &irq_web::WebApp, output: &Path) -> Result<(), ExitCode> {
             codes::RUSTC_UNAVAILABLE,
             "rustc_unavailable",
             e.to_string(),
+        )),
+    }
+}
+
+/// `Cargo.toml` of a server with a database: SQLite comes from rusqlite.
+const SERVER_MANIFEST: &str = "[package]\nname = \"irq_server\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\n\n[dependencies]\nrusqlite = { version = \"=0.39.0\", features = [\"bundled\"] }\nargon2 = \"=0.6.0\"\nsha2 = \"=0.11.2\"\ngetrandom = \"=0.4.3\"\nureq = { version = \"=3.5.2\", default-features = false, features = [\"rustls\"] }\npostgres = { version = \"=0.19.14\", optional = true }\ntokio-postgres-rustls = { version = \"=0.14.0\", features = [\"ring\", \"webpki-roots\"], optional = true }\n\n[features]\npostgres = [\"dep:postgres\", \"dep:tokio-postgres-rustls\"]\n\n[profile.release]\nopt-level = 2\n\n[workspace]\n";
+
+/// The exact dependency versions of that build (they compile with this
+/// project's minimum Rust). `--locked` makes cargo use them.
+const SERVER_LOCK: &str = include_str!("web_server.lock");
+
+/// Builds a server that uses the database with cargo: the generated program is
+/// `src/main.rs` of a small project. Its target directory is kept between
+/// builds (in the system temporary directory), so SQLite compiles once.
+fn cargo_build_server(
+    generated: &str,
+    output: &Path,
+    postgres: bool,
+) -> Result<(), (&'static str, &'static str, String)> {
+    let io = |e: std::io::Error| (codes::IO_ERROR, "io_error", e.to_string());
+    let project = env::temp_dir().join(format!("irq_web_{}_project", std::process::id()));
+    let _ = fs::remove_dir_all(&project);
+    fs::create_dir_all(project.join("src")).map_err(io)?;
+    // Builds share the target directory (dependencies compile once), so each
+    // build names its binary itself: two builds at once must not copy each
+    // other's executable.
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let bin = format!(
+        "irq_server_{}_{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    fs::write(
+        project.join("Cargo.toml"),
+        format!("{SERVER_MANIFEST}\n[[bin]]\nname = \"{bin}\"\npath = \"src/main.rs\"\n"),
+    )
+    .map_err(io)?;
+    fs::write(project.join("Cargo.lock"), SERVER_LOCK).map_err(io)?;
+    fs::write(
+        project.join("src").join("main.rs"),
+        format!("#![allow(warnings)]\n{generated}"),
+    )
+    .map_err(io)?;
+    let target = env::temp_dir().join("irq-web-target");
+    let result = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+        .args([
+            "build",
+            "--release",
+            "--locked",
+            "--quiet",
+            "--manifest-path",
+        ])
+        .arg(project.join("Cargo.toml"))
+        .args(if postgres {
+            &["--features", "postgres"][..]
+        } else {
+            &[][..]
+        })
+        .arg("--target-dir")
+        .arg(&target)
+        .output();
+    let _ = fs::remove_dir_all(&project);
+    match result {
+        Ok(r) if r.status.success() => {
+            let built = target
+                .join("release")
+                .join(format!("{bin}{}", env::consts::EXE_SUFFIX));
+            let copied = fs::copy(&built, output).map(|_| ()).map_err(io);
+            let _ = fs::remove_file(&built);
+            copied
+        }
+        Ok(r) => Err((
+            codes::RUSTC_ERROR,
+            "cargo_error",
+            String::from_utf8_lossy(&r.stderr).into_owned(),
+        )),
+        Err(e) => Err((
+            codes::RUSTC_UNAVAILABLE,
+            "cargo_unavailable",
+            format!("an app with a database is built with cargo: {e}"),
         )),
     }
 }
@@ -1118,4 +1425,191 @@ fn web_diagnostics(root: &Path, problems: &[irq_web::WebDiagnostic]) {
         diagnostics.push(labelled);
     }
     emit_error(&diagnostics, &sources);
+}
+
+/// `irq web test`: every feature's IRQ tests, then its `tests.http.toml` cases,
+/// all in the interpreter. With `--cover`, also the routes and declared errors
+/// that no case reaches.
+fn web_test(app: &irq_web::WebApp, cover: bool) -> ExitCode {
+    let fail = |message: String| {
+        emit_error(
+            &[Diagnostic::error(
+                codes::TYPE_EXPRESSION,
+                "web_error",
+                message,
+            )],
+            &SourceMap::default(),
+        );
+        ExitCode::FAILURE
+    };
+    let (modules, tests) = match irq_web::lower_with_tests(app) {
+        Ok(lowered) => lowered,
+        Err(message) => return fail(message),
+    };
+    let mut host = irq_web::dev::host();
+    let mut results: Vec<TestResult> = tests
+        .iter()
+        .map(|t| {
+            if t.fresh_db {
+                let failure = match irq_web::testing::run_db_test(app, &modules, t, TEST_STEPS) {
+                    Ok(irq_interp::Outcome::Ok(_)) => None,
+                    Ok(irq_interp::Outcome::Err(tag)) => Some(format!("returned err({tag})")),
+                    Ok(irq_interp::Outcome::Trap(irq_interp::Trap::AssertionFailed)) => {
+                        Some("an assert was false".to_owned())
+                    }
+                    Ok(irq_interp::Outcome::Trap(trap)) => Some(format!("trapped: {trap:?}")),
+                    Err(e) => Some(format!("no fresh database: {e}")),
+                };
+                return TestResult {
+                    name: t.name.clone(),
+                    kind: "irq",
+                    file: Some(t.file.to_string_lossy().replace('\\', "/")),
+                    line: t.line,
+                    failure,
+                };
+            }
+            run_irq_test(
+                &modules,
+                t.feature,
+                &t.name,
+                &t.function,
+                t.line,
+                Some(t.file.to_string_lossy().replace('\\', "/")),
+                Some(&mut host),
+            )
+        })
+        .collect();
+    let plain = match irq_web::lower(app) {
+        Ok(plain) => plain,
+        Err(message) => return fail(message),
+    };
+    let (cases, uncovered) = match irq_web::testing::run_http_cases(app, &plain) {
+        Ok(ran) => ran,
+        Err(problems) => {
+            web_diagnostics(&app.root, &problems);
+            return ExitCode::FAILURE;
+        }
+    };
+    results.extend(cases.into_iter().map(|c| TestResult {
+        name: c.name,
+        kind: "http",
+        file: Some(c.file.to_string_lossy().replace('\\', "/")),
+        line: c.line,
+        failure: c.failure,
+    }));
+    let coverage = cover.then(|| {
+        uncovered
+            .iter()
+            .map(|u| {
+                format!(
+                    "{{\"route\":{},\"file\":{},\"missing\":[{}]}}",
+                    json_string(&u.route),
+                    json_string(&u.file.to_string_lossy().replace('\\', "/")),
+                    u.missing
+                        .iter()
+                        .map(|m| json_string(m))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                )
+            })
+            .collect::<Vec<_>>()
+    });
+    test_report_with(&results, coverage)
+}
+
+/// One test's outcome, for `irq test` and `irq web test`.
+struct TestResult {
+    name: String,
+    kind: &'static str,
+    file: Option<String>,
+    line: usize,
+    /// `None` when it passed.
+    failure: Option<String>,
+}
+
+/// Interpreter steps one test may take.
+const TEST_STEPS: u64 = 50_000_000;
+
+/// Runs one IRQ test (a lowered `__test_<i>` function in `modules[index]`).
+fn run_irq_test(
+    modules: &[irq_hir::Module],
+    index: usize,
+    name: &str,
+    function: &str,
+    line: usize,
+    file: Option<String>,
+    host: Option<&mut dyn irq_interp::DbHost>,
+) -> TestResult {
+    let outcome = match host {
+        Some(host) => {
+            irq_interp::call_with_db(modules, index, function, Vec::new(), TEST_STEPS, host)
+        }
+        None => irq_interp::call_in(modules, index, function, Vec::new(), TEST_STEPS),
+    };
+    let failure = match outcome {
+        irq_interp::Outcome::Ok(_) => None,
+        irq_interp::Outcome::Err(tag) => Some(format!("returned err({tag})")),
+        irq_interp::Outcome::Trap(irq_interp::Trap::AssertionFailed) => {
+            Some("an assert was false".to_owned())
+        }
+        irq_interp::Outcome::Trap(trap) => Some(format!("trapped: {trap:?}")),
+    };
+    TestResult {
+        name: name.to_owned(),
+        kind: "irq",
+        file,
+        line,
+        failure,
+    }
+}
+
+/// Prints the results as JSON; fails when any test failed.
+fn test_report(results: &[TestResult]) -> ExitCode {
+    test_report_with(results, None)
+}
+
+/// Like `test_report`, with an `uncovered` list when coverage was asked for.
+fn test_report_with(results: &[TestResult], uncovered: Option<Vec<String>>) -> ExitCode {
+    let failed = results.iter().filter(|r| r.failure.is_some()).count();
+    let rows: Vec<String> = results
+        .iter()
+        .map(|r| {
+            let mut row = format!(
+                "{{\"name\":{},\"kind\":\"{}\",\"line\":{}",
+                json_string(&r.name),
+                r.kind,
+                r.line
+            );
+            if let Some(file) = &r.file {
+                row.push_str(&format!(",\"file\":{}", json_string(file)));
+            }
+            match &r.failure {
+                None => row.push_str(",\"status\":\"passed\"}"),
+                Some(why) => row.push_str(&format!(
+                    ",\"status\":\"failed\",\"reason\":{}}}",
+                    json_string(why)
+                )),
+            }
+            row
+        })
+        .collect();
+    let uncovered = uncovered
+        .map(|rows| format!(",\"uncovered\":[{}]", rows.join(",")))
+        .unwrap_or_default();
+    println!(
+        "{{\"status\":\"{}\",\"kind\":\"test\",\"passed\":{},\"failed\":{failed},\"tests\":[{}]{uncovered}}}",
+        if failed == 0 { "ok" } else { "failed" },
+        results.len() - failed,
+        rows.join(",")
+    );
+    if failed == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// A JSON string literal.
+fn json_string(text: &str) -> String {
+    irq_interp::encode_json(&irq_interp::Value::Str(text.to_owned()))
 }

@@ -37,15 +37,40 @@ impl Drop for Server {
 }
 
 fn start(binary: &Path) -> Server {
-    let mut child = Command::new(binary)
-        .args(["--port", "0"])
+    let mut command = Command::new(binary);
+    command.args(["--port", "0"]);
+    launch(command)
+}
+
+/// `irq web dev <app> --port 0`: the interpreter serves the app.
+fn start_dev(app: &Path) -> Server {
+    let mut command = irq();
+    command.args(["web", "dev"]).arg(app).args(["--port", "0"]);
+    launch(command)
+}
+
+fn launch(mut command: Command) -> Server {
+    let mut child = command
+        .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
+    let mut reader = BufReader::new(child.stderr.take().unwrap());
     let mut first = String::new();
-    BufReader::new(child.stderr.as_mut().unwrap())
-        .read_line(&mut first)
-        .unwrap();
+    loop {
+        first.clear();
+        assert!(reader.read_line(&mut first).unwrap() > 0, "server exited");
+        if first.starts_with("listening on ") {
+            break;
+        }
+    }
+    // Keep draining stderr (the request log) so the server never blocks on it.
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        while reader.read_line(&mut line).is_ok_and(|n| n > 0) {
+            line.clear();
+        }
+    });
     let port = first
         .trim()
         .rsplit(':')
@@ -98,15 +123,16 @@ fn shop_routes_are_listed_with_inputs_outputs_and_errors() {
         .collect();
     assert_eq!(
         rows,
+        // Literal segments before parameters, then the files' order.
         [
-            r#""POST" "/orders/quote" "app/orders/routes/quote.irq""#,
-            r#""GET" "/products/:id" "app/products/routes/[id].irq""#,
             r#""GET" "/products" "app/products/routes/index.irq""#,
             r#""GET" "/health" "app/root/routes/health.irq""#,
+            r#""POST" "/orders/quote" "app/orders/routes/quote.irq""#,
+            r#""GET" "/products/:id" "app/products/routes/[id].irq""#,
         ]
     );
     assert_eq!(
-        routes["routes"][0]["errors"],
+        routes["routes"][2]["errors"],
         serde_json::json!(["NotFound", "OutOfStock", "InvalidQuantity"])
     );
 }
@@ -127,8 +153,115 @@ fn shop_server_answers_http() {
         String::from_utf8_lossy(&built.stdout)
     );
     let server = start(&binary);
-    let p = server.port;
+    shop_answers(server.port);
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
 
+#[test]
+fn dev_server_answers_like_the_built_server() {
+    let dir = temp_dir("dev");
+    let binary = dir.join(format!("shop{}", std::env::consts::EXE_SUFFIX));
+    let built = irq()
+        .args(["web", "build"])
+        .arg(shop())
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(built.status.success());
+    let built = start(&binary);
+    let dev = start_dev(&shop());
+    shop_answers(dev.port);
+    // Byte-for-byte the same responses (status line, headers and body).
+    let quote = |body: &str| {
+        format!(
+            "POST /orders/quote HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    };
+    // Bad bodies: the 400 names the field, the same way on both servers.
+    for body in [
+        r#"{"items":[{"product":{"value":1},"quantity":-1}]}"#,
+        r#"{"items":[{"product":{"value":1},"quantity":1},{"product":{"value":"x"},"quantity":1}]}"#,
+        r#"{"items":[{"product":{"value":1}}]}"#,
+        r#"{"items":[{"product":{"value":1},"quantity":1,"colour":"red"}]}"#,
+        r#"{"items":7}"#,
+        r#"{"itemz":[]}"#,
+        r#"[1,2]"#,
+        r#"{"items":"#,
+    ] {
+        assert_eq!(
+            raw(dev.port, &quote(body)),
+            raw(built.port, &quote(body)),
+            "{body}"
+        );
+    }
+    let requests: [&[u8]; 12] = [
+        b"GET /health HTTP/1.1\r\n\r\n",
+        b"GET /products HTTP/1.1\r\n\r\n",
+        b"GET /products?max_price=3 HTTP/1.1\r\n\r\n",
+        b"GET /products?max_price=%2B3 HTTP/1.1\r\n\r\n",
+        b"GET /products?max_price=1&max_price=2 HTTP/1.1\r\n\r\n",
+        b"GET /products/3 HTTP/1.1\r\n\r\n",
+        b"GET /products/99999999999999999999 HTTP/1.1\r\n\r\n",
+        b"PUT /products/1 HTTP/1.1\r\n\r\n",
+        b"POST /orders/quote HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}",
+        b"POST /orders/quote HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n{\"items\":[]}",
+        b"POST /orders/quote HTTP/1.1\r\nContent-Length: 11\r\n\r\n{\"items\":[]}",
+        b"GET /orders/quote HTTP/1.1\r\n\r\n",
+    ];
+    for request in requests {
+        assert_eq!(
+            raw(dev.port, request),
+            raw(built.port, request),
+            "{}",
+            String::from_utf8_lossy(request)
+        );
+    }
+    drop((built, dev));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn dev_server_reloads_when_files_change() {
+    let app = temp_dir("reload");
+    copy_tree(&shop(), &app);
+    let dev = start_dev(&app);
+    let health = app.join("app/root/routes/health.irq");
+    let original = std::fs::read_to_string(&health).unwrap();
+    assert_eq!(request(dev.port, "GET", "/health", None).1["status"], "ok");
+    std::fs::write(&health, original.replace("\"ok\"", "\"fine, thanks\"")).unwrap();
+    assert_eq!(
+        request(dev.port, "GET", "/health", None).1["status"],
+        "fine, thanks"
+    );
+    std::fs::write(&health, original.replace("return", "retrun")).unwrap();
+    assert_eq!(
+        request(dev.port, "GET", "/health", None),
+        (500, serde_json::json!({"error": "AppHasErrors"}))
+    );
+    std::fs::write(&health, &original).unwrap();
+    assert_eq!(request(dev.port, "GET", "/health", None).0, 200);
+    drop(dev);
+    let _ = std::fs::remove_dir_all(&app);
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+/// What the shop answers, whichever server runs it.
+fn shop_answers(p: u16) {
     assert_eq!(
         request(p, "GET", "/health", None),
         (200, serde_json::json!({"status": "ok"}))
@@ -174,8 +307,29 @@ fn shop_server_answers_http() {
     }
     // Strict input: unknown JSON field, unknown or malformed query parameter.
     assert_eq!(
-        request(p, "POST", "/orders/quote", Some(r#"{"items":[],"x":1}"#)).0,
-        400
+        request(p, "POST", "/orders/quote", Some(r#"{"items":[],"x":1}"#)),
+        (
+            400,
+            serde_json::json!({"error": "InvalidData", "field": "x"})
+        )
+    );
+    assert_eq!(
+        request(
+            p,
+            "POST",
+            "/orders/quote",
+            Some(
+                r#"{"items":[{"product":{"value":1},"quantity":1},{"product":{"value":1},"quantity":-3}]}"#
+            )
+        ),
+        (
+            400,
+            serde_json::json!({"error": "InvalidData", "field": "items[1].quantity"})
+        )
+    );
+    assert_eq!(
+        request(p, "POST", "/orders/quote", Some("not json")),
+        (400, serde_json::json!({"error": "InvalidData"}))
     );
     assert_eq!(
         request(p, "GET", "/products?colour=red", None),
@@ -212,8 +366,6 @@ fn shop_server_answers_http() {
     assert_eq!(raw(p, huge.as_bytes()).0, 413);
     let (_, head, _) = raw(p, b"GET /health HTTP/1.1\r\n\r\n");
     assert!(head.contains("X-Content-Type-Options: nosniff"), "{head}");
-    drop(server);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Writes an app from `(path, contents)` pairs and returns its diagnostics.
@@ -246,7 +398,7 @@ fn assert_rejects(files: &[(&str, &str)], needle: &str) {
     );
 }
 
-const GET_OK: &str = "pub fn get() -> i64\n  body:\n    return 1\n";
+const GET_OK: &str = "pub fn get() -> i64\n  auth: none\n  body:\n    return 1\n";
 
 #[test]
 fn route_files_hold_only_methods_and_their_input_structs() {
@@ -254,7 +406,7 @@ fn route_files_hold_only_methods_and_their_input_structs() {
     assert_rejects(
         &[(
             "app/items/routes/index.irq",
-            "pub fn get() -> i64\n  body:\n    return helper()\n\nfn helper() -> i64\n  body:\n    return 1\n",
+            "pub fn get() -> i64\n  auth: none\n  body:\n    return helper()\n\nfn helper() -> i64\n  body:\n    return 1\n",
         )],
         "move helpers to service.irq",
     );
@@ -268,14 +420,14 @@ fn route_files_hold_only_methods_and_their_input_structs() {
     assert_rejects(
         &[(
             "app/items/routes/index.irq",
-            "pub struct Item\n  x: i64\n\npub fn get() -> i64\n  body:\n    return 1\n",
+            "pub struct Item\n  x: i64\n\npub fn get() -> i64\n  auth: none\n  body:\n    return 1\n",
         )],
         "defines only `Path`, `Query` and `Payload`",
     );
     assert_rejects(
         &[(
             "app/items/routes/index.irq",
-            "mod items\npub fn get() -> i64\n  body:\n    return 1\n",
+            "mod items\npub fn get() -> i64\n  auth: none\n  body:\n    return 1\n",
         )],
         "has no `mod` line",
     );
@@ -290,21 +442,21 @@ fn route_inputs_follow_the_url_and_the_fixed_signature() {
     assert_rejects(
         &[(
             "app/items/routes/[id].irq",
-            "pub struct Path\n  key: i64\n\npub fn get(path: Path) -> i64\n  body:\n    return 1\n",
+            "pub struct Path\n  key: i64\n\npub fn get(path: Path) -> i64\n  auth: none\n  body:\n    return 1\n",
         )],
         "exactly one field per URL parameter: id",
     );
     assert_rejects(
         &[(
             "app/items/routes/index.irq",
-            "pub fn get(x: i64) -> i64\n  body:\n    return x\n",
+            "pub fn get(x: i64) -> i64\n  auth: none\n  body:\n    return x\n",
         )],
         "a route takes `path: Path`, `query: Query`, `payload: Payload`",
     );
     assert_rejects(
         &[(
             "app/items/routes/index.irq",
-            "pub struct Payload\n  x: i64\n\npub fn get(payload: Payload) -> i64\n  body:\n    return 1\n",
+            "pub struct Payload\n  x: i64\n\npub fn get(payload: Payload) -> i64\n  auth: none\n  body:\n    return 1\n",
         )],
         "`GET` requests have no body",
     );
@@ -316,7 +468,8 @@ fn route_inputs_follow_the_url_and_the_fixed_signature() {
 
 #[test]
 fn errors_need_a_status_for_every_name() {
-    let route = "pub fn get() -> i64 | err(Gone, Busy)\n  body:\n    return err(Gone)\n";
+    let route =
+        "pub fn get() -> i64 | err(Gone, Busy)\n  auth: none\n  body:\n    return err(Gone)\n";
     assert_rejects(
         &[("app/items/routes/index.irq", route)],
         "add errors.irq with `pub fn status(error: Error) -> u32`",
@@ -362,11 +515,1925 @@ fn features_are_folders_with_a_fixed_shape_and_no_cycles() {
     // A type error is reported in its own file with written names.
     let found = check(&[(
         "app/items/routes/index.irq",
-        "pub fn get() -> i64\n  body:\n    return true\n",
+        "pub fn get() -> i64\n  auth: none\n  body:\n    return true\n",
     )]);
     assert!(
         found.iter().any(|m| m.contains("return expects `i64`")),
         "{found:?}"
     );
     assert!(!found.iter().any(|m| m.contains("__r")), "{found:?}");
+}
+
+#[test]
+fn shared_is_pure_and_root_is_used_by_no_one() {
+    let pure = "pub fn double(n: i64) -> i64\n  body:\n    return n * 2\n";
+    let user =
+        "use shared\n\npub fn get() -> i64\n  auth: none\n  body:\n    return shared.double(2)\n";
+    assert!(
+        check(&[
+            ("app/shared/model.irq", pure),
+            ("app/items/routes/index.irq", user)
+        ])
+        .is_empty()
+    );
+    assert_rejects(
+        &[
+            ("app/shared/model.irq", pure),
+            ("app/shared/service.irq", pure),
+        ],
+        "app/shared/ holds only model.irq",
+    );
+    assert_rejects(
+        &[
+            (
+                "app/shared/model.irq",
+                "use items\n\npub fn f() -> i64\n  body:\n    return 1\n",
+            ),
+            ("app/items/model.irq", pure),
+        ],
+        "shared code uses no feature",
+    );
+    assert_rejects(
+        &[(
+            "app/shared/model.irq",
+            "pub fn now(clock: Clock) -> i64\n  reads: clock\n  body:\n    return now_ms(clock)\n",
+        )],
+        "shared code is pure",
+    );
+    assert_rejects(
+        &[
+            ("app/root/model.irq", pure),
+            (
+                "app/items/model.irq",
+                "use root\n\npub fn f() -> i64\n  body:\n    return root.double(1)\n",
+            ),
+        ],
+        "no feature can use it",
+    );
+    assert_rejects(
+        &[(
+            "app/items/model.irq",
+            "pub fn now(clock: Clock) -> i64\n  reads: clock\n  body:\n    return now_ms(clock)\n",
+        )],
+        "model.irq holds pure rules",
+    );
+}
+
+fn json_of(args: &[&str]) -> (bool, Value) {
+    let output = irq().args(args).output().unwrap();
+    (
+        output.status.success(),
+        serde_json::from_slice(&output.stdout).unwrap(),
+    )
+}
+
+#[test]
+fn map_shows_features_interfaces_and_routes_with_real_statuses() {
+    let shop = shop();
+    let shop = shop.to_str().unwrap();
+    let (ok, map) = json_of(&["web", "map", shop]);
+    assert!(ok, "{map}");
+    let names: Vec<&str> = map["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["orders", "products", "root", "shared"]);
+    let orders = &map["features"][0];
+    assert_eq!(orders["url"], "/orders");
+    assert_eq!(orders["uses"], serde_json::json!(["products"]));
+    let route = &orders["routes"][0];
+    assert_eq!(
+        route["errors"],
+        serde_json::json!({"NotFound": 404, "OutOfStock": 409, "InvalidQuantity": 400})
+    );
+    assert_eq!(
+        route["inputs"]["payload"],
+        "Payload{items: list<OrderItem>}"
+    );
+    assert!(
+        route["calls"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("products.find_product"))
+    );
+    // Internal names never leak.
+    assert!(!map.to_string().contains("__r"), "{map}");
+    let (ok, one) = json_of(&["web", "map", shop, "shared"]);
+    assert!(ok);
+    assert_eq!(
+        one["features"][0]["used_by"],
+        serde_json::json!(["products"])
+    );
+    assert_eq!(one["features"][0]["url"], Value::Null);
+    let (ok, missing) = json_of(&["web", "map", shop, "nope"]);
+    assert!(!ok);
+    assert!(
+        missing
+            .to_string()
+            .contains("orders, products, root, shared")
+    );
+}
+
+#[test]
+fn explain_answers_which_file_and_every_response() {
+    let shop = shop();
+    let shop = shop.to_str().unwrap();
+    let (ok, plan) = json_of(&["web", "explain", shop, "GET", "/products/abc"]);
+    assert!(ok, "{plan}");
+    assert_eq!(plan["route"]["file"], "app/products/routes/[id].irq");
+    assert_eq!(plan["path_values"]["id"], "abc");
+    assert!(
+        plan["responses"]["404"][0]
+            .as_str()
+            .unwrap()
+            .contains("`abc` is not a valid i64")
+    );
+    let (_, plan) = json_of(&["web", "explain", shop, "post", "/orders/quote"]);
+    assert_eq!(
+        plan["responses"]["409"],
+        serde_json::json!(["err(OutOfStock)"])
+    );
+    assert!(plan["responses"]["415"].is_array());
+    let (ok, wrong) = json_of(&["web", "explain", shop, "DELETE", "/products"]);
+    assert!(!ok);
+    assert!(wrong.to_string().contains("answers only GET"));
+}
+
+#[test]
+fn new_and_add_create_files_that_pass_check() {
+    let base = temp_dir("scaffold");
+    let app = base.join("my-app");
+    let app_s = app.to_str().unwrap();
+    let run = |args: &[&str]| json_of(args);
+    assert!(run(&["web", "new", app_s]).0);
+    assert!(run(&["web", "add", "feature", app_s, "order_items"]).0);
+    assert!(run(&["web", "add", "feature", app_s, "shared"]).0);
+    for (spec, method) in [
+        ("order_items/[id]", "get"),
+        ("order_items/[id]", "put"),
+        ("order_items/[id]", "delete"),
+        ("order_items/[item_id]/notes/[name]", "post"),
+        ("root/version", "get"),
+    ] {
+        let (ok, made) = run(&["web", "add", "route", app_s, spec, method]);
+        assert!(ok, "{spec} {method}: {made}");
+    }
+    let (ok, checked) = run(&["web", "check", app_s]);
+    assert!(ok, "{checked}");
+    assert_eq!(checked["routes"], 8);
+    let (ok, tested) = run(&["web", "test", app_s]);
+    assert!(ok, "{tested}");
+    assert_eq!(tested["passed"], 3);
+    assert!(app.join("static/site.css").is_file());
+    assert_eq!(
+        std::fs::read_to_string(app.join("irq.toml")).unwrap(),
+        "[package]\nname = \"my_app\"\n\n[web]\nport = 8080\n"
+    );
+    // Nothing is overwritten, and bad names are refused.
+    for args in [
+        vec!["web", "new", app_s],
+        vec!["web", "add", "feature", app_s, "order_items"],
+        vec!["web", "add", "feature", app_s, "Orders"],
+        vec!["web", "add", "route", app_s, "order_items/[id]", "put"],
+        vec!["web", "add", "route", app_s, "nope/x", "get"],
+        vec!["web", "add", "route", app_s, "order_items/x", "fetch"],
+    ] {
+        assert!(!run(&args).0, "{args:?}");
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn web_test_runs_irq_tests_and_http_cases_with_coverage() {
+    let shop = shop();
+    let (ok, report) = json_of(&["web", "test", shop.to_str().unwrap(), "--cover"]);
+    assert!(ok, "{report}");
+    assert_eq!(report["failed"], 0);
+    let kinds: Vec<&str> = report["tests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["kind"].as_str().unwrap())
+        .collect();
+    assert!(kinds.contains(&"irq") && kinds.contains(&"http"));
+    assert_eq!(report["uncovered"], serde_json::json!([]));
+
+    // A failing case says why; a route without cases shows in the coverage.
+    let app = temp_dir("webtest");
+    copy_tree(&shop, &app);
+    std::fs::write(
+        app.join("app/root/tests.http.toml"),
+        "[[case]]\nname = \"wrong on purpose\"\nrequest = { method = \"GET\", path = \"/health\" }\nexpect = { status = 200, body = { status = \"down\" } }\n",
+    )
+    .unwrap();
+    std::fs::remove_file(app.join("app/products/tests.http.toml")).unwrap();
+    let app_s = app.to_str().unwrap();
+    let (ok, report) = json_of(&["web", "test", app_s, "--cover"]);
+    assert!(!ok);
+    let failed: Vec<&Value> = report["tests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["status"] == "failed")
+        .collect();
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0]["reason"], "status: expected \"down\", got \"ok\"");
+    let uncovered = report["uncovered"].to_string();
+    assert!(uncovered.contains("GET /products/:id") && uncovered.contains("no case"));
+    // Cases are strict data: an unknown key is an error, with its line.
+    std::fs::write(
+        app.join("app/root/tests.http.toml"),
+        "[[case]]\nname = \"x\"\nrequest = { method = \"GET\", path = \"/health\" }\nexpect = { status = 200 }\nuser = \"alice\"\n",
+    )
+    .unwrap();
+    let (ok, report) = json_of(&["web", "test", app_s]);
+    assert!(!ok);
+    assert!(
+        report.to_string().contains("`case.user` is not known"),
+        "{report}"
+    );
+    let _ = std::fs::remove_dir_all(&app);
+}
+
+fn tasks() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/web/tasks")
+}
+
+#[test]
+fn tasks_app_tests_pass_with_a_fresh_database() {
+    let (ok, report) = json_of(&["web", "test", tasks().to_str().unwrap(), "--cover"]);
+    assert!(ok, "{report}");
+    assert_eq!(report["failed"], 0);
+    assert_eq!(report["uncovered"], serde_json::json!([]));
+}
+
+#[test]
+fn built_server_with_a_database_answers_like_dev() {
+    let dir = temp_dir("dbbuild");
+    let binary = dir.join(format!("tasks{}", std::env::consts::EXE_SUFFIX));
+    let built = irq()
+        .args(["web", "build"])
+        .arg(tasks())
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&built.stdout),
+        String::from_utf8_lossy(&built.stderr)
+    );
+    // Each server gets its own empty database.
+    let app = dir.join("app");
+    copy_tree(&tasks(), &app);
+    let mut command = Command::new(&binary);
+    command
+        .args(["--port", "0", "--db"])
+        .arg(dir.join("built.db"));
+    let built = launch(command);
+    let dev = start_dev(&app);
+    tasks_answer_alike(&dev, &built);
+    drop((built, dev));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An app with one feature `notes`, a migration, and `service` as given.
+fn notes_app(service: &str) -> Vec<String> {
+    check(&[
+        (
+            "db/migrations/0001_notes_create.sql",
+            "CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT NOT NULL);",
+        ),
+        (
+            "app/notes/model.irq",
+            "pub struct Note\n  id: i64\n  text: str\n",
+        ),
+        ("app/notes/service.irq", service),
+    ])
+}
+
+#[test]
+fn sql_is_checked_against_the_migrations() {
+    let ok = "pub fn all(db: Db) -> list<Note> | err(DbError)\n  reads: db\n  body:\n    let notes: list<Note> = try query(db, \"SELECT id, text FROM notes\", [])\n    return ok(notes)\n";
+    assert!(notes_app(ok).is_empty(), "{:?}", notes_app(ok));
+    for (sql, needle) in [
+        ("SELECT id, txt FROM notes", "no such column: txt"),
+        ("SELECT id FROM notes", "`Note.text` has no column `text`"),
+        ("SELECT id, text, 1 AS extra FROM notes", "column `extra`"),
+        (
+            "SELECT id, text FROM notes WHERE id = ?",
+            "1 `?` but 0 value(s)",
+        ),
+        ("SELECT id, text FROM nope", "no such table: nope"),
+        ("DELETE FROM notes", "`query` only reads"),
+    ] {
+        let found = notes_app(&ok.replace("SELECT id, text FROM notes", sql));
+        assert!(
+            found.iter().any(|m| m.contains(needle)),
+            "{sql}: expected `{needle}` in {found:?}"
+        );
+    }
+    // Language rules: literal SQL, values in place, declared effects and errors.
+    for (service, needle) in [
+        (
+            ok.replace(
+                "\"SELECT id, text FROM notes\"",
+                "\"SELECT \" + \"id, text FROM notes\"",
+            ),
+            "SQL must be a string literal",
+        ),
+        (ok.replace("  reads: db\n", ""), "declare `reads: db`"),
+        (
+            ok.replace("| err(DbError)", "| err(NotFound)"),
+            "add DbError",
+        ),
+        (
+            ok.replace(
+                "let notes: list<Note> = try query",
+                "let notes: Note = try query",
+            ),
+            "`query` cannot produce a `Note`",
+        ),
+    ] {
+        let found = notes_app(&service);
+        assert!(
+            found.iter().any(|m| m.contains(needle)),
+            "expected `{needle}` in {found:?}"
+        );
+    }
+}
+
+#[test]
+fn tables_belong_to_the_feature_whose_migration_created_them() {
+    let found = check(&[
+        (
+            "db/migrations/0001_notes_create.sql",
+            "CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT NOT NULL);",
+        ),
+        (
+            "app/notes/model.irq",
+            "pub struct Note\n  id: i64\n  text: str\n",
+        ),
+        (
+            "app/stats/service.irq",
+            "pub fn count(db: Db) -> i64 | err(NotFound, DbError)\n  reads: db\n  body:\n    let n: i64 = try query_one(db, \"SELECT count(*) FROM notes\", [])\n    return ok(n)\n",
+        ),
+    ]);
+    assert!(
+        found
+            .iter()
+            .any(|m| m.contains("table `notes` belongs to feature `notes`")),
+        "{found:?}"
+    );
+    // Migrations are named for their feature.
+    let found = check(&[
+        (
+            "db/migrations/0001_create.sql",
+            "CREATE TABLE x (id INTEGER);",
+        ),
+        ("app/notes/model.irq", "pub struct Note\n  id: i64\n"),
+    ]);
+    assert!(
+        found.iter().any(|m| m.contains("NNNN_<feature>_<what>")
+            || m.contains("after the number comes the feature")),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn every_route_says_who_may_call_it() {
+    let no_auth = "pub fn get() -> i64\n  body:\n    return 1\n";
+    assert_rejects(
+        &[("app/items/routes/index.irq", no_auth)],
+        "every route says who may call it",
+    );
+    assert_rejects(
+        &[(
+            "app/items/service.irq",
+            "pub fn f() -> i64\n  auth: user\n  body:\n    return 1\n",
+        )],
+        "`auth:` belongs on routes",
+    );
+    assert_rejects(
+        &[(
+            "app/items/routes/index.irq",
+            "pub fn get(user: CurrentUser) -> i64\n  auth: none\n  body:\n    return user_id(user)\n",
+        )],
+        "there is no user",
+    );
+    assert_rejects(
+        &[(
+            "app/items/routes/index.irq",
+            "pub fn get() -> i64\n  auth: admin\n  body:\n    return 1\n",
+        )],
+        "`auth:` is `none`, `user` or `role(name)`",
+    );
+    // A user can only come from the framework.
+    assert_rejects(
+        &[(
+            "app/items/service.irq",
+            "pub fn forge() -> CurrentUser\n  body:\n    return CurrentUser(id: 1)\n",
+        )],
+        "CurrentUser",
+    );
+    assert!(
+        check(&[(
+            "app/items/routes/index.irq",
+            "pub fn get(user: CurrentUser) -> i64\n  auth: role(admin)\n  body:\n    return user_id(user)\n",
+        )])
+        .is_empty()
+    );
+}
+
+#[test]
+fn audit_lists_what_a_person_should_review() {
+    let (ok, report) = json_of(&["web", "audit", tasks().to_str().unwrap()]);
+    assert!(ok, "{report}");
+    assert_eq!(report["routes"]["role"], 1);
+    let kinds: Vec<&str> = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["kind"].as_str().unwrap())
+        .collect();
+    // Sign-up, and the two ways to sign in (the API and the page form).
+    assert_eq!(kinds, ["public_write", "public_session", "public_session"]);
+
+    // Forget the owner in one query, and write a DELETE without WHERE.
+    let app = temp_dir("audit");
+    copy_tree(&tasks(), &app);
+    let service = app.join("app/tasks/service.irq");
+    let text = std::fs::read_to_string(&service).unwrap();
+    std::fs::write(
+        &service,
+        text.replace(
+            "UPDATE tasks SET done = 1 WHERE id = ? AND owner = ?\", [id, owner]",
+            "UPDATE tasks SET done = 1 WHERE id = ?\", [id]",
+        ) + "\npub fn clear(db: Db) -> u64 | err(DbError)\n  writes: db\n  body:\n    let n: u64 = try execute(db, \"DELETE FROM tasks\", [])\n    return ok(n)\n",
+    )
+    .unwrap();
+    let (ok, report) = json_of(&["web", "audit", app.to_str().unwrap()]);
+    assert!(ok, "{report}");
+    let findings = report["findings"].as_array().unwrap();
+    assert_eq!(findings[0]["kind"], "write_without_where");
+    assert_eq!(findings[0]["level"], "high");
+    let idor = findings
+        .iter()
+        .find(|f| f["kind"] == "row_chosen_by_url")
+        .expect("the missing owner is reported");
+    assert_eq!(idor["route"], "PATCH /tasks/:id");
+    assert_eq!(idor["file"], "app/tasks/service.irq");
+    assert!(idor["line"].is_u64());
+    let _ = std::fs::remove_dir_all(&app);
+}
+
+#[test]
+fn openapi_describes_paths_bodies_errors_and_security() {
+    let (ok, doc) = json_of(&["web", "openapi", tasks().to_str().unwrap()]);
+    assert!(ok, "{doc}");
+    assert_eq!(doc["openapi"], "3.1.0");
+    let patch = &doc["paths"]["/tasks/{id}"]["patch"];
+    assert_eq!(patch["parameters"][0]["name"], "id");
+    assert_eq!(patch["security"], serde_json::json!([{"bearer": []}]));
+    assert_eq!(
+        patch["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/tasks.Task"
+    );
+    assert!(patch["responses"]["401"].is_object());
+    // A public route has no security; its body schema lists the required fields.
+    let register = &doc["paths"]["/accounts"]["post"];
+    assert!(register.get("security").is_none());
+    let body = &register["requestBody"]["content"]["application/json"]["schema"];
+    assert_eq!(body["required"], serde_json::json!(["email", "password"]));
+    assert_eq!(body["additionalProperties"], false);
+    assert!(
+        register["responses"]["409"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("EmailTaken")
+    );
+    // Admin-only routes say so.
+    assert!(doc["paths"]["/tasks/all"]["get"]["responses"]["403"].is_object());
+    let task = &doc["components"]["schemas"]["tasks.Task"];
+    assert_eq!(
+        task["properties"]["id"]["$ref"],
+        "#/components/schemas/tasks.TaskId"
+    );
+    assert_eq!(task["properties"]["done"]["type"], "boolean");
+}
+
+#[test]
+fn secrets_are_named_in_the_manifest_and_read_from_the_environment() {
+    let app = temp_dir("secrets");
+    let write = |path: &str, text: &str| {
+        let full = app.join(path);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(full, text).unwrap();
+    };
+    write(
+        "irq.toml",
+        "[package]\nname = \"pay\"\n\n[secrets]\nnames = [\"PAYMENT_KEY\"]\n",
+    );
+    write(
+        "app/root/model.irq",
+        "pub struct Status\n  configured: bool\n",
+    );
+    // The route says whether the key is set, never what it is.
+    let route = "pub fn get(secrets: Secrets) -> Status\n  auth: none\n  reads: secrets\n  body:\n    match read_secret(secrets, \"PAYMENT_KEY\"):\n      some(key):\n        return Status(configured: len(key) > 0)\n      none:\n        return Status(configured: false)\n";
+    write("app/root/routes/status.irq", route);
+    let app_s = app.to_str().unwrap();
+    let (ok, checked) = json_of(&["web", "check", app_s]);
+    assert!(ok, "{checked}");
+    let (_, audit) = json_of(&["web", "audit", app_s]);
+    assert_eq!(audit["findings"][0]["kind"], "reads_secret");
+
+    let binary = app.join(format!("pay{}", std::env::consts::EXE_SUFFIX));
+    let built = irq()
+        .args(["web", "build", app_s])
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stdout)
+    );
+    for key in [Some("sk_live_123"), None] {
+        let mut command = Command::new(&binary);
+        command.args(["--port", "0"]);
+        let mut dev_command = irq();
+        dev_command.args(["web", "dev", app_s, "--port", "0"]);
+        for c in [&mut command, &mut dev_command] {
+            match key {
+                Some(k) => c.env("PAYMENT_KEY", k),
+                None => c.env_remove("PAYMENT_KEY"),
+            };
+        }
+        let (built, dev) = (launch(command), launch(dev_command));
+        let request = b"GET /status HTTP/1.1\r\n\r\n";
+        let answer = raw(built.port, request);
+        assert_eq!(answer, raw(dev.port, request));
+        assert_eq!(
+            serde_json::from_str::<Value>(&answer.2).unwrap()["configured"],
+            key.is_some()
+        );
+        drop((built, dev));
+    }
+
+    // A secret must be listed, and named with a literal.
+    write(
+        "app/root/routes/status.irq",
+        &route.replace("\"PAYMENT_KEY\"", "\"OTHER_KEY\""),
+    );
+    let (ok, report) = json_of(&["web", "check", app_s]);
+    assert!(!ok);
+    assert!(
+        report
+            .to_string()
+            .contains("secret \\\"OTHER_KEY\\\" is not in irq.toml"),
+        "{report}"
+    );
+    write(
+        "app/root/routes/status.irq",
+        &route.replace(
+            "read_secret(secrets, \"PAYMENT_KEY\")",
+            "read_secret(secrets, \"PAYMENT\" + \"_KEY\")",
+        ),
+    );
+    let (ok, report) = json_of(&["web", "check", app_s]);
+    assert!(!ok);
+    assert!(
+        report
+            .to_string()
+            .contains("a secret's name is a string literal"),
+        "{report}"
+    );
+    let _ = std::fs::remove_dir_all(&app);
+}
+
+#[test]
+fn settings_limits_cors_and_security_headers() {
+    let app = temp_dir("settings");
+    copy_tree(&shop(), &app);
+    std::fs::write(
+        app.join("irq.toml"),
+        "[package]\nname = \"shop\"\n\n[web]\nport = 8080\nmax_body_bytes = 64\ncors = [\"https://app.example\"]\n",
+    )
+    .unwrap();
+    let app_s = app.to_str().unwrap();
+    let binary = app.join(format!("shop{}", std::env::consts::EXE_SUFFIX));
+    let built = irq()
+        .args(["web", "build", app_s])
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stdout)
+    );
+    let built = start(&binary);
+    let dev = start_dev(&app);
+    for port in [built.port, dev.port] {
+        // Every response carries the security headers.
+        let (_, head, _) = raw(port, b"GET /health HTTP/1.1\r\n\r\n");
+        for header in [
+            "X-Content-Type-Options: nosniff",
+            "Content-Security-Policy: default-src 'none'; frame-ancestors 'none'",
+            "X-Frame-Options: DENY",
+            "Referrer-Policy: no-referrer",
+        ] {
+            assert!(head.contains(header), "{header} in {head}");
+        }
+        assert!(!head.contains("Access-Control"), "{head}");
+        // The listed origin is allowed, exactly; others get no CORS headers.
+        let (_, head, _) = raw(
+            port,
+            b"GET /health HTTP/1.1\r\nOrigin: https://app.example\r\n\r\n",
+        );
+        assert!(
+            head.contains("Access-Control-Allow-Origin: https://app.example"),
+            "{head}"
+        );
+        let (_, head, _) = raw(
+            port,
+            b"GET /health HTTP/1.1\r\nOrigin: https://evil.example\r\n\r\n",
+        );
+        assert!(!head.contains("Access-Control"), "{head}");
+        // A preflight is answered from the route table.
+        let preflight = b"OPTIONS /orders/quote HTTP/1.1\r\nOrigin: https://app.example\r\nAccess-Control-Request-Method: POST\r\n\r\n";
+        let (status, head, _) = raw(port, preflight);
+        assert_eq!(status, 204, "{head}");
+        assert!(
+            head.contains("Access-Control-Allow-Methods: POST"),
+            "{head}"
+        );
+        assert!(head.contains("Access-Control-Allow-Headers: Content-Type, Authorization"));
+        let (status, _, _) = raw(port, b"OPTIONS /orders/quote HTTP/1.1\r\nOrigin: https://evil.example\r\nAccess-Control-Request-Method: POST\r\n\r\n");
+        assert_eq!(status, 405);
+        // The body limit comes from irq.toml.
+        let big = format!(
+            "POST /orders/quote HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 65\r\n\r\n{}",
+            "x".repeat(65)
+        );
+        assert_eq!(raw(port, big.as_bytes()).0, 413);
+    }
+    // Both servers answer the same.
+    let request = b"OPTIONS /products HTTP/1.1\r\nOrigin: https://app.example\r\nAccess-Control-Request-Method: GET\r\n\r\n";
+    assert_eq!(raw(dev.port, request), raw(built.port, request));
+    drop((built, dev));
+    let (_, audit) = json_of(&["web", "audit", app_s]);
+    let kinds: Vec<&str> = audit["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["cors_origins"]);
+    let _ = std::fs::remove_dir_all(&app);
+}
+
+/// A tiny upstream service: answers every request with `{"echo":<body>}` (or
+/// `{"rate":3}` without a body), and 500 for `/broken`.
+fn upstream() -> u16 {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let (head, body) = loop {
+                let n = stream.read(&mut chunk).unwrap_or(0);
+                if n == 0 {
+                    break (String::new(), String::new());
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                let text = String::from_utf8_lossy(&buf).into_owned();
+                if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                    let length: usize = head
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|v| v.trim().parse().unwrap_or(0))
+                        })
+                        .unwrap_or(0);
+                    if body.len() >= length {
+                        break (head.to_owned(), body.to_owned());
+                    }
+                }
+            };
+            let (status, reply) = if head.contains("/broken") {
+                ("500 Internal Server Error", "{}".to_owned())
+            } else if body.is_empty() {
+                ("200 OK", r#"{"rate":3}"#.to_owned())
+            } else {
+                ("200 OK", format!(r#"{{"echo":{body}}}"#))
+            };
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                )
+                .as_bytes(),
+            );
+        }
+    });
+    port
+}
+
+#[test]
+fn http_reaches_only_listed_hosts() {
+    let port = upstream();
+    let app = temp_dir("http");
+    let write = |path: &str, text: &str| {
+        let full = app.join(path);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(full, text).unwrap();
+    };
+    write(
+        "irq.toml",
+        &format!("[package]\nname = \"rates\"\n\n[http]\nallow = [\"127.0.0.1:{port}\"]\n"),
+    );
+    write(
+        "app/rates/errors.irq",
+        "pub fn status(error: Error) -> u32\n  body:\n    match error:\n      HttpError:\n        return 502\n",
+    );
+    let base = format!("http://127.0.0.1:{port}");
+    write(
+        "app/rates/routes/index.irq",
+        &format!(
+            "pub struct Query\n  path: str\n\npub fn get(query: Query, http: Http) -> str | err(HttpError)\n  auth: none\n  reads: net\n  body:\n    let reply: str = try http_get(http, \"{base}/\" + query.path)\n    return ok(reply)\n\npub struct Payload\n  amount: i64\n\npub fn post(payload: Payload, http: Http) -> str | err(HttpError)\n  auth: none\n  writes: net\n  body:\n    let reply: str = try http_post(http, \"{base}/convert\", encode_json(payload.amount))\n    return ok(reply)\n"
+        ),
+    );
+    write(
+        "app/rates/routes/elsewhere.irq",
+        "pub struct Query\n  url: str\n\npub fn get(query: Query, http: Http) -> str | err(HttpError)\n  auth: none\n  reads: net\n  body:\n    let reply: str = try http_get(http, query.url)\n    return ok(reply)\n",
+    );
+    let app_s = app.to_str().unwrap();
+    let (ok, checked) = json_of(&["web", "check", app_s]);
+    assert!(ok, "{checked}");
+    let (_, audit) = json_of(&["web", "audit", app_s]);
+    assert!(audit.to_string().contains("calls_network"), "{audit}");
+
+    let binary = app.join(format!("rates{}", std::env::consts::EXE_SUFFIX));
+    let built = irq()
+        .args(["web", "build", app_s])
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stdout)
+    );
+    let built = start(&binary);
+    let dev = start_dev(&app);
+    let post = br#"{"amount":7}"#;
+    let requests: Vec<Vec<u8>> = vec![
+        b"GET /rates?path=rate HTTP/1.1\r\n\r\n".to_vec(),
+        b"GET /rates?path=broken HTTP/1.1\r\n\r\n".to_vec(),
+        [format!("POST /rates HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n", post.len()).as_bytes(), post].concat(),
+        // A URL from the request may not leave the allowed hosts.
+        b"GET /rates/elsewhere?url=http%3A%2F%2Flocalhost%3A1%2F HTTP/1.1\r\n\r\n".to_vec(),
+        b"GET /rates/elsewhere?url=https%3A%2F%2F169.254.169.254%2Flatest HTTP/1.1\r\n\r\n".to_vec(),
+        format!("GET /rates/elsewhere?url=http%3A%2F%2F127.0.0.1%3A{port}%2Frate HTTP/1.1\r\n\r\n").into_bytes(),
+    ];
+    let expected = [
+        (200, r#""{\"rate\":3}""#),
+        (502, r#"{"error":"HttpError"}"#),
+        (200, r#""{\"echo\":7}""#),
+        (502, r#"{"error":"HttpError"}"#),
+        (502, r#"{"error":"HttpError"}"#),
+        (200, r#""{\"rate\":3}""#),
+    ];
+    for (request, (status, body)) in requests.iter().zip(expected) {
+        let answer = raw(built.port, request);
+        assert_eq!(
+            (answer.0, answer.2.as_str()),
+            (status, body),
+            "{}",
+            String::from_utf8_lossy(request)
+        );
+        assert_eq!(answer, raw(dev.port, request));
+    }
+    drop((built, dev));
+
+    // A literal URL is checked before the app runs.
+    for (url, needle) in [
+        (
+            "https://api.example.com/x",
+            "api.example.com is not in irq.toml",
+        ),
+        (
+            "http://example.com/x",
+            "plain http:// is only for localhost",
+        ),
+    ] {
+        write(
+            "app/rates/routes/elsewhere.irq",
+            &format!(
+                "pub fn get(http: Http) -> str | err(HttpError)\n  auth: none\n  reads: net\n  body:\n    let reply: str = try http_get(http, \"{url}\")\n    return ok(reply)\n"
+            ),
+        );
+        let (ok, report) = json_of(&["web", "check", app_s]);
+        assert!(!ok);
+        assert!(report.to_string().contains(needle), "{needle}: {report}");
+    }
+    let _ = std::fs::remove_dir_all(&app);
+}
+
+mod lsp {
+    use super::*;
+    use serde_json::json;
+
+    fn frame(message: &Value) -> Vec<u8> {
+        let body = message.to_string();
+        format!("Content-Length: {}\r\n\r\n{body}", body.len()).into_bytes()
+    }
+
+    fn read(reader: &mut impl BufRead) -> Value {
+        let mut length = 0;
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let line = line.trim_end();
+            if line.is_empty() {
+                break;
+            }
+            if let Some(v) = line.strip_prefix("Content-Length:") {
+                length = v.trim().parse().unwrap();
+            }
+        }
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).unwrap();
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    fn uri(path: &Path) -> String {
+        let text = path.to_string_lossy().replace('\\', "/");
+        if text.starts_with('/') {
+            format!("file://{text}")
+        } else {
+            format!("file:///{text}")
+        }
+    }
+
+    /// Reads `n` diagnostics notifications; returns uri -> diagnostics.
+    fn published(reader: &mut impl BufRead, n: usize) -> std::collections::BTreeMap<String, Value> {
+        (0..n)
+            .map(|_| {
+                let m = read(reader);
+                assert_eq!(m["method"], "textDocument/publishDiagnostics", "{m}");
+                (
+                    m["params"]["uri"].as_str().unwrap().to_owned(),
+                    m["params"]["diagnostics"].clone(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn lsp_checks_app_files_as_part_of_the_app() {
+        let app = temp_dir("lsp");
+        copy_tree(&shop(), &app);
+        let service = app.join("app/orders/service.irq");
+        let route = app.join("app/orders/routes/quote.irq");
+        let model = app.join("app/orders/model.irq");
+        let (service_uri, route_uri, model_uri) = (uri(&service), uri(&route), uri(&model));
+        let service_text = std::fs::read_to_string(&service).unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_irq"))
+            .arg("lsp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut send = |m: Value| stdin.write_all(&frame(&m)).unwrap();
+        send(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}));
+        read(&mut stdout);
+
+        // An unsaved type error is reported in its file, at its line.
+        let broken = service_text.replace("total: total", "total: \"x\"");
+        send(
+            json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":service_uri,"languageId":"irq","version":1,"text":broken}}}),
+        );
+        let diagnostics = &published(&mut stdout, 1)[&service_uri];
+        assert_eq!(diagnostics.as_array().unwrap().len(), 1, "{diagnostics}");
+        let line = service_text
+            .lines()
+            .position(|l| l.contains("total: total"))
+            .unwrap();
+        assert_eq!(diagnostics[0]["range"]["start"]["line"], line);
+        // Fixed: no diagnostics.
+        send(
+            json!({"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":service_uri,"version":2},"contentChanges":[{"text":service_text}]}}),
+        );
+        assert_eq!(published(&mut stdout, 1)[&service_uri], json!([]));
+
+        // Hover and definition across features: `products.find_product`.
+        let (l, c) = service_text
+            .lines()
+            .enumerate()
+            .find_map(|(i, l)| l.find("find_product").map(|c| (i, c + 2)))
+            .unwrap();
+        send(
+            json!({"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":service_uri},"position":{"line":l,"character":c}}}),
+        );
+        let hover = read(&mut stdout);
+        assert!(
+            hover["result"]["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .contains("# products (app/products/service.irq)\npub fn find_product(id: ProductId) -> Product | err(NotFound)"),
+            "{hover}"
+        );
+        send(
+            json!({"jsonrpc":"2.0","id":3,"method":"textDocument/definition","params":{"textDocument":{"uri":service_uri},"position":{"line":l,"character":c}}}),
+        );
+        let definition = read(&mut stdout);
+        assert!(
+            definition["result"]["uri"]
+                .as_str()
+                .unwrap()
+                .ends_with("app/products/service.irq"),
+            "{definition}"
+        );
+
+        // Hover on a route method shows what the request does.
+        let route_text = std::fs::read_to_string(&route).unwrap();
+        send(
+            json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":route_uri,"languageId":"irq","version":1,"text":route_text}}}),
+        );
+        published(&mut stdout, 2);
+        let l = route_text
+            .lines()
+            .position(|l| l.starts_with("pub fn post("))
+            .unwrap();
+        send(
+            json!({"jsonrpc":"2.0","id":4,"method":"textDocument/hover","params":{"textDocument":{"uri":route_uri},"position":{"line":l,"character":8}}}),
+        );
+        let hover = read(&mut stdout);
+        let text = hover["result"]["contents"]["value"].as_str().unwrap();
+        assert!(
+            text.contains("POST /orders/quote")
+                && text.contains("auth: none")
+                && text.contains("OutOfStock"),
+            "{text}"
+        );
+
+        // Formatting works on files without a `mod` line.
+        let messy = std::fs::read_to_string(&model)
+            .unwrap()
+            .replace("price * to_u64(q.value)", "price*to_u64(q.value)");
+        send(
+            json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":model_uri,"languageId":"irq","version":1,"text":messy}}}),
+        );
+        published(&mut stdout, 3);
+        send(
+            json!({"jsonrpc":"2.0","id":5,"method":"textDocument/formatting","params":{"textDocument":{"uri":model_uri},"options":{}}}),
+        );
+        let formatting = read(&mut stdout);
+        assert!(
+            formatting["result"][0]["newText"]
+                .as_str()
+                .unwrap()
+                .contains("price * to_u64(q.value)"),
+            "{formatting}"
+        );
+
+        send(json!({"jsonrpc":"2.0","id":6,"method":"shutdown"}));
+        read(&mut stdout);
+        send(json!({"jsonrpc":"2.0","method":"exit"}));
+        assert!(child.wait().unwrap().success());
+        let _ = std::fs::remove_dir_all(&app);
+    }
+}
+
+/// Two servers of the tasks app, each with its own empty database, answer the
+/// same requests byte for byte (session tokens aside).
+fn tasks_answer_alike(dev: &Server, built: &Server) {
+    let json = |body: &str| {
+        format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    };
+    // Each server gets the same accounts; their session tokens are random,
+    // so each logs in on its own and the rest is compared byte for byte.
+    let mut tokens = Vec::new();
+    for server in [dev, built] {
+        for (email, password) in [
+            ("ada@example.com", "correct horse"),
+            ("bob@example.com", "battery staple"),
+        ] {
+            let account = format!(r#"{{"email":"{email}","password":"{password}"}}"#);
+            let (status, _, _) = raw(
+                server.port,
+                format!("POST /accounts HTTP/1.1\r\n{}", json(&account)).as_bytes(),
+            );
+            assert_eq!(status, 200);
+            let (status, _, body) = raw(
+                server.port,
+                format!("POST /accounts/login HTTP/1.1\r\n{}", json(&account)).as_bytes(),
+            );
+            assert_eq!(status, 200, "{body}");
+            let session: Value = serde_json::from_str(&body).unwrap();
+            tokens.push(session["token"].as_str().unwrap().to_owned());
+        }
+    }
+    let requests: Vec<String> = vec![
+        "GET /tasks HTTP/1.1\r\n\r\n".into(),
+        "GET /tasks HTTP/1.1\r\nAuthorization: Bearer {ada}\r\n\r\n".into(),
+        format!(
+            "POST /tasks HTTP/1.1\r\nAuthorization: Bearer {{ada}}\r\n{}",
+            json(r#"{"title":"buy tea"}"#)
+        ),
+        format!(
+            "POST /tasks HTTP/1.1\r\nAuthorization: Bearer {{ada}}\r\n{}",
+            json(r#"{"title":""}"#)
+        ),
+        format!(
+            "POST /tasks/bulk HTTP/1.1\r\nAuthorization: Bearer {{bob}}\r\n{}",
+            json(r#"{"titles":["a","b"]}"#)
+        ),
+        format!(
+            "POST /tasks/bulk HTTP/1.1\r\nAuthorization: Bearer {{bob}}\r\n{}",
+            json(r#"{"titles":["c",""]}"#)
+        ),
+        "GET /tasks/1 HTTP/1.1\r\nAuthorization: Bearer {bob}\r\n\r\n".into(),
+        "GET /tasks/all HTTP/1.1\r\nAuthorization: Bearer {bob}\r\n\r\n".into(),
+        "GET /tasks/all HTTP/1.1\r\nAuthorization: Bearer {ada}\r\n\r\n".into(),
+        "PATCH /tasks/1 HTTP/1.1\r\nAuthorization: Bearer {ada}\r\n\r\n".into(),
+        "DELETE /tasks/1 HTTP/1.1\r\nAuthorization: Bearer {ada}\r\n\r\n".into(),
+        "GET /tasks/1 HTTP/1.1\r\nAuthorization: Bearer {ada}\r\n\r\n".into(),
+        "POST /accounts/logout HTTP/1.1\r\nAuthorization: Bearer {ada}\r\n\r\n".into(),
+        "GET /accounts/me HTTP/1.1\r\nAuthorization: Bearer {ada}\r\n\r\n".into(),
+        "GET /accounts/me HTTP/1.1\r\nAuthorization: Bearer {bob}\r\n\r\n".into(),
+    ];
+    for request in &requests {
+        let on = |i: usize| {
+            request
+                .replace("{ada}", &tokens[i])
+                .replace("{bob}", &tokens[i + 1])
+        };
+        assert_eq!(
+            raw(dev.port, on(0).as_bytes()),
+            raw(built.port, on(2).as_bytes()),
+            "{request}"
+        );
+    }
+    // The rolled-back bulk left nothing behind.
+    let (_, _, body) = raw(
+        built.port,
+        format!(
+            "GET /tasks HTTP/1.1\r\nAuthorization: Bearer {}\r\n\r\n",
+            tokens[3]
+        )
+        .as_bytes(),
+    );
+    let titles: Vec<String> = serde_json::from_str::<Value>(&body)
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["title"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(titles, ["a", "b"]);
+}
+
+/// The tasks app on PostgreSQL: `irq web test` (a fresh schema per file), and
+/// dev and the built server answering alike. Needs a server: set
+/// IRQ_TEST_POSTGRES to its URL (CI does); without it the test is skipped.
+#[test]
+fn postgres_runs_the_tasks_app_like_sqlite() {
+    let Ok(base) = std::env::var("IRQ_TEST_POSTGRES") else {
+        eprintln!("skipped: set IRQ_TEST_POSTGRES to a PostgreSQL URL");
+        return;
+    };
+    let app = temp_dir("pg");
+    copy_tree(&tasks(), &app);
+    let _ = std::fs::remove_dir_all(app.join("data"));
+    std::fs::write(
+        app.join("irq.toml"),
+        "[package]\nname = \"tasks\"\n\n[database]\nengine = \"postgres\"\nurl_secret = \"IRQ_TASKS_DB\"\n",
+    )
+    .unwrap();
+    let app_s = app.to_str().unwrap();
+    let output = irq()
+        .args(["web", "test", app_s, "--cover"])
+        .env("IRQ_TASKS_DB", &base)
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(output.status.success(), "{report}");
+    assert_eq!(report["passed"], 55);
+    assert_eq!(report["uncovered"], serde_json::json!([]));
+
+    // Two schemas, one per server.
+    let mut admin = postgres::Client::connect(&base, postgres::NoTls).unwrap();
+    let tag = format!("irq_pg_{}", std::process::id());
+    let schemas = [format!("{tag}_dev"), format!("{tag}_built")];
+    for schema in &schemas {
+        admin
+            .batch_execute(&format!(
+                "DROP SCHEMA IF EXISTS {schema} CASCADE; CREATE SCHEMA {schema}"
+            ))
+            .unwrap();
+    }
+    let url = |schema: &str| {
+        let sep = if base.contains('?') { '&' } else { '?' };
+        format!("{base}{sep}options=-c%20search_path%3D{schema}")
+    };
+    let binary = app.join(format!("tasks{}", std::env::consts::EXE_SUFFIX));
+    let build = irq()
+        .args(["web", "build", app_s])
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let mut command = Command::new(&binary);
+    command
+        .args(["--port", "0"])
+        .env("IRQ_TASKS_DB", url(&schemas[1]));
+    let built = launch(command);
+    let mut dev_command = irq();
+    dev_command
+        .args(["web", "dev", app_s, "--port", "0"])
+        .env("IRQ_TASKS_DB", url(&schemas[0]));
+    let dev = launch(dev_command);
+    tasks_answer_alike(&dev, &built);
+    drop((built, dev));
+    for schema in &schemas {
+        let _ = admin.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"));
+    }
+    let _ = std::fs::remove_dir_all(&app);
+}
+
+#[test]
+fn pages_forms_and_cookie_sessions_work_alike_on_both_servers() {
+    let dir = temp_dir("pages");
+    let app = dir.join("app");
+    copy_tree(&tasks(), &app);
+    let _ = std::fs::remove_dir_all(app.join("data"));
+    let binary = dir.join(format!("tasks{}", std::env::consts::EXE_SUFFIX));
+    let build = irq()
+        .args(["web", "build"])
+        .arg(&app)
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stdout)
+    );
+    let mut command = Command::new(&binary);
+    command
+        .args(["--port", "0", "--db"])
+        .arg(dir.join("built.db"));
+    let built = launch(command);
+    let dev = start_dev(&app);
+    let mut pages: Vec<Vec<String>> = Vec::new();
+    for server in [&dev, &built] {
+        let p = server.port;
+        let origin = format!("http://127.0.0.1:{p}");
+        let host = format!("127.0.0.1:{p}");
+        let send = |request: String| raw(p, request.as_bytes());
+        let form = |path: &str, body: &str, cookie: &str, from: &str| {
+            format!(
+                "POST {path} HTTP/1.1\r\nHost: {host}\r\nOrigin: {from}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+        };
+        let account = r#"{"email":"ada@example.com","password":"correct horse"}"#;
+        let (status, _, _) = send(format!(
+            "POST /accounts HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{account}",
+            account.len()
+        ));
+        assert_eq!(status, 200);
+        let mut seen = Vec::new();
+        // The sign-in page: HTML with its own policy.
+        let (status, head, body) = send(format!("GET / HTTP/1.1\r\nHost: {host}\r\n\r\n"));
+        assert_eq!(status, 200);
+        assert!(
+            head.contains("Content-Type: text/html; charset=utf-8"),
+            "{head}"
+        );
+        assert!(head.contains("form-action 'self'"), "{head}");
+        seen.push(body);
+        // Wrong password: back to the form, no cookie.
+        let (status, head, _) = send(form(
+            "/pages/login",
+            "email=ada%40example.com&password=nope",
+            "",
+            &origin,
+        ));
+        assert_eq!(status, 303);
+        assert!(
+            head.contains("Location: /?failed=true") && !head.contains("Set-Cookie"),
+            "{head}"
+        );
+        // Signing in sets the session cookie.
+        let (status, head, _) = send(form(
+            "/pages/login",
+            "email=ada%40example.com&password=correct+horse",
+            "",
+            &origin,
+        ));
+        assert_eq!(status, 303);
+        assert!(head.contains("Location: /pages/tasks"), "{head}");
+        assert!(
+            head.contains("; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=2592000"),
+            "{head}"
+        );
+        let cookie = head
+            .lines()
+            .find_map(|l| l.strip_prefix("Set-Cookie: "))
+            .and_then(|c| c.split(';').next())
+            .unwrap()
+            .to_owned();
+        // A task with markup is stored as text and shown escaped.
+        let (status, _, _) = send(form(
+            "/pages/tasks",
+            "title=%3Cscript%3Ealert(1)%3C%2Fscript%3E",
+            &cookie,
+            &origin,
+        ));
+        assert_eq!(status, 303);
+        // The same post from another site: the cookie does not count (CSRF).
+        let (status, _, _) = send(form(
+            "/pages/tasks",
+            "title=evil",
+            &cookie,
+            "https://evil.example",
+        ));
+        assert_eq!(status, 401);
+        let (status, _, page) = send(format!(
+            "GET /pages/tasks HTTP/1.1\r\nHost: {host}\r\nCookie: {cookie}\r\n\r\n"
+        ));
+        assert_eq!(status, 200);
+        assert!(
+            page.contains("<li data-id=\"1\">[ ] &lt;script&gt;alert(1)&lt;/script&gt;</li>"),
+            "{page}"
+        );
+        assert!(
+            !page.contains("evil") && !page.contains("<script>"),
+            "{page}"
+        );
+        seen.push(page);
+        // Signing out clears the cookie and ends the session.
+        let (status, head, _) = send(form("/pages/logout", "", &cookie, &origin));
+        assert_eq!(status, 303);
+        assert!(
+            head.contains(
+                "Set-Cookie: irq_session=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0"
+            ),
+            "{head}"
+        );
+        let (status, _, _) = send(format!(
+            "GET /pages/tasks HTTP/1.1\r\nHost: {host}\r\nCookie: {cookie}\r\n\r\n"
+        ));
+        assert_eq!(status, 401);
+        pages.push(seen);
+    }
+    // The pages are the same bytes on both servers.
+    assert_eq!(pages[0], pages[1]);
+    drop((built, dev));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `db: fresh` gives one IRQ test its own new database with the app's
+/// migrations, on SQLite and (with IRQ_TEST_POSTGRES) on PostgreSQL.
+#[test]
+fn fresh_database_tests_are_isolated_on_sqlite_and_postgres() {
+    let service = "pub fn add(db: Db, text: str) -> i64 | err(DbError)\n  writes: db\n  body:\n    let id: i64 = try insert(db, \"INSERT INTO notes (text) VALUES (?)\", [text])\n    return ok(id)\n\npub fn count(db: Db) -> u64 | err(DbError)\n  reads: db\n  body:\n    let rows: list<Note> = try query(db, \"SELECT id, text FROM notes\", [])\n    return ok(len(rows))\n\n";
+    let one = |name: &str, expect: i64| {
+        format!(
+            "test \"{name}\"\n  db: fresh\n  body:\n    match add(db, \"hi\"):\n      ok(id):\n        assert(id == 1)\n      err(e):\n        assert(false)\n    match count(db):\n      ok(n):\n        assert(n == {expect})\n      err(e):\n        assert(false)\n\n"
+        )
+    };
+    let tests = format!(
+        "{}{}{}test \"plain\"\n  body:\n    assert(true)\n",
+        one("first", 1),
+        one("second starts empty too", 1),
+        one("is wrong", 2)
+    );
+    let dir = temp_dir("fresh");
+    let files = [
+        (
+            "db/migrations/0001_notes_create.sql",
+            "CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT NOT NULL);".to_owned(),
+        ),
+        (
+            "app/notes/model.irq",
+            "pub struct Note\n  id: i64\n  text: str\n".to_owned(),
+        ),
+        ("app/notes/service.irq", format!("{service}{tests}")),
+    ];
+    for (path, text) in &files {
+        let full = dir.join(path);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(full, text).unwrap();
+    }
+    let assert_report = |output: std::process::Output| {
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(!output.status.success(), "{report}");
+        assert_eq!(report["passed"], 3, "{report}");
+        assert_eq!(report["failed"], 1, "{report}");
+        let wrong = report["tests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "is wrong")
+            .unwrap();
+        assert_eq!(wrong["reason"], "an assert was false");
+    };
+    std::fs::write(dir.join("irq.toml"), "[package]\nname = \"t\"\n").unwrap();
+    assert_report(irq().args(["web", "test"]).arg(&dir).output().unwrap());
+    // Nothing is left behind: the database lives only for the test.
+    assert!(!dir.join("data").exists());
+
+    if let Ok(base) = std::env::var("IRQ_TEST_POSTGRES") {
+        std::fs::write(
+            dir.join("irq.toml"),
+            "[package]\nname = \"t\"\n\n[database]\nengine = \"postgres\"\nurl_secret = \"IRQ_FRESH_DB\"\n",
+        )
+        .unwrap();
+        assert_report(
+            irq()
+                .args(["web", "test"])
+                .arg(&dir)
+                .env("IRQ_FRESH_DB", &base)
+                .output()
+                .unwrap(),
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `irq web dev --db FILE` keeps the data in FILE, like a built server's `--db`,
+/// and leaves the app folder untouched.
+#[test]
+fn dev_server_takes_its_database_file_from_db() {
+    let dir = temp_dir("devdb");
+    let app = dir.join("app");
+    copy_tree(&tasks(), &app);
+    let _ = std::fs::remove_dir_all(app.join("data"));
+    let db = dir.join("elsewhere.db");
+    let mut command = irq();
+    command
+        .args(["web", "dev"])
+        .arg(&app)
+        .args(["--port", "0", "--db"])
+        .arg(&db);
+    let dev = launch(command);
+    let (status, body) = request(
+        dev.port,
+        "POST",
+        "/accounts",
+        Some(r#"{"email":"ada@example.com","password":"correct horse"}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    drop(dev);
+    assert!(db.exists());
+    assert!(!app.join("data").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Sends `request` and returns (status, head, body bytes).
+fn raw_bytes(port: u16, request: &str) -> (u16, String, Vec<u8>) {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).unwrap();
+    let at = response
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .unwrap_or(response.len());
+    let head = String::from_utf8_lossy(&response[..at]).into_owned();
+    let body = response.get(at + 4..).unwrap_or_default().to_vec();
+    let status = head
+        .split(' ')
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    (status, head, body)
+}
+
+fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+    head.lines().find_map(|l| {
+        l.split_once(':')
+            .filter(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.trim())
+    })
+}
+
+/// `static/` is served at `/static/...` with its type, an ETag and `304`, the
+/// same bytes from the interpreter and from a built server (which carries the
+/// files inside it); pages link stylesheets and scripts only from there.
+#[test]
+fn static_files_and_styled_pages_are_served_alike_by_both_servers() {
+    let dir = temp_dir("static");
+    let app = dir.join("app");
+    copy_tree(&shop(), &app);
+    let css = "body { color: #123; }\n";
+    let js = "document.documentElement.dataset.ready = \"yes\";\n";
+    // Not UTF-8: a file is sent as bytes.
+    let png: Vec<u8> = vec![
+        0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0x00, 0xfe,
+    ];
+    std::fs::create_dir_all(app.join("static/img")).unwrap();
+    std::fs::write(app.join("static/site.css"), css).unwrap();
+    std::fs::write(app.join("static/app.js"), js).unwrap();
+    std::fs::write(app.join("static/img/logo.png"), &png).unwrap();
+    std::fs::write(
+        app.join("app/root/routes/about.irq"),
+        "# GET /about\npub fn get() -> Html\n  auth: none\n  body:\n    let logo: Html = element(\"img\", {\"src\": \"/static/img/logo.png\", \"alt\": \"logo\"}, [])\n    return page(\"About\", [stylesheet(\"/static/site.css\"), script(\"/static/app.js\"), logo])\n",
+    )
+    .unwrap();
+    let binary = dir.join(format!("shop{}", std::env::consts::EXE_SUFFIX));
+    let built = irq()
+        .args(["web", "build"])
+        .arg(&app)
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&built.stdout),
+        String::from_utf8_lossy(&built.stderr)
+    );
+    // The built server needs nothing beside it: the folder is gone.
+    std::fs::rename(app.join("static"), dir.join("moved")).unwrap();
+    let built = start(&binary);
+    std::fs::rename(dir.join("moved"), app.join("static")).unwrap();
+    let dev = start_dev(&app);
+    let get = |path: &str| format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n");
+    for server in [&dev, &built] {
+        let p = server.port;
+        for (path, bytes, kind) in [
+            (
+                "/static/site.css",
+                css.as_bytes(),
+                "text/css; charset=utf-8",
+            ),
+            (
+                "/static/app.js",
+                js.as_bytes(),
+                "text/javascript; charset=utf-8",
+            ),
+            ("/static/img/logo.png", &png[..], "image/png"),
+        ] {
+            let (status, head, body) = raw_bytes(p, &get(path));
+            assert_eq!(status, 200, "{path}: {head}");
+            assert_eq!(body, bytes, "{path}");
+            assert_eq!(header(&head, "content-type"), Some(kind));
+            assert_eq!(header(&head, "cache-control"), Some("no-cache"));
+            assert_eq!(header(&head, "x-content-type-options"), Some("nosniff"));
+            let etag = header(&head, "etag").unwrap().to_owned();
+            let (status, again, body) = raw_bytes(
+                p,
+                &format!("GET {path} HTTP/1.1\r\nHost: x\r\nIf-None-Match: {etag}\r\n\r\n"),
+            );
+            assert_eq!((status, body.len()), (304, 0), "{again}");
+            let (status, head_only, body) =
+                raw_bytes(p, &format!("HEAD {path} HTTP/1.1\r\nHost: x\r\n\r\n"));
+            assert_eq!(status, 200);
+            assert!(body.is_empty());
+            assert_eq!(
+                header(&head_only, "content-length"),
+                Some(bytes.len().to_string().as_str())
+            );
+        }
+        // Nothing outside the folder, nothing missing, and only reading.
+        for path in [
+            "/static/../irq.toml",
+            "/static/%2e%2e/irq.toml",
+            "/static/missing.css",
+            "/static/",
+        ] {
+            assert_eq!(raw_bytes(p, &get(path)).0, 404, "{path}");
+        }
+        assert_eq!(
+            raw_bytes(
+                p,
+                "POST /static/site.css HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n"
+            )
+            .0,
+            405
+        );
+        let (status, head, body) = raw_bytes(p, &get("/about"));
+        assert_eq!(status, 200);
+        let page = String::from_utf8(body).unwrap();
+        assert!(
+            page.contains("<link rel=\"stylesheet\" href=\"/static/site.css\">"),
+            "{page}"
+        );
+        assert!(
+            page.contains("<script src=\"/static/app.js\" defer></script>"),
+            "{page}"
+        );
+        let policy = header(&head, "content-security-policy").unwrap();
+        assert!(policy.contains("style-src 'self'") && policy.contains("script-src 'self'"));
+        assert!(!policy.contains("unsafe-inline"), "{policy}");
+    }
+    // The same bytes and headers from both servers.
+    for path in ["/static/site.css", "/static/img/logo.png", "/about"] {
+        assert_eq!(
+            raw_bytes(dev.port, &get(path)),
+            raw_bytes(built.port, &get(path)),
+            "{path}"
+        );
+    }
+    // The dev server sends an edited file at once.
+    std::fs::write(app.join("static/site.css"), "body { color: red; }\n").unwrap();
+    assert_eq!(
+        raw_bytes(dev.port, &get("/static/site.css")).2,
+        b"body { color: red; }\n"
+    );
+    drop((built, dev));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn static_files_and_their_links_are_checked() {
+    let page = |path: &str| {
+        format!(
+            "pub fn get() -> Html\n  auth: none\n  body:\n    return page(\"x\", [stylesheet({path:?})])\n"
+        )
+    };
+    assert!(
+        check(&[
+            ("static/site.css", "p {}"),
+            ("app/items/routes/index.irq", &page("/static/site.css")),
+        ])
+        .is_empty()
+    );
+    assert_rejects(
+        &[
+            ("static/tool.exe", "MZ"),
+            ("app/items/routes/index.irq", GET_OK),
+        ],
+        "not a static file type",
+    );
+    assert_rejects(
+        &[
+            ("static/.env", "SECRET=1"),
+            ("app/items/routes/index.irq", GET_OK),
+        ],
+        "does not start with `.`",
+    );
+    assert_rejects(
+        &[("app/items/routes/index.irq", &page("/static/missing.css"))],
+        "/static/missing.css is not a file of static/",
+    );
+    assert_rejects(
+        &[
+            ("static/site.css", "p {}"),
+            ("app/items/routes/index.irq", &page("/site.css")),
+        ],
+        "names a file of the app's `static/` folder",
+    );
+    assert_rejects(
+        &[
+            ("static/site.css", "p {}"),
+            ("app/items/routes/index.irq", &page("/static/site.js")),
+        ],
+        "names a file of the app's `static/` folder",
+    );
+    assert_rejects(
+        &[(
+            "app/items/routes/index.irq",
+            "pub fn get(query: Query) -> Html\n  auth: none\n  body:\n    return page(\"x\", [script(query.file)])\n\npub struct Query\n  file: str\n",
+        )],
+        "names a file of the app's `static/` folder",
+    );
+    assert_rejects(
+        &[
+            ("app/static/model.irq", "pub struct X\n  v: i64\n"),
+            ("app/items/routes/index.irq", GET_OK),
+        ],
+        "name this feature otherwise",
+    );
+}
+
+fn photos() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/web/photos")
+}
+
+/// A `multipart/form-data` request: text fields, then files as
+/// (field, file name, bytes).
+fn multipart(
+    path: &str,
+    token: &str,
+    texts: &[(&str, &str)],
+    files: &[(&str, &str, &[u8])],
+) -> Vec<u8> {
+    let boundary = "irqBoundary7MA4YWxk";
+    let mut body = Vec::new();
+    for (name, value) in texts {
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+            )
+            .as_bytes(),
+        );
+    }
+    for (name, file, bytes) in files {
+        body.extend_from_slice(
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"{file}\"\r\nContent-Type: image/png\r\n\r\n").as_bytes(),
+        );
+        body.extend_from_slice(bytes);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    let mut request = format!(
+        "POST {path} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\nContent-Type: multipart/form-data; boundary={boundary}\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    request.extend_from_slice(&body);
+    request
+}
+
+fn send_bytes(port: u16, request: &[u8]) -> (u16, String, Vec<u8>) {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream.write_all(request).unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).unwrap();
+    let at = response
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .unwrap_or(response.len());
+    let head = String::from_utf8_lossy(&response[..at]).into_owned();
+    let body = response.get(at + 4..).unwrap_or_default().to_vec();
+    let status = head
+        .split(' ')
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    (status, head, body)
+}
+
+/// Files sent with a form: the type comes from the content and must be one
+/// irq.toml allows, a handle cannot be typed in, a file is kept only when the
+/// request succeeds, and a download cannot run. Both servers alike.
+#[test]
+fn uploads_are_checked_kept_only_on_success_and_sent_back_safely() {
+    let dir = temp_dir("uploads");
+    let binary = dir.join(format!("photos{}", std::env::consts::EXE_SUFFIX));
+    let built = irq()
+        .args(["web", "build"])
+        .arg(photos())
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&built.stdout),
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let mut command = Command::new(&binary);
+    command
+        .args(["--port", "0", "--db"])
+        .arg(dir.join("built.db"))
+        .arg("--uploads")
+        .arg(dir.join("built-files"));
+    let built = launch(command);
+    let mut command = irq();
+    command
+        .args(["web", "dev"])
+        .arg(photos())
+        .args(["--port", "0", "--db"])
+        .arg(dir.join("dev.db"))
+        .arg("--uploads")
+        .arg(dir.join("dev-files"));
+    let dev = launch(command);
+    let png: Vec<u8> = [
+        &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a][..],
+        &[0, 1, 2, 0xff, 0xfe][..],
+    ]
+    .concat();
+    for (server, files) in [
+        (&dev, dir.join("dev-files")),
+        (&built, dir.join("built-files")),
+    ] {
+        let p = server.port;
+        let stored = || -> Vec<String> {
+            let mut names: Vec<String> = std::fs::read_dir(&files)
+                .unwrap()
+                .filter_map(Result::ok)
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| !n.starts_with('.'))
+                .collect();
+            names.sort();
+            names
+        };
+        let incoming = || std::fs::read_dir(files.join(".incoming")).unwrap().count();
+        request(
+            p,
+            "POST",
+            "/accounts",
+            Some(r#"{"email":"ada@example.com","password":"correct horse"}"#),
+        );
+        let token = request(
+            p,
+            "POST",
+            "/accounts/login",
+            Some(r#"{"email":"ada@example.com","password":"correct horse"}"#),
+        )
+        .1["token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let up = |texts: &[(&str, &str)], files: &[(&str, &str, &[u8])]| {
+            let (status, _, body) = send_bytes(p, &multipart("/photos", &token, texts, files));
+            (
+                status,
+                serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null),
+            )
+        };
+        // A PNG is kept under a random id; the name the browser gave is cleaned.
+        let (status, photo) = up(
+            &[("title", "Sunset")],
+            &[("file", "../../sun\u{1}set.png", &png)],
+        );
+        assert_eq!(status, 200, "{photo}");
+        assert_eq!(photo["name"], "sunset.png");
+        assert_eq!(photo["type"], "image/png");
+        assert_eq!(photo["size"], png.len());
+        let id = photo["file"].as_str().unwrap().to_owned();
+        assert!(id.len() == 36 && id.ends_with(".png"), "{id}");
+        assert_eq!(stored(), vec![id.clone()]);
+        // The type is read from the content, whatever the name and header say.
+        for bad in [
+            &b"MZ\x90\x00 a program"[..],
+            b"<svg onload=alert(1)>",
+            b"<html><script>",
+        ] {
+            let (status, body) = up(&[("title", "x")], &[("file", "x.png", bad)]);
+            assert_eq!(
+                (status, body["error"].as_str()),
+                (415, Some("UnsupportedFileType"))
+            );
+        }
+        // An error after the file arrived: nothing is kept.
+        assert_eq!(up(&[("title", "")], &[("file", "a.png", &png)]).0, 400);
+        // A handle cannot be typed in, and files come only as multipart.
+        let (status, body) = up(
+            &[("title", "x"), ("file", "0123456789abcdef0123456789abcdef")],
+            &[],
+        );
+        assert_eq!((status, body["field"].as_str()), (400, Some("file")));
+        assert_eq!(up(&[("title", "x")], &[]).0, 400);
+        let body = r#"{"title":"x","file":"ab"}"#;
+        let json = format!(
+            "POST /photos HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        assert_eq!(send_bytes(p, json.as_bytes()).0, 415);
+        assert_eq!(stored(), vec![id.clone()]);
+        assert_eq!(incoming(), 0, "files nobody saved are removed");
+        // Sent back as it was, shown inline, and unable to run anything.
+        let (status, head, body) = send_bytes(p, b"GET /photos/1/file HTTP/1.1\r\nHost: x\r\n\r\n");
+        assert_eq!(status, 200);
+        assert_eq!(body, png);
+        assert_eq!(header(&head, "content-type"), Some("image/png"));
+        assert_eq!(header(&head, "x-content-type-options"), Some("nosniff"));
+        assert!(
+            header(&head, "content-security-policy")
+                .unwrap()
+                .contains("sandbox")
+        );
+        assert!(
+            header(&head, "content-disposition")
+                .unwrap()
+                .starts_with("inline")
+        );
+        // Deleting the photo deletes its file.
+        let delete = format!(
+            "DELETE /photos/1 HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\n\r\n"
+        );
+        assert_eq!(send_bytes(p, delete.as_bytes()).0, 204);
+        assert!(stored().is_empty());
+        assert_eq!(
+            send_bytes(p, b"GET /photos/1/file HTTP/1.1\r\nHost: x\r\n\r\n").0,
+            404
+        );
+    }
+    // Too large a form (over `[uploads] max_bytes`) is refused before it is read.
+    for p in [dev.port, built.port] {
+        let head = format!(
+            "POST /photos HTTP/1.1\r\nHost: x\r\nContent-Type: multipart/form-data; boundary=b\r\nContent-Length: {}\r\n\r\n",
+            6 * 1024 * 1024
+        );
+        assert_eq!(send_bytes(p, head.as_bytes()).0, 413);
+    }
+    drop((built, dev));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn photos_app_tests_pass_with_files() {
+    let (ok, report) = json_of(&["web", "test", photos().to_str().unwrap()]);
+    assert!(ok, "{report}");
+    assert_eq!(report["failed"], 0);
+    assert!(report["passed"].as_u64().unwrap() >= 24, "{report}");
+    assert!(
+        !photos().join("data").exists(),
+        "tests keep their files elsewhere"
+    );
+}
+
+#[test]
+fn files_are_payload_fields_and_downloads_are_answers_only() {
+    let route = |payload: &str, sig: &str, body: &str| {
+        format!("pub struct Payload\n{payload}\n\n{sig}\n  auth: user\n{body}")
+    };
+    // A file in a struct other than a route's Payload.
+    assert_rejects(
+        &[
+            ("app/items/model.irq", "pub struct Item\n  photo: Upload\n"),
+            ("app/items/routes/index.irq", GET_OK),
+        ],
+        "`Upload` is a field of a route's `Payload` only",
+    );
+    assert_rejects(
+        &[
+            ("app/items/model.irq", "pub struct Item\n  file: Download\n"),
+            ("app/items/routes/index.irq", GET_OK),
+        ],
+        "`Download` a route's answer only",
+    );
+    // Saving declares `writes: uploads`, downloading `reads: uploads`.
+    assert_rejects(
+        &[(
+            "app/items/routes/index.irq",
+            &route(
+                "  file: Upload",
+                "pub fn post(payload: Payload, user: CurrentUser, uploads: Uploads) -> str",
+                "  body:\n    return save_upload(uploads, payload.file)\n",
+            ),
+        )],
+        "uploads",
+    );
+    assert!(
+        check(&[(
+            "app/items/routes/index.irq",
+            &route(
+                "  file: Upload\n  note: opt<str>",
+                "pub fn post(payload: Payload, user: CurrentUser, uploads: Uploads) -> str",
+                "  writes: uploads\n  body:\n    return save_upload(uploads, payload.file)\n",
+            ),
+        )])
+        .is_empty()
+    );
+    // `uploads: Uploads` comes after `http` and before `db`.
+    assert_rejects(
+        &[(
+            "app/items/routes/index.irq",
+            "pub fn get(db: Db, uploads: Uploads) -> i64\n  auth: none\n  reads: db\n  body:\n    return 1\n",
+        )],
+        "secrets, http, uploads, db",
+    );
+    // A text field cannot become a file.
+    assert_rejects(
+        &[(
+            "app/items/routes/index.irq",
+            "pub fn get(uploads: Uploads) -> str\n  auth: none\n  writes: uploads\n  body:\n    return save_upload(uploads, \"0123456789abcdef0123456789abcdef\")\n",
+        )],
+        "Upload",
+    );
+    // Outside irq-web there is no request to bring files.
+    let dir = temp_dir("upload_module");
+    let module = dir.join("m.irq");
+    std::fs::write(
+        &module,
+        "mod m\n\npub fn name(f: Upload) -> str\n  body:\n    return upload_name(f)\n",
+    )
+    .unwrap();
+    let (ok, report) = json_of(&[
+        "build",
+        module.to_str().unwrap(),
+        dir.join("m").to_str().unwrap(),
+    ]);
+    assert!(!ok);
+    assert!(
+        report.to_string().contains("runs inside an irq-web app"),
+        "{report}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

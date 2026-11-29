@@ -1,0 +1,21 @@
+pub struct Payload
+  name: str
+  price: i64
+  stock: i64
+
+# GET /products
+pub fn get(db: Db) -> list<Product> | err(DbError)
+  auth: none
+  reads: db
+  body:
+    let found: list<Product> = try all(db)
+    return ok(found)
+
+# POST /products, for the admin.
+pub fn post(payload: Payload, db: Db) -> Product | err(InvalidName, InvalidPrice, InvalidStock, DbError)
+  auth: role(admin)
+  writes: db
+  body:
+    let p: NewProduct = try new_product(payload.name, payload.price, payload.stock)
+    let created: Product = try add(db, p)
+    return ok(created)

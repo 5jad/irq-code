@@ -46,7 +46,7 @@ fn error_tags<'a>(modules: impl Iterator<Item = &'a Module>) -> BTreeSet<String>
     tags
 }
 
-fn emit_prelude(tags: BTreeSet<String>, out: &mut String) {
+fn emit_prelude(tags: BTreeSet<String>, db: bool, uploads: bool, out: &mut String) {
     out.push_str("#[derive(Debug, Clone, Copy, PartialEq, Eq)]\n");
     out.push_str(
         "pub enum IrqTrap { Overflow, DivisionByZero, ContractViolation, OutOfBounds }\n\n",
@@ -61,7 +61,171 @@ fn emit_prelude(tags: BTreeSet<String>, out: &mut String) {
     out.push_str(FS_RUNTIME);
     out.push_str(JSON_RUNTIME);
     out.push_str(IO_RUNTIME);
+    out.push_str(HTML_RUNTIME);
+    if db {
+        out.push_str(DB_RUNTIME);
+    }
+    if uploads {
+        out.push_str(UPLOAD_RUNTIME);
+    }
 }
+
+/// Whether the program uses file uploads: it then needs irq-web's HTTP runtime,
+/// which holds the request's files.
+pub fn needs_uploads(modules: &[Module]) -> bool {
+    modules.iter().any(|m| {
+        m.functions.iter().any(|f| {
+            let mut found = f.parameters.iter().any(|(_, t)| {
+                matches!(t, Type::Upload | Type::Download) || *t == Type::Cap("Uploads".into())
+            }) || matches!(f.return_type, Type::Upload | Type::Download);
+            irq_hir::visit_expressions(f, &mut |e| {
+                if let ExpressionKind::Intrinsic { name, .. } = &e.kind
+                    && irq_ast::UPLOAD_INTRINSICS.contains(&name.as_str())
+                {
+                    found = true;
+                }
+            });
+            found
+        })
+    })
+}
+
+/// The typed side of the upload built-ins. `__rt_upload_*` come from irq-web's
+/// `http_runtime.rs`, which every web server carries.
+const UPLOAD_RUNTIME: &str = r#"
+#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct IrqUploads;
+
+#[allow(dead_code)]
+fn __rt_irq_download(id: &str) -> Result<String, IrqError> {
+    if __rt_upload_exists(id) { Ok(id.to_string()) } else { Err(IrqError::NotFound) }
+}
+#[allow(dead_code)]
+fn __rt_irq_delete_upload(id: &str) -> Result<(), IrqError> {
+    if __rt_upload_delete(id) { Ok(()) } else { Err(IrqError::NotFound) }
+}
+"#;
+
+/// The HTML builder, shared with the reference interpreter.
+const HTML_RUNTIME: &str = include_str!("html_runtime.rs");
+
+/// Whether the generated program uses the database: it then needs irq-web's
+/// `db_runtime.rs` (SQLite through rusqlite) and is built with cargo.
+pub fn needs_database(modules: &[Module]) -> bool {
+    uses_db(&modules.iter().collect::<Vec<_>>()).is_some()
+}
+
+/// The typed side of the database built-ins. `IrqDbValue`, `__RtDbOut` and
+/// `__rt_db_run` come from irq-web's `db_runtime.rs`, appended to the program.
+const DB_RUNTIME: &str = r#"
+#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct IrqDb;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct IrqHttp;
+
+/// Who sent the request: built by the server from the session, never by IRQ code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IrqCurrentUser { pub id: i64, pub roles: Vec<String>, pub session: String }
+
+#[allow(dead_code)]
+fn __rt_user_id(user: &IrqCurrentUser) -> i64 { user.id }
+#[allow(dead_code)]
+fn __rt_has_role(user: &IrqCurrentUser, role: &str) -> bool { user.roles.iter().any(|r| r == role) }
+#[allow(dead_code)]
+fn __rt_password_hash(password: &str) -> String {
+    __rt_hash_password(password).expect("Argon2 with its default parameters does not fail")
+}
+#[allow(dead_code)]
+fn __rt_session_start(user_id: i64, roles: &Vec<String>) -> Result<String, IrqError> {
+    __rt_start_session(user_id, roles).map_err(|e| { __rt_db_log(&e); IrqError::DbError })
+}
+#[allow(dead_code)]
+fn __rt_session_end(user: &IrqCurrentUser) -> Result<(), IrqError> {
+    __rt_end_session(&user.session).map_err(|e| { __rt_db_log(&e); IrqError::DbError })
+}
+#[allow(dead_code)]
+fn __rt_http_get(url: &str) -> Result<String, IrqError> {
+    __rt_http("GET", url, None).map_err(|e| { __rt_db_log(&e); IrqError::HttpError })
+}
+#[allow(dead_code)]
+fn __rt_http_post(url: &str, body: &str) -> Result<String, IrqError> {
+    __rt_http("POST", url, Some(body)).map_err(|e| { __rt_db_log(&e); IrqError::HttpError })
+}
+fn __rt_db_log(e: &str) {
+    let mut line = String::from("{\"level\":\"warn\",\"db_error\":");
+    __rt_json_str(e, &mut line);
+    line.push('}');
+    eprintln!("{}", line);
+}
+
+/// A type stored in one column: a scalar, a typed ID, or `opt` of one.
+pub trait IrqDbColumn: Sized {
+    fn irq_from_db(v: &IrqDbValue) -> Option<Self>;
+    fn irq_to_db(&self) -> Option<IrqDbValue>;
+}
+macro_rules! __irq_db_int {
+    ($($t:ty),*) => {$(
+        impl IrqDbColumn for $t {
+            fn irq_from_db(v: &IrqDbValue) -> Option<Self> { match v { IrqDbValue::Int(n) => <$t as ::std::convert::TryFrom<i64>>::try_from(*n).ok(), _ => None } }
+            fn irq_to_db(&self) -> Option<IrqDbValue> { <i64 as ::std::convert::TryFrom<$t>>::try_from(*self).ok().map(IrqDbValue::Int) }
+        }
+        impl IrqDbRow for $t { fn irq_from_row(_c: &[String], v: &[IrqDbValue]) -> Option<Self> { if v.len() != 1 { return None; } <$t as IrqDbColumn>::irq_from_db(&v[0]) } }
+    )*};
+}
+__irq_db_int!(i32, i64, u32, u64);
+impl IrqDbColumn for bool {
+    fn irq_from_db(v: &IrqDbValue) -> Option<Self> { match v { IrqDbValue::Int(0) => Some(false), IrqDbValue::Int(1) => Some(true), _ => None } }
+    fn irq_to_db(&self) -> Option<IrqDbValue> { Some(IrqDbValue::Int(if *self { 1 } else { 0 })) }
+}
+impl IrqDbRow for bool { fn irq_from_row(_c: &[String], v: &[IrqDbValue]) -> Option<Self> { if v.len() != 1 { return None; } <bool as IrqDbColumn>::irq_from_db(&v[0]) } }
+impl IrqDbColumn for String {
+    fn irq_from_db(v: &IrqDbValue) -> Option<Self> { match v { IrqDbValue::Text(s) => Some(s.clone()), _ => None } }
+    fn irq_to_db(&self) -> Option<IrqDbValue> { Some(IrqDbValue::Text(self.clone())) }
+}
+impl IrqDbRow for String { fn irq_from_row(_c: &[String], v: &[IrqDbValue]) -> Option<Self> { if v.len() != 1 { return None; } <String as IrqDbColumn>::irq_from_db(&v[0]) } }
+impl<T: IrqDbColumn> IrqDbColumn for Option<T> {
+    fn irq_from_db(v: &IrqDbValue) -> Option<Self> { match v { IrqDbValue::Null => Some(None), other => T::irq_from_db(other).map(Some) } }
+    fn irq_to_db(&self) -> Option<IrqDbValue> { match self { None => Some(IrqDbValue::Null), Some(v) => v.irq_to_db() } }
+}
+impl<T: IrqDbColumn> IrqDbRow for Option<T> { fn irq_from_row(_c: &[String], v: &[IrqDbValue]) -> Option<Self> { if v.len() != 1 { return None; } <Option<T> as IrqDbColumn>::irq_from_db(&v[0]) } }
+
+/// One result row: a struct by column names, or one column.
+pub trait IrqDbRow: Sized {
+    fn irq_from_row(columns: &[String], values: &[IrqDbValue]) -> Option<Self>;
+}
+
+#[allow(dead_code)]
+fn __rt_db_call(op: &str, sql: &str, params: Vec<Option<IrqDbValue>>) -> Result<__RtDbOut, IrqError> {
+    let Some(params) = params.into_iter().collect::<Option<Vec<_>>>() else { return Err(IrqError::DbError) };
+    __rt_db_run(op, sql, &params).map_err(|e| {
+        __rt_db_log(&e);
+        IrqError::DbError
+    })
+}
+
+#[allow(dead_code)]
+fn __rt_db_rows<T: IrqDbRow>(op: &str, sql: &str, params: Vec<Option<IrqDbValue>>) -> Result<Vec<T>, IrqError> {
+    match __rt_db_call(op, sql, params)? {
+        __RtDbOut::Rows(columns, rows) => rows.iter().map(|r| T::irq_from_row(&columns, r).ok_or(IrqError::DbError)).collect(),
+        _ => Err(IrqError::DbError),
+    }
+}
+#[allow(dead_code)]
+fn __rt_db_query<T: IrqDbRow>(sql: &str, params: Vec<Option<IrqDbValue>>) -> Result<Vec<T>, IrqError> { __rt_db_rows("query", sql, params) }
+#[allow(dead_code)]
+fn __rt_db_query_one<T: IrqDbRow>(sql: &str, params: Vec<Option<IrqDbValue>>) -> Result<T, IrqError> {
+    __rt_db_rows("query_one", sql, params)?.into_iter().next().ok_or(IrqError::NotFound)
+}
+#[allow(dead_code)]
+fn __rt_db_query_opt<T: IrqDbRow>(sql: &str, params: Vec<Option<IrqDbValue>>) -> Result<Option<T>, IrqError> {
+    Ok(__rt_db_rows("query_opt", sql, params)?.into_iter().next())
+}
+#[allow(dead_code)]
+fn __rt_db_execute(sql: &str, params: Vec<Option<IrqDbValue>>) -> Result<u64, IrqError> {
+    match __rt_db_call("execute", sql, params)? { __RtDbOut::Changed(n) => Ok(n), _ => Err(IrqError::DbError) }
+}
+#[allow(dead_code)]
+fn __rt_db_insert(sql: &str, params: Vec<Option<IrqDbValue>>) -> Result<i64, IrqError> {
+    match __rt_db_call("insert", sql, params)? { __RtDbOut::Inserted(id) => Ok(id), _ => Err(IrqError::DbError) }
+}
+"#;
 
 /// Terminal, environment and clock capabilities. A value of one of these types
 /// exists only because the host passed it to the entry function.
@@ -71,6 +235,11 @@ const IO_RUNTIME: &str = r#"
 #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct IrqStdin;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct IrqEnv;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct IrqClock;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct IrqSecrets;
+
+/// A secret from the environment; `None` when unset or not Unicode.
+#[allow(dead_code)]
+fn __rt_secret(name: &str) -> Option<String> { std::env::var(name).ok() }
 
 #[allow(dead_code)]
 fn __rt_print(to_stderr: bool, text: &str) -> Result<(), IrqError> {
@@ -195,7 +364,12 @@ impl<T: IrqJson> IrqJson for Vec<T> {
         out.push(']');
     }
     fn irq_from_json(v: &IrqJsonValue) -> Option<Self> {
-        match v { IrqJsonValue::Arr(items) => items.iter().map(T::irq_from_json).collect(), _ => None }
+        let IrqJsonValue::Arr(items) = v else { return None };
+        let mut out = Vec::with_capacity(items.len());
+        for (i, item) in items.iter().enumerate() {
+            match T::irq_from_json(item) { Some(x) => out.push(x), None => { __rt_json_crumb(format!("[{}]", i)); return None; } }
+        }
+        Some(out)
     }
 }
 impl<T: IrqJson> IrqJson for Option<T> {
@@ -218,7 +392,13 @@ impl<K: IrqJsonKey, V: IrqJson> IrqJson for ::std::collections::BTreeMap<K, V> {
     fn irq_from_json(v: &IrqJsonValue) -> Option<Self> {
         let IrqJsonValue::Obj(entries) = v else { return None };
         let mut map = ::std::collections::BTreeMap::new();
-        for (k, v) in entries { map.insert(K::irq_from_key(k)?, V::irq_from_json(v)?); }
+        for (k, v) in entries {
+            // The key first: a bad key stops before the value is read.
+            match K::irq_from_key(k).and_then(|key| V::irq_from_json(v).map(|value| (key, value))) {
+                Some((key, value)) => { map.insert(key, value); }
+                None => { __rt_json_crumb(format!("[{}]", k)); return None; }
+            }
+        }
         Some(map)
     }
 }
@@ -226,15 +406,34 @@ impl<K: IrqJsonKey, V: IrqJson> IrqJson for ::std::collections::BTreeMap<K, V> {
 /// A struct field from a JSON object: missing is allowed only for `opt` fields.
 #[allow(dead_code)]
 fn __rt_json_field<T: IrqJson>(entries: &[(String, IrqJsonValue)], name: &str) -> Option<T> {
-    match entries.iter().find(|(k, _)| k == name) {
+    let value = match entries.iter().find(|(k, _)| k == name) {
         Some((_, v)) => T::irq_from_json(v),
         // Only `Option<_>` decodes `null`, so only `opt` fields may be missing.
         None => T::irq_from_json(&IrqJsonValue::Null),
-    }
+    };
+    if value.is_none() { __rt_json_crumb(format!(".{}", name)); }
+    value
+}
+
+thread_local! {
+    /// Where decoding failed, innermost first: `.quantity`, `[0]`, `.items`.
+    static __RT_JSON_PATH: ::std::cell::RefCell<Vec<String>> = ::std::cell::RefCell::new(Vec::new());
+}
+
+#[allow(dead_code)]
+fn __rt_json_crumb(step: String) { __RT_JSON_PATH.with(|p| p.borrow_mut().push(step)); }
+
+/// The field the last failed decode on this thread stopped at (`items[0].quantity`);
+/// empty when the text was not JSON or the top-level value had the wrong shape.
+#[allow(dead_code)]
+fn __rt_json_error_path() -> String {
+    let path: String = __RT_JSON_PATH.with(|p| p.borrow().iter().rev().cloned().collect());
+    path.trim_start_matches('.').to_string()
 }
 
 #[allow(dead_code)]
 fn __rt_json_decode<T: IrqJson>(text: &str) -> Result<T, IrqError> {
+    __RT_JSON_PATH.with(|p| p.borrow_mut().clear());
     let chars: Vec<char> = text.chars().collect();
     let mut p = __RtJsonParser { chars, pos: 0 };
     p.ws();
@@ -393,7 +592,7 @@ fn emit_struct_json(path: &str, fields: &[(String, Type)], out: &mut String) {
         .collect();
     writeln!(
         out,
-        "impl IrqJson for {path} {{\n    fn irq_json(&self, out: &mut String) {{ {encode} }}\n    fn irq_from_json(v: &IrqJsonValue) -> Option<Self> {{\n        let IrqJsonValue::Obj(entries) = v else {{ return None }};\n        if entries.iter().any(|(k, _)| !matches!(k.as_str(), {})) {{ return None; }}\n        Some(Self {{ {} }})\n    }}\n}}\n",
+        "impl IrqJson for {path} {{\n    fn irq_json(&self, out: &mut String) {{ {encode} }}\n    fn irq_from_json(v: &IrqJsonValue) -> Option<Self> {{\n        let IrqJsonValue::Obj(entries) = v else {{ return None }};\n        if let Some((k, _)) = entries.iter().find(|(k, _)| !matches!(k.as_str(), {})) {{ __rt_json_crumb(format!(\".{{}}\", k)); return None; }}\n        Some(Self {{ {} }})\n    }}\n}}\n",
         names.join(" | "),
         decoded.join(", ")
     )
@@ -420,7 +619,7 @@ fn emit_enum_json(def: &irq_hir::EnumDef, out: &mut String) {
                     "Self::__irqv_{variant}(p) => {{ out.push('{{'); __rt_json_str(\"{variant}\", out); out.push(':'); p.irq_json(out); out.push('}}'); }}"
                 ));
                 payload.push(format!(
-                    "\"{variant}\" => Some(Self::__irqv_{variant}(<{ty} as IrqJson>::irq_from_json(inner)?))"
+                    "\"{variant}\" => match <{ty} as IrqJson>::irq_from_json(inner) {{ Some(p) => Some(Self::__irqv_{variant}(p)), None => {{ __rt_json_crumb(\".{variant}\".to_string()); None }} }}"
                 ));
             }
         }
@@ -584,7 +783,106 @@ fn __rt_subdir(dir: &IrqDir, path: &str) -> Result<IrqDir, IrqError> {
 
 "#;
 
-fn emit_items(module: &Module, out: &mut String) -> Result<(), CodegenError> {
+/// Typed IDs (structs with one scalar field), qualified: `orders.OrderId`.
+/// `Some` when the program uses the database.
+type DbIds = Option<BTreeSet<String>>;
+
+fn uses_db(modules: &[&Module]) -> DbIds {
+    let native = |f: &irq_hir::Function| {
+        let mut found = f.parameters.iter().any(
+            |(_, t)| matches!(t, Type::Cap(c) if c == "Db" || c == "CurrentUser" || c == "Http"),
+        );
+        irq_hir::visit_expressions(f, &mut |e| {
+            if let ExpressionKind::Intrinsic { name, .. } = &e.kind
+                && irq_ast::NATIVE_INTRINSICS.contains(&name.as_str())
+            {
+                found = true;
+            }
+        });
+        found
+    };
+    let uses = modules.iter().any(|m| m.functions.iter().any(native));
+    uses.then(|| {
+        modules
+            .iter()
+            .flat_map(|m| {
+                m.structs
+                    .iter()
+                    .filter(|s| s.fields.len() == 1 && db_scalar(&s.fields[0].1))
+                    .map(move |s| format!("{}.{}", m.name, s.name))
+            })
+            .collect()
+    })
+}
+
+fn db_scalar(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::I32 | Type::I64 | Type::U32 | Type::U64 | Type::Bool | Type::Str
+    )
+}
+
+/// A type stored in one column: a scalar, a typed ID, or `opt` of one.
+fn db_column(ty: &Type, module: &str, ids: &BTreeSet<String>) -> bool {
+    match ty {
+        Type::Opt(inner) => db_column(inner, module, ids) && !matches!(**inner, Type::Opt(_)),
+        Type::Struct(name) if name.contains('.') => ids.contains(name),
+        Type::Struct(name) => ids.contains(&format!("{module}.{name}")),
+        other => db_scalar(other),
+    }
+}
+
+/// `IrqDbColumn` for a typed ID, and `IrqDbRow` for a struct whose fields are
+/// all columns (read by column name) or for a typed ID (one column).
+fn emit_struct_db(
+    module: &str,
+    name: &str,
+    fields: &[(String, Type)],
+    ids: &BTreeSet<String>,
+    out: &mut String,
+) {
+    let path = struct_path(name);
+    if ids.contains(&format!("{module}.{name}")) {
+        let (field, ty) = &fields[0];
+        let inner = rust_type(ty);
+        writeln!(
+            out,
+            "impl IrqDbColumn for {path} {{
+    fn irq_from_db(v: &IrqDbValue) -> Option<Self> {{ Some(Self {{ __irq_{field}: <{inner} as IrqDbColumn>::irq_from_db(v)? }}) }}
+    fn irq_to_db(&self) -> Option<IrqDbValue> {{ self.__irq_{field}.irq_to_db() }}
+}}
+impl IrqDbRow for {path} {{
+    fn irq_from_row(_c: &[String], v: &[IrqDbValue]) -> Option<Self> {{ if v.len() != 1 {{ return None; }} <Self as IrqDbColumn>::irq_from_db(&v[0]) }}
+}}
+"
+        )
+        .unwrap();
+        return;
+    }
+    if !fields.iter().all(|(_, t)| db_column(t, module, ids)) {
+        return;
+    }
+    let read: Vec<String> = fields
+        .iter()
+        .map(|(field, ty)| {
+            format!(
+                "__irq_{field}: <{} as IrqDbColumn>::irq_from_db(&v[c.iter().position(|x| x == \"{field}\")?])?",
+                rust_type(ty)
+            )
+        })
+        .collect();
+    writeln!(
+        out,
+        "impl IrqDbRow for {path} {{
+    fn irq_from_row(c: &[String], v: &[IrqDbValue]) -> Option<Self> {{ Some(Self {{ {} }}) }}
+}}
+",
+        read.join(", ")
+    )
+    .unwrap();
+}
+
+fn emit_items(module: &Module, db: &DbIds, out: &mut String) -> Result<(), CodegenError> {
     for def in &module.structs {
         let fields: Vec<String> = def
             .fields
@@ -599,6 +897,9 @@ fn emit_items(module: &Module, out: &mut String) -> Result<(), CodegenError> {
         )
         .unwrap();
         emit_struct_json(&struct_path(&def.name), &def.fields, out);
+        if let Some(ids) = db {
+            emit_struct_db(&module.name, &def.name, &def.fields, ids, out);
+        }
     }
     for def in &module.enums {
         let mut variants = Vec::new();
@@ -642,8 +943,15 @@ fn emit_items(module: &Module, out: &mut String) -> Result<(), CodegenError> {
 /// Emits standalone Rust library source for one checked module.
 pub fn emit(module: &Module) -> Result<String, CodegenError> {
     let mut out = String::new();
-    emit_prelude(error_tags(std::iter::once(module)), &mut out);
-    emit_items(module, &mut out)?;
+    let db = uses_db(&[module]);
+    let uploads = needs_uploads(std::slice::from_ref(module));
+    emit_prelude(
+        error_tags(std::iter::once(module)),
+        db.is_some(),
+        uploads,
+        &mut out,
+    );
+    emit_items(module, &db, &mut out)?;
     Ok(out)
 }
 
@@ -651,7 +959,13 @@ pub fn emit(module: &Module) -> Result<String, CodegenError> {
 /// module `__irqm_<name>`. Qualified IRQ names become `super::__irqm_<m>::...`.
 pub fn emit_project(modules: &[Module]) -> Result<String, CodegenError> {
     let mut out = String::new();
-    emit_prelude(error_tags(modules.iter()), &mut out);
+    let db = uses_db(&modules.iter().collect::<Vec<_>>());
+    emit_prelude(
+        error_tags(modules.iter()),
+        db.is_some(),
+        needs_uploads(modules),
+        &mut out,
+    );
     for module in modules {
         writeln!(
             out,
@@ -659,7 +973,7 @@ pub fn emit_project(modules: &[Module]) -> Result<String, CodegenError> {
             module.name
         )
         .unwrap();
-        emit_items(module, &mut out)?;
+        emit_items(module, &db, &mut out)?;
         out.push_str("}\n\n");
     }
     Ok(out)
@@ -864,6 +1178,10 @@ fn runner(
                 "IrqDir::grant(&args[{at}]).unwrap_or_else(|m| __rt_usage(&format!(\"argument `{name}`: {{m}}\")))"
             ),
             Type::Error
+            | Type::Html
+            | Type::Redirect
+            | Type::Upload
+            | Type::Download
             | Type::List(_)
             | Type::Struct(_)
             | Type::Enum(_)
@@ -1340,10 +1658,19 @@ fn emit_expr(expr: &Expression) -> Result<String, CodegenError> {
             fallible: false,
         } => emit_intrinsic(name, args, &expr.ty),
         ExpressionKind::Local(name) => {
-            if matches!(
-                expr.ty,
-                Type::Str | Type::List(_) | Type::Struct(_) | Type::Dir
-            ) {
+            let user = expr.ty == Type::Cap("CurrentUser".into());
+            if user
+                || matches!(
+                    expr.ty,
+                    Type::Str
+                        | Type::Html
+                        | Type::Upload
+                        | Type::Download
+                        | Type::List(_)
+                        | Type::Struct(_)
+                        | Type::Dir
+                )
+            {
                 Ok(format!("__irq_{name}.clone()"))
             } else {
                 Ok(format!("__irq_{name}"))
@@ -1454,6 +1781,8 @@ fn irq_type(ty: &Type) -> String {
         Type::Map(key, value) => format!("map<{}, {}>", irq_type(key), irq_type(value)),
         Type::Dir => "Dir".into(),
         Type::Str => "str".into(),
+        Type::Html => "Html".into(),
+        Type::Redirect => "Redirect".into(),
         Type::Error => "error".into(),
         other => rust_type(other),
     }
@@ -1467,7 +1796,7 @@ fn rust_type(ty: &Type) -> String {
         Type::U32 => "u32".into(),
         Type::U64 => "u64".into(),
         Type::Bool => "bool".into(),
-        Type::Str => "String".into(),
+        Type::Str | Type::Html | Type::Redirect | Type::Upload | Type::Download => "String".into(),
         Type::Error => "IrqError".into(),
         Type::List(elem) => format!("Vec<{}>", rust_type(elem)),
         Type::Struct(name) => struct_path(name),
@@ -1544,6 +1873,80 @@ fn emit_intrinsic(name: &str, args: &[Expression], ty: &Type) -> Result<String, 
         "read_all" => "__rt_read_all()".to_owned(),
         "env_var" => format!("__rt_env_var(&{})", index(1)?),
         "now_ms" => "__rt_now_ms()".to_owned(),
+        "read_secret" => format!("__rt_secret({})", emit_borrow(&args[1])?),
+        "query" | "query_one" | "query_opt" | "execute" | "insert" => {
+            let params: Vec<String> = args[2..]
+                .iter()
+                .map(|a| Ok(format!("IrqDbColumn::irq_to_db({})", emit_borrow(a)?)))
+                .collect::<Result<_, CodegenError>>()?;
+            let target = match (name, ty) {
+                ("query", Type::List(row)) | ("query_opt", Type::Opt(row)) => {
+                    format!("::<{}>", rust_type(row))
+                }
+                ("query_one", row) => format!("::<{}>", rust_type(row)),
+                _ => String::new(),
+            };
+            format!(
+                "__rt_db_{name}{target}({}, vec![{}])",
+                emit_borrow(&args[1])?,
+                params.join(", ")
+            )
+        }
+        "user_id" => format!("__rt_user_id({})", emit_borrow(&args[0])?),
+        "has_role" => format!(
+            "__rt_has_role({}, {})",
+            emit_borrow(&args[0])?,
+            emit_borrow(&args[1])?
+        ),
+        "hash_password" => format!("__rt_password_hash({})", emit_borrow(&args[0])?),
+        "verify_password" => format!(
+            "__rt_verify_password({}, {})",
+            emit_borrow(&args[0])?,
+            emit_borrow(&args[1])?
+        ),
+        "start_session" => format!(
+            "__rt_session_start({}, {})",
+            index(1)?,
+            emit_borrow(&args[2])?
+        ),
+        "end_session" => format!("__rt_session_end({})", emit_borrow(&args[0])?),
+        "text" => format!("__rt_html_escape({})", emit_borrow(&args[0])?),
+        "redirect" => format!("__rt_redirect({}, None)", emit_borrow(&args[0])?),
+        "sign_in" => format!(
+            "__rt_redirect({}, Some(&format!(\"+{{}}\", {})))",
+            emit_borrow(&args[0])?,
+            emit_expr(&args[1])?
+        ),
+        "sign_out" => format!("__rt_redirect({}, Some(\"-\"))", emit_borrow(&args[0])?),
+        "trusted_html" => format!("String::from({})", emit_expr(&args[0])?),
+        "stylesheet" => format!("__rt_html_stylesheet({})", emit_borrow(&args[0])?),
+        "upload_name" => format!("__rt_upload_name({})", emit_borrow(&args[0])?),
+        "upload_type" => format!("__rt_upload_type({})", emit_borrow(&args[0])?),
+        "upload_size" => format!("__rt_upload_size({})", emit_borrow(&args[0])?),
+        "save_upload" => format!("__rt_upload_save({})", emit_borrow(&args[1])?),
+        "download" => format!("__rt_irq_download({})", emit_borrow(&args[1])?),
+        "delete_upload" => format!("__rt_irq_delete_upload({})", emit_borrow(&args[1])?),
+        "script" => format!("__rt_html_script({})", emit_borrow(&args[0])?),
+        "fragment" => format!("({}).concat()", emit_borrow(&args[0])?),
+        "page" => format!(
+            "__rt_html_page({}, {})",
+            emit_borrow(&args[0])?,
+            emit_borrow(&args[1])?
+        ),
+        "element" => format!(
+            "__rt_html_element({}, &({}).into_iter().collect::<Vec<(String, String)>>(), {})",
+            emit_borrow(&args[0])?,
+            emit_expr(&args[1])?,
+            emit_borrow(&args[2])?
+        ),
+        "http_get" => format!("__rt_http_get({})", emit_borrow(&args[1])?),
+        "http_post" => format!(
+            "__rt_http_post({}, {})",
+            emit_borrow(&args[1])?,
+            emit_borrow(&args[2])?
+        ),
+        // Tests are never built; the checker keeps `assert` out of functions.
+        "assert" => format!("assert!({})", index(0)?),
         "encode_json" => format!("__rt_json_encode({})", emit_borrow(&args[0])?),
         "decode_json" => format!(
             "__rt_json_decode::<{}>({})",

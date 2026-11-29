@@ -1,0 +1,61 @@
+# The tasks table belongs to this feature. Every query names the owner, so a user
+# only ever reaches their own tasks.
+
+pub fn mine(db: Db, owner: i64) -> list<Task> | err(DbError)
+  reads: db
+  body:
+    let tasks: list<Task> = try query(db, "SELECT id, title, done FROM tasks WHERE owner = ? ORDER BY id", [owner])
+    return ok(tasks)
+
+pub fn everyone(db: Db) -> list<OwnedTask> | err(DbError)
+  reads: db
+  body:
+    let tasks: list<OwnedTask> = try query(db, "SELECT id, title, done, owner FROM tasks ORDER BY id", [])
+    return ok(tasks)
+
+pub fn find(db: Db, owner: i64, id: i64) -> Task | err(NotFound, DbError)
+  reads: db
+  body:
+    let task: Task = try query_one(db, "SELECT id, title, done FROM tasks WHERE id = ? AND owner = ?", [id, owner])
+    return ok(task)
+
+pub fn create(db: Db, owner: i64, t: Title) -> Task | err(DbError)
+  writes: db
+  body:
+    let id: i64 = try insert(db, "INSERT INTO tasks (owner, title) VALUES (?, ?)", [owner, t])
+    return ok(Task(id: id, title: t.value, done: false))
+
+pub fn mark(db: Db, owner: i64, id: i64, done: bool) -> Task | err(NotFound, DbError)
+  reads: db
+  writes: db
+  body:
+    let changed: u64 = try execute(db, "UPDATE tasks SET done = ? WHERE id = ? AND owner = ?", [done, id, owner])
+    if changed == 0:
+      return err(NotFound)
+    let task: Task = try find(db, owner, id)
+    return ok(task)
+
+pub fn remove_task(db: Db, owner: i64, id: i64) -> () | err(NotFound, DbError)
+  writes: db
+  body:
+    let changed: u64 = try execute(db, "DELETE FROM tasks WHERE id = ? AND owner = ?", [id, owner])
+    if changed == 0:
+      return err(NotFound)
+    return ok(())
+
+test "an owner only reaches their own tasks"
+  db: fresh
+  body:
+    match title("buy tea"):
+      ok(t):
+        match create(db, 1, t):
+          ok(task):
+            match find(db, 2, task.id):
+              ok(found):
+                assert(false)
+              err(e):
+                assert(true)
+          err(e):
+            assert(false)
+      err(e):
+        assert(false)

@@ -6,13 +6,23 @@
 //! input. Differential tests in `tests/` compare the two. It also lets programs
 //! run without `rustc` (`irq interpret`).
 //!
-//! Limits: one module at a time (no qualified calls), no file IO (a `Dir`
-//! operation is reported as `Unsupported`), and a step budget so non-terminating
-//! programs end with `Trap::StepLimit` instead of hanging.
+//! Limits: no file IO (a `Dir` operation is reported as `Unsupported`), and a
+//! step budget so non-terminating programs end with `Trap::StepLimit` instead of
+//! hanging. Several modules run together with [`call_in`]: qualified calls and
+//! types (`products.find_product`, `products.Product`) resolve among them.
 
 #![forbid(unsafe_code)]
 
+mod db;
 mod json;
+
+/// The HTML builder, shared with the Rust backend (one file, both sides).
+#[allow(dead_code, clippy::all)]
+mod html {
+    include!("../../irq-codegen-rust/src/html_runtime.rs");
+}
+
+pub use db::{DbHost, DbOutput, DbValue};
 
 use irq_ast::{BinaryOp, UnaryOp};
 use irq_hir::{ErrorValue, Expression, ExpressionKind, Function, Module, Statement, Type};
@@ -51,6 +61,8 @@ pub enum Trap {
     OutOfBounds,
     /// The interpreter's step budget ran out (likely an endless loop).
     StepLimit,
+    /// `assert(false)` in a test.
+    AssertionFailed,
     /// Something this interpreter does not model (file IO, other modules).
     Unsupported(String),
 }
@@ -65,16 +77,76 @@ pub enum Outcome {
 
 /// Calls `function` in `module` with `args` (already of the right types).
 pub fn call(module: &Module, function: &str, args: Vec<Value>, steps: u64) -> Outcome {
+    call_in(std::slice::from_ref(module), 0, function, args, steps)
+}
+
+/// Calls `function` in `modules[index]`; qualified names reach the other modules.
+pub fn call_in(
+    modules: &[Module],
+    index: usize,
+    function: &str,
+    args: Vec<Value>,
+    steps: u64,
+) -> Outcome {
+    run(modules, index, function, args, steps, None)
+}
+
+/// Like [`call_in`], with a database for the `Db` built-ins. Without one, they
+/// trap with `Unsupported`.
+pub fn call_with_db(
+    modules: &[Module],
+    index: usize,
+    function: &str,
+    args: Vec<Value>,
+    steps: u64,
+    db: &mut dyn DbHost,
+) -> Outcome {
+    run(modules, index, function, args, steps, Some(db))
+}
+
+fn run(
+    modules: &[Module],
+    index: usize,
+    function: &str,
+    args: Vec<Value>,
+    steps: u64,
+    db: Option<&mut dyn DbHost>,
+) -> Outcome {
     let mut machine = Machine {
-        module,
+        module: &modules[index],
+        modules,
         steps_left: steps,
         depth: 0,
+        db,
     };
     match machine.call(function, args) {
         Ok(Ok(value)) => Outcome::Ok(value),
         Ok(Err(tag)) => Outcome::Err(tag),
         Err(trap) => Outcome::Trap(trap),
     }
+}
+
+/// A value as JSON, exactly as `encode_json` (and the Rust backend) writes it.
+pub fn encode_json(value: &Value) -> String {
+    json::encode(value)
+}
+
+/// Decodes JSON as a value of `ty`, a type as seen from `modules[index]`;
+/// `None` is what `decode_json` reports as `InvalidData`.
+pub fn decode_json(text: &str, ty: &Type, modules: &[Module], index: usize) -> Option<Value> {
+    json::decode(text, ty, &modules[index], modules)
+}
+
+/// Like [`decode_json`], but a failure names the field it stopped at
+/// (`items[0].quantity`); `""` when the text is not JSON or the top-level value
+/// has the wrong shape.
+pub fn decode_json_at(
+    text: &str,
+    ty: &Type,
+    modules: &[Module],
+    index: usize,
+) -> Result<Value, String> {
+    json::decode_at(text, ty, &modules[index], modules)
 }
 
 /// How evaluation leaves an expression early.
@@ -99,13 +171,32 @@ enum Flow {
 
 type Env = HashMap<String, Value>;
 
-struct Machine<'m> {
+struct Machine<'m, 'h> {
+    /// The module whose code is running: unqualified names resolve here.
     module: &'m Module,
+    modules: &'m [Module],
     steps_left: u64,
     depth: usize,
+    db: Option<&'h mut dyn DbHost>,
 }
 
 const MAX_DEPTH: usize = 2_000;
+
+/// Splits a possibly qualified name (`products.Product`) into the module that
+/// declares it and its local name; unqualified names belong to `current`.
+pub(crate) fn resolve<'m, 'n>(
+    modules: &'m [Module],
+    current: &'m Module,
+    name: &'n str,
+) -> Option<(&'m Module, &'n str)> {
+    match name.split_once('.') {
+        None => Some((current, name)),
+        Some((module, local)) => modules
+            .iter()
+            .find(|m| m.name == module)
+            .map(|m| (m, local)),
+    }
+}
 
 fn range(ty: &Type) -> Option<(i128, i128)> {
     match ty {
@@ -200,7 +291,7 @@ fn divide(l: i128, r: i128, ty: &Type, remainder: bool) -> Result<i128, Trap> {
     Ok(if remainder { l - q * r } else { q })
 }
 
-impl<'m> Machine<'m> {
+impl<'m, 'h> Machine<'m, 'h> {
     fn tick(&mut self) -> Result<(), Trap> {
         if self.steps_left == 0 {
             return Err(Trap::StepLimit);
@@ -218,7 +309,16 @@ impl<'m> Machine<'m> {
     }
 
     /// Runs a function with contract checks; `Ok(Err(tag))` is a declared error.
+    /// A qualified name (`products.find_product`) runs in that module.
     fn call(&mut self, name: &str, args: Vec<Value>) -> Result<Result<Value, String>, Trap> {
+        let (module, local) = resolve(self.modules, self.module, name)
+            .ok_or_else(|| Trap::Unsupported(format!("call to `{name}`: module not loaded")))?;
+        if !std::ptr::eq(module, self.module) {
+            let caller = std::mem::replace(&mut self.module, module);
+            let result = self.call(local, args);
+            self.module = caller;
+            return result;
+        }
         let module_fn = self.function(name)?;
         if self.depth >= MAX_DEPTH {
             return Err(Trap::StepLimit);
@@ -582,11 +682,8 @@ impl<'m> Machine<'m> {
                         let Type::Enum(enum_name) = &expr.ty else {
                             unreachable!("checked: variant of an enum")
                         };
-                        let declared = self
-                            .module
-                            .enums
-                            .iter()
-                            .find(|e| &e.name == enum_name)
+                        let declared = resolve(self.modules, self.module, enum_name)
+                            .and_then(|(m, local)| m.enums.iter().find(|e| e.name == local))
                             .and_then(|e| e.variants.iter().find(|(v, _)| v == variant))
                             .and_then(|(_, f)| f.as_ref())
                             .ok_or_else(|| {
@@ -610,11 +707,8 @@ impl<'m> Machine<'m> {
                 }
             }
             ExpressionKind::Construct { name, fields } => {
-                let declared = self
-                    .module
-                    .structs
-                    .iter()
-                    .find(|s| &s.name == name)
+                let declared = resolve(self.modules, self.module, name)
+                    .and_then(|(m, local)| m.structs.iter().find(|s| s.name == local))
                     .ok_or_else(|| {
                         Trap::Unsupported(format!("struct `{name}` from another module"))
                     })?;
@@ -704,6 +798,144 @@ impl<'m> Machine<'m> {
         })
     }
 
+    /// The user, password and session built-ins (`None` for other names). A
+    /// `CurrentUser` is the struct `{id, roles, session}` the host built.
+    fn auth(
+        &mut self,
+        name: &str,
+        values: &[Value],
+    ) -> Option<Result<Result<Value, String>, Trap>> {
+        let field = |v: &Value, f: &str| match v {
+            Value::Struct(fields) => fields.iter().find(|(n, _)| n == f).map(|(_, v)| v.clone()),
+            _ => None,
+        };
+        let text = |v: &Value| match v {
+            Value::Str(s) => s.clone(),
+            _ => String::new(),
+        };
+        let args = match name {
+            "user_id" => return Some(Ok(Ok(field(&values[0], "id").unwrap_or(Value::Int(0))))),
+            "has_role" => {
+                let roles = match field(&values[0], "roles") {
+                    Some(Value::List(roles)) => roles,
+                    _ => Vec::new(),
+                };
+                return Some(Ok(Ok(Value::Bool(roles.contains(&values[1])))));
+            }
+            "hash_password" => vec![DbValue::Text(text(&values[0]))],
+            "verify_password" => vec![
+                DbValue::Text(text(&values[0])),
+                DbValue::Text(text(&values[1])),
+            ],
+            "start_session" => {
+                let roles: Vec<String> = match &values[2] {
+                    Value::List(roles) => roles.iter().map(text).collect(),
+                    _ => Vec::new(),
+                };
+                vec![
+                    DbValue::Int(int(&values[1]) as i64),
+                    DbValue::Text(roles.join(",")),
+                ]
+            }
+            "end_session" => vec![DbValue::Text(
+                field(&values[0], "session")
+                    .map(|s| text(&s))
+                    .unwrap_or_default(),
+            )],
+            "http_get" => vec![DbValue::Text(text(&values[1]))],
+            "upload_name" | "upload_type" | "upload_size" => vec![DbValue::Text(text(&values[0]))],
+            "save_upload" | "download" | "delete_upload" => {
+                vec![DbValue::Text(text(&values[1]))]
+            }
+            "http_post" => vec![
+                DbValue::Text(text(&values[1])),
+                DbValue::Text(text(&values[2])),
+            ],
+            _ => return None,
+        };
+        let Some(host) = self.db.as_deref_mut() else {
+            return Some(Err(Trap::Unsupported(format!(
+                "`{name}` needs irq-web (run the app with `irq web dev` or `irq web test`)"
+            ))));
+        };
+        let error = match name {
+            "start_session" | "end_session" => Some("DbError"),
+            "http_get" | "http_post" => Some("HttpError"),
+            "download" | "delete_upload" => Some("NotFound"),
+            _ => None,
+        };
+        Some(match host.native(name, &args) {
+            Ok(DbValue::Int(n)) if name == "upload_size" => Ok(Ok(Value::Int(i128::from(n)))),
+            Ok(DbValue::Text(s)) => Ok(Ok(Value::Str(s))),
+            Ok(DbValue::Int(n)) => Ok(Ok(Value::Bool(n != 0))),
+            Ok(DbValue::Null) => Ok(Ok(Value::Unit)),
+            Err(_) if error.is_some() => Ok(Err(error.unwrap_or_default().into())),
+            Err(e) => Err(Trap::Unsupported(e)),
+        })
+    }
+
+    /// A database built-in: `values` are the `Db`, the SQL, then the `?` values.
+    fn database(
+        &mut self,
+        name: &str,
+        values: &[Value],
+        ty: &Type,
+    ) -> Result<Result<Value, String>, Trap> {
+        let (module, modules) = (self.module, self.modules);
+        let Some(host) = self.db.as_deref_mut() else {
+            return Err(Trap::Unsupported(format!(
+                "`{name}` needs a database (run the app with `irq web dev` or `irq web test`)"
+            )));
+        };
+        let Value::Str(sql) = &values[1] else {
+            unreachable!("checked: the SQL is a string")
+        };
+        let Some(params) = values[2..]
+            .iter()
+            .map(db::to_db)
+            .collect::<Option<Vec<_>>>()
+        else {
+            return Ok(Err("DbError".into()));
+        };
+        let db_error = || Ok(Err("DbError".to_owned()));
+        let output = match host.run(name, sql, &params) {
+            Ok(output) => output,
+            Err(_) => return db_error(),
+        };
+        let rows = |row_ty: &Type, columns: &[String], rows: &[Vec<DbValue>]| {
+            rows.iter()
+                .map(|r| db::row(modules, module, columns, r, row_ty))
+                .collect::<Option<Vec<Value>>>()
+        };
+        Ok(match (name, output, ty) {
+            ("execute", DbOutput::Changed(n), _) => Ok(Value::Int(i128::from(n))),
+            ("insert", DbOutput::Inserted(id), _) => Ok(Value::Int(i128::from(id))),
+            ("query", DbOutput::Rows { columns, rows: r }, Type::List(row_ty)) => {
+                match rows(row_ty, &columns, &r) {
+                    Some(items) => Ok(Value::List(items)),
+                    None => Err("DbError".into()),
+                }
+            }
+            ("query_opt", DbOutput::Rows { columns, rows: r }, Type::Opt(row_ty)) => {
+                match rows(row_ty, &columns, &r[..r.len().min(1)]) {
+                    Some(mut items) => Ok(Value::Opt(items.pop().map(Box::new))),
+                    None => Err("DbError".into()),
+                }
+            }
+            ("query_one", DbOutput::Rows { columns, rows: r }, row_ty) => {
+                if r.is_empty() {
+                    Err("NotFound".into())
+                } else {
+                    match rows(row_ty, &columns, &r[..1]) {
+                        Some(mut items) => Ok(items.remove(0)),
+                        None => Err("DbError".into()),
+                    }
+                }
+            }
+            _ => Err("DbError".into()),
+        })
+    }
+
     /// List, string and file intrinsics; `Ok(Err(tag))` is a declared error.
     fn intrinsic(
         &mut self,
@@ -733,6 +965,12 @@ impl<'m> Machine<'m> {
             });
         }
         let values = self.args(args, env)?;
+        if irq_ast::DB_INTRINSICS.contains(&name) {
+            return self.database(name, &values, ty).map_err(Exit::from);
+        }
+        if let Some(result) = self.auth(name, &values) {
+            return result.map_err(Exit::from);
+        }
         let index = |v: &Value| usize::try_from(int(v)).ok();
         let oob = || Ok(Err("OutOfBounds".to_owned()));
         Ok(Ok(match name {
@@ -802,6 +1040,45 @@ impl<'m> Machine<'m> {
                         .map(|v| Box::new(Value::Str(v))),
                 )
             }
+            "assert" => match &values[0] {
+                Value::Bool(true) => Value::Unit,
+                _ => return Err(Trap::AssertionFailed.into()),
+            },
+            "read_secret" => {
+                let Value::Str(name) = &values[1] else {
+                    unreachable!("checked: a secret's name is a string")
+                };
+                Value::Opt(std::env::var(name).ok().map(|v| Box::new(Value::Str(v))))
+            }
+            "text" => Value::Str(html::__rt_html_escape(&text_of(&values[0]))),
+            "trusted_html" => Value::Str(text_of(&values[0])),
+            "stylesheet" => Value::Str(html::__rt_html_stylesheet(&text_of(&values[0]))),
+            "script" => Value::Str(html::__rt_html_script(&text_of(&values[0]))),
+            "redirect" => Value::Str(html::__rt_redirect(&text_of(&values[0]), None)),
+            "sign_in" => Value::Str(html::__rt_redirect(
+                &text_of(&values[0]),
+                Some(&format!("+{}", text_of(&values[1]))),
+            )),
+            "sign_out" => Value::Str(html::__rt_redirect(&text_of(&values[0]), Some("-"))),
+            "fragment" => Value::Str(texts_of(&values[0]).concat()),
+            "page" => Value::Str(html::__rt_html_page(
+                &text_of(&values[0]),
+                &texts_of(&values[1]),
+            )),
+            "element" => {
+                let attrs: Vec<(String, String)> = match &values[1] {
+                    Value::Map(entries) => entries
+                        .iter()
+                        .map(|(k, v)| (text_of(k), text_of(v)))
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                Value::Str(html::__rt_html_element(
+                    &text_of(&values[0]),
+                    &attrs,
+                    &texts_of(&values[2]),
+                ))
+            }
             "now_ms" => Value::Int(
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -813,7 +1090,7 @@ impl<'m> Machine<'m> {
                 let Value::Str(text) = &values[0] else {
                     unreachable!("checked str")
                 };
-                match json::decode(text, ty, self.module) {
+                match json::decode(text, ty, self.module, self.modules) {
                     Some(value) => value,
                     None => return Ok(Err("InvalidData".into())),
                 }
@@ -923,5 +1200,21 @@ impl<'m> Machine<'m> {
                 .into());
             }
         }))
+    }
+}
+
+/// The text of a `str` (or `Html`) value.
+fn text_of(v: &Value) -> String {
+    match v {
+        Value::Str(s) => s.clone(),
+        _ => String::new(),
+    }
+}
+
+/// The texts of a `list<str>` (or `list<Html>`) value.
+fn texts_of(v: &Value) -> Vec<String> {
+    match v {
+        Value::List(items) => items.iter().map(text_of).collect(),
+        _ => Vec::new(),
     }
 }

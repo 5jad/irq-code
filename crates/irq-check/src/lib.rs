@@ -97,7 +97,41 @@ fn module_error(module: &Module, line: usize, code: &'static str, message: Strin
 /// Checks one module of a project. `imports` holds the interfaces of the other
 /// modules (see `irq_ast::interface`); only those named by `use` can be referred to.
 pub fn check_with(module: &Module, imports: &[Interface]) -> Result<(), Vec<CheckError>> {
+    // Tests are checked as private functions `__test_<i>() -> ()`.
+    let original = module;
+    let expanded = irq_ast::with_tests(module);
+    let module = &expanded;
     let mut errors = Vec::new();
+    for f in &module.functions {
+        if f.auth.is_some() {
+            errors.push(err(
+                codes::TYPE_UNSUPPORTED,
+                f,
+                "`auth:` says who may call a web route: it belongs only on `pub fn get/post/...` in app/<feature>/routes/".into(),
+            ));
+        }
+        if f.name.starts_with("__test_") && irq_ast::test_label(original, &f.name).is_some() {
+            continue;
+        }
+        let mut calls = irq_ast::calls_in(&f.body);
+        for contract in [&f.requires, &f.ensures] {
+            calls.extend(irq_ast::calls_in(&[irq_ast::Stmt {
+                line: f.line,
+                span: (0, 0),
+                kind: irq_ast::Statement::Expr(contract.clone()),
+            }]));
+        }
+        if let Some((_, line)) = calls.iter().find(|(c, _)| c == "assert") {
+            errors.push(CheckError {
+                code: codes::TYPE_UNKNOWN_NAME,
+                function: f.name.clone(),
+                message: "`assert` is only for tests: write `test \"...\"` with a `body:`; in a function, use `requires`/`ensures` or return an error".into(),
+                line: Some(*line),
+                span: None,
+                fix: None,
+            });
+        }
+    }
     let mut sigs: HashMap<String, Signature> = HashMap::new();
     for f in &module.functions {
         if is_builtin(&f.name) {
@@ -335,6 +369,13 @@ pub fn check_with(module: &Module, imports: &[Interface]) -> Result<(), Vec<Chec
     if errors.is_empty() {
         Ok(())
     } else {
+        // Name tests as written, not by their internal function.
+        for e in &mut errors {
+            if let Some(label) = irq_ast::test_label(original, &e.function) {
+                e.message = e.message.replace(&format!("`{}`", e.function), &label);
+                e.function = label;
+            }
+        }
         Err(errors)
     }
 }
@@ -469,6 +510,10 @@ fn check_contract(
 
 fn supported_type(ty: &str, ctx: &Ctx) -> bool {
     scalar_type(ty)
+        || ty == "Html"
+        || ty == "Redirect"
+        || ty == "Upload"
+        || ty == "Download"
         || irq_ast::is_capability(ty)
         || nameable_struct(ty, ctx)
         || list_element(ty).is_some_and(|elem| element_type(elem, ctx))
@@ -482,15 +527,18 @@ fn map_type(ty: &str, ctx: &Ctx) -> bool {
         .is_some_and(|(key, value)| irq_ast::map_key_type(key) && element_type(value, ctx))
 }
 
-/// `opt<T>` where `T` could be a list element and is not itself optional.
+/// `opt<T>` where `T` could be a list element and is not itself optional, or
+/// `opt<Upload>` (a file field left empty).
 fn optional_type(ty: &str, ctx: &Ctx) -> bool {
-    irq_ast::opt_element(ty)
-        .is_some_and(|inner| element_type(inner, ctx) && irq_ast::opt_element(inner).is_none())
+    irq_ast::opt_element(ty).is_some_and(|inner| {
+        inner == "Upload" || (element_type(inner, ctx) && irq_ast::opt_element(inner).is_none())
+    })
 }
 
 /// Types a list may hold: non-unit scalars, structs and (nested) lists.
 fn element_type(ty: &str, ctx: &Ctx) -> bool {
     (scalar_type(ty) && ty != "()")
+        || ty == "Html"
         || nameable_struct(ty, ctx)
         || list_element(ty).is_some_and(|inner| element_type(inner, ctx))
         || optional_type(ty, ctx)
@@ -525,6 +573,9 @@ fn require_effects(callee: &str, ctx: &Ctx) -> Result<(), String> {
         "fs" => "files",
         "io" => "the terminal",
         "env" => "environment variables",
+        "db" => "the database",
+        "secrets" => "secrets",
+        "net" => "the network",
         _ => "the clock",
     };
     if let Some(missing) = reads.iter().find(|r| !ctx.reads.contains(r)) {
@@ -733,6 +784,26 @@ fn check_structs(module: &Module, ctx: &Ctx, errors: &mut Vec<CheckError>) {
                 ));
                 continue;
             }
+            // A file is a `Payload` field (the form it came with), nothing else's.
+            let payload = def.name == "Payload" || def.name.ends_with("_Payload");
+            if (irq_ast::mentions_upload(ty) && !payload) || ty.contains("Download") {
+                errors.push(struct_error(
+                    &def.name,
+                    def.line,
+                    codes::TYPE_UNSUPPORTED,
+                    format!("field `{field}`: `Upload` is a field of a route's `Payload` only, and `Download` a route's answer only; save the file with `save_upload` and keep its id (`str`)"),
+                ));
+                continue;
+            }
+            if irq_ast::mentions_html(ty) {
+                errors.push(struct_error(
+                    &def.name,
+                    def.line,
+                    codes::TYPE_UNSUPPORTED,
+                    format!("field `{field}`: a struct cannot hold `Html` (structs come from JSON and databases, where HTML would not be escaped); keep it in locals, lists and return values"),
+                ));
+                continue;
+            }
             if !supported_type(ty, ctx) || ty == "()" {
                 errors.push(struct_error(
                     &def.name,
@@ -853,6 +924,23 @@ fn check_enums(module: &Module, ctx: &Ctx, errors: &mut Vec<CheckError>) {
                         v.line,
                         codes::TYPE_UNSUPPORTED,
                         format!("field `{}.{}`: a `{}` capability cannot be stored in an enum; pass it as a parameter", v.name, field.name, field.ty),
+                    ));
+                } else if irq_ast::mentions_upload(&field.ty) || field.ty.contains("Download") {
+                    errors.push(struct_error(
+                        &def.name,
+                        v.line,
+                        codes::TYPE_UNSUPPORTED,
+                        format!(
+                            "field `{}.{}`: an enum cannot hold `Upload` or `Download`",
+                            v.name, field.name
+                        ),
+                    ));
+                } else if irq_ast::mentions_html(&field.ty) {
+                    errors.push(struct_error(
+                        &def.name,
+                        v.line,
+                        codes::TYPE_UNSUPPORTED,
+                        format!("field `{}.{}`: an enum cannot hold `Html`; keep it in locals, lists and return values", v.name, field.name),
                     ));
                 } else if !supported_type(&field.ty, ctx) || field.ty == "()" {
                     errors.push(struct_error(
@@ -1649,8 +1737,17 @@ fn intrinsic(
     };
     let arity = match name {
         "len" | "to_str" | "parse_i64" | "keys" | "values" | "encode_json" | "decode_json"
-        | "read_line" | "read_all" | "now_ms" => 1,
+        | "read_line" | "read_all" | "now_ms" | "assert" => 1,
         "print" | "env_var" => 2,
+        "execute" | "insert" | "start_session" => 3,
+        "user_id" | "hash_password" | "end_session" => 1,
+        "has_role" | "verify_password" | "read_secret" | "http_get" | "page" => 2,
+        "text" | "fragment" | "trusted_html" | "redirect" | "sign_out" | "stylesheet"
+        | "script" | "upload_name" | "upload_type" | "upload_size" => 1,
+        "save_upload" | "download" | "delete_upload" => 2,
+        "sign_in" => 2,
+        "element" => 3,
+        "http_post" => 3,
         "get" | "push" | "char_at" | "code_at" | "split" | "read_text" | "list_dir"
         | "path_exists" | "subdir" | "remove" | "lookup" | "has" => 2,
         _ => 3,
@@ -1759,6 +1856,169 @@ fn intrinsic(
         "now_ms" => {
             expect(0, "Clock")?;
             "i64".to_owned()
+        }
+        "assert" => {
+            expect(0, "bool")?;
+            "()".to_owned()
+        }
+        "user_id" => {
+            expect(0, "CurrentUser")?;
+            "i64".to_owned()
+        }
+        "has_role" => {
+            expect(0, "CurrentUser")?;
+            expect(1, "str")?;
+            "bool".to_owned()
+        }
+        "read_secret" => {
+            expect(0, "Secrets")?;
+            if !matches!(arguments[1], Expression::String(_)) {
+                return Err(
+                    "a secret's name is a string literal, listed in irq.toml `[secrets] names`"
+                        .into(),
+                );
+            }
+            "opt<str>".to_owned()
+        }
+        "text" | "trusted_html" => {
+            expect(0, "str")?;
+            "Html".to_owned()
+        }
+        "fragment" => {
+            expect(0, "list<Html>")?;
+            "Html".to_owned()
+        }
+        "upload_name" | "upload_type" => {
+            expect(0, "Upload")?;
+            "str".to_owned()
+        }
+        "upload_size" => {
+            expect(0, "Upload")?;
+            "u64".to_owned()
+        }
+        "save_upload" => {
+            expect(0, "Uploads")?;
+            expect(1, "Upload")?;
+            "str".to_owned()
+        }
+        "download" => {
+            expect(0, "Uploads")?;
+            expect(1, "str")?;
+            "Download".to_owned()
+        }
+        "delete_upload" => {
+            expect(0, "Uploads")?;
+            expect(1, "str")?;
+            "()".to_owned()
+        }
+        "stylesheet" | "script" => {
+            let extension = if name == "stylesheet" { ".css" } else { ".js" };
+            match &arguments[0] {
+                Expression::String(path)
+                    if irq_ast::static_path(path) && path.ends_with(extension) => {}
+                _ => {
+                    return Err(format!(
+                        "`{name}` names a file of the app's `static/` folder as a literal: \"/static/site{extension}\""
+                    ));
+                }
+            }
+            "Html".to_owned()
+        }
+        "redirect" | "sign_in" | "sign_out" => {
+            expect(0, "str")?;
+            if let Expression::String(to) = &arguments[0]
+                && (!to.starts_with('/') || to.starts_with("//") || to.contains('\\'))
+            {
+                return Err(format!(
+                    "`{name}` goes to a page of this app: a path such as \"/tasks\", not {to:?}"
+                ));
+            }
+            if name == "sign_in" {
+                expect(1, "str")?;
+            }
+            "Redirect".to_owned()
+        }
+        "page" => {
+            expect(0, "str")?;
+            expect(1, "list<Html>")?;
+            "Html".to_owned()
+        }
+        "element" => {
+            let Expression::String(tag) = &arguments[0] else {
+                return Err("an element's name is a string literal, such as \"p\"".into());
+            };
+            if !irq_ast::HTML_ELEMENTS.contains(&tag.as_str()) {
+                return Err(format!(
+                    "`{tag}` is not an element `element` builds: scripts, styles and frames are left out, the others are {}",
+                    irq_ast::HTML_ELEMENTS.join(", ")
+                ));
+            }
+            let Expression::Map(attributes) = &arguments[1] else {
+                return Err(
+                    "attributes are a map written in place: `{\"class\": \"note\"}` (or `{}`)"
+                        .into(),
+                );
+            };
+            for (key, _) in attributes {
+                let Expression::String(name) = key else {
+                    return Err("attribute names are string literals".into());
+                };
+                if !irq_ast::html_attribute(name) {
+                    return Err(format!(
+                        "attribute `{name}` is not allowed: no `on...` handlers and no `style`; the others are {}, `aria-*` and `data-*`",
+                        irq_ast::HTML_ATTRIBUTES.join(", ")
+                    ));
+                }
+            }
+            expect(1, "map<str, str>")?;
+            expect(2, "list<Html>")?;
+            if irq_ast::HTML_VOID.contains(&tag.as_str())
+                && matches!(&arguments[2], Expression::List(items) if !items.is_empty())
+            {
+                return Err(format!("`<{tag}>` has no children: pass `[]`"));
+            }
+            "Html".to_owned()
+        }
+        "http_get" | "http_post" => {
+            expect(0, "Http")?;
+            expect(1, "str")?;
+            if name == "http_post" {
+                expect(2, "str")?;
+            }
+            "str".to_owned()
+        }
+        "hash_password" => {
+            expect(0, "str")?;
+            "str".to_owned()
+        }
+        "verify_password" => {
+            expect(0, "str")?;
+            expect(1, "str")?;
+            "bool".to_owned()
+        }
+        "start_session" => {
+            expect(0, "Db")?;
+            expect(1, "i64")?;
+            expect(2, "list<str>")?;
+            "str".to_owned()
+        }
+        "end_session" => {
+            expect(0, "CurrentUser")?;
+            "()".to_owned()
+        }
+        "execute" | "insert" => {
+            db_call_arguments(name, arguments, env, ctx)?;
+            if name == "execute" { "u64" } else { "i64" }.to_owned()
+        }
+        "query" | "query_one" | "query_opt" => {
+            return Err(format!(
+                "`{name}` reads the row type it is given: write `let rows: {} = try {name}(db, \"SELECT ...\", [...])`",
+                match name {
+                    "query" => "list<Row>",
+                    "query_one" => "Row",
+                    _ => "opt<Row>",
+                }
+            ));
         }
         "keys" => format!("list<{}>", map_arg()?.1),
         "values" => format!("list<{}>", map_arg()?.2),
@@ -2289,6 +2549,107 @@ fn unit_variant(name: &str, ctx: &Ctx) -> Option<Result<String, String>> {
     })
 }
 
+/// A value that maps to one SQLite column (and can be a `?` parameter): a
+/// non-unit scalar, a typed ID (a struct with one scalar field), or `opt` of one.
+fn db_column_type(ty: &str, ctx: &Ctx) -> bool {
+    let plain = |t: &str| {
+        (scalar_type(t) && t != "()")
+            || (nameable_struct(t, ctx)
+                && ctx
+                    .structs
+                    .get(t)
+                    .is_some_and(|f| f.len() == 1 && scalar_type(&f[0].1) && f[0].1 != "()"))
+    };
+    plain(ty) || irq_ast::opt_element(ty).is_some_and(plain)
+}
+
+/// A query row: a struct whose fields are columns (matched by name), or one column.
+fn db_row_type(ty: &str, ctx: &Ctx) -> bool {
+    db_column_type(ty, ctx)
+        || (nameable_struct(ty, ctx)
+            && ctx
+                .structs
+                .get(ty)
+                .is_some_and(|fields| fields.iter().all(|(_, t)| db_column_type(t, ctx))))
+}
+
+/// `(db, "literal SQL", [params])` for every database built-in.
+fn db_call_arguments(
+    name: &str,
+    arguments: &[Expression],
+    env: &Env,
+    ctx: &Ctx,
+) -> Result<(), String> {
+    if arguments.len() != 3 {
+        return Err(format!(
+            "built-in `{name}` expects 3 argument(s), found {}: `{name}(db, \"SQL with ?\", [values])`",
+            arguments.len()
+        ));
+    }
+    let db = infer(&arguments[0], env, ctx)?;
+    if db != "Db" {
+        return Err(format!("argument 1 of `{name}` expects `Db`, found `{db}`"));
+    }
+    match &arguments[1] {
+        Expression::String(sql) if !sql.trim().is_empty() => {}
+        _ => {
+            return Err(
+                "SQL must be a string literal; pass values as parameters (`?`) in the list".into(),
+            );
+        }
+    }
+    let Expression::List(values) = &arguments[2] else {
+        return Err(format!(
+            "argument 3 of `{name}` is the list of `?` values, written in place: `[a, b]`"
+        ));
+    };
+    for (index, value) in values.iter().enumerate() {
+        let ty = infer(value, env, ctx)?;
+        if !db_column_type(&ty, ctx) {
+            return Err(format!(
+                "SQL value {} has type `{ty}`; a value is a scalar, a typed ID (a struct with one field) or `opt` of one",
+                index + 1
+            ));
+        }
+    }
+    require_effects(name, ctx)
+}
+
+/// `try query...(db, sql, [params])` where the context expects `expected`.
+fn db_query_into(
+    name: &str,
+    expected: &str,
+    arguments: &[Expression],
+    env: &Env,
+    ctx: &Ctx,
+) -> Result<String, String> {
+    db_call_arguments(name, arguments, env, ctx)?;
+    let row = match name {
+        "query" => list_element(expected),
+        "query_opt" => irq_ast::opt_element(expected),
+        _ => Some(expected),
+    };
+    let Some(row) = row.filter(|r| db_row_type(r, ctx)) else {
+        return Err(format!(
+            "`{name}` cannot produce a `{expected}`: {}, where a row is a struct of columns or one column",
+            match name {
+                "query" => "it gives `list<Row>`",
+                "query_one" => "it gives one `Row`",
+                _ => "it gives `opt<Row>`",
+            }
+        ));
+    };
+    let _ = row;
+    let needed = irq_ast::intrinsic_errors(name).unwrap_or_default();
+    if let Some(missing) = needed.iter().find(|e| !ctx.errors.iter().any(|x| x == *e)) {
+        return Err(format!(
+            "`{name}` can fail with {}: add {missing} to this function's `| err(...)`",
+            needed.join(" and ")
+        ));
+    }
+    Ok(expected.to_owned())
+}
+
 /// `try decode_json(text)` where the context expects `expected`.
 fn decode_json_into(
     expected: &str,
@@ -2310,6 +2671,12 @@ fn decode_json_into(
     }
     if !element_type(expected, ctx) {
         return Err(format!("`decode_json` cannot produce a `{expected}`"));
+    }
+    if irq_ast::mentions_html(expected) {
+        return Err(
+            "`decode_json` cannot produce `Html`: text from outside is escaped with `text(...)`"
+                .into(),
+        );
     }
     if !ctx.errors.iter().any(|e| e == "InvalidData") {
         return Err(
@@ -2456,6 +2823,12 @@ fn infer_expected(
         && callee == "decode_json"
     {
         return decode_json_into(expected, arguments, env, signatures);
+    }
+    if let Expression::Try(inner) = expr
+        && let Expression::Call { callee, arguments } = inner.as_ref()
+        && irq_ast::is_db_query(callee)
+    {
+        return db_query_into(callee, expected, arguments, env, signatures);
     }
     if let (Some((key, value)), Expression::Map(entries)) = (irq_ast::map_types(expected), expr) {
         for (k, v) in entries {

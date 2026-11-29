@@ -1,0 +1,15 @@
+pub fn status(error: Error) -> u32
+  body:
+    match error:
+      AlreadyVoted:
+        return 409
+      DbError:
+        return 500
+      InvalidOption:
+        return 400
+      InvalidOptions:
+        return 400
+      InvalidQuestion:
+        return 400
+      NotFound:
+        return 404

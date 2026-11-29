@@ -1,0 +1,31 @@
+mod shapes
+
+pub struct Rect
+  width: i64
+  height: i64
+
+pub fn area(r: Rect) -> i64
+  requires: r.width >= 0 and r.height >= 0
+  body:
+    return r.width * r.height
+
+pub fn parse_size(text: str) -> i64 | err(InvalidNumber)
+  body:
+    let n: i64 = try parse_i64(text)
+    return ok(n)
+
+test "area of a 2x3 rectangle"
+  body:
+    assert(area(Rect(width: 2, height: 3)) == 6)
+
+test "an empty rectangle has no area"
+  body:
+    assert(area(Rect(width: 0, height: 5)) == 0)
+
+test "sizes must be numbers"
+  body:
+    match parse_size("x"):
+      ok(n):
+        assert(false)
+      err(e):
+        return ()

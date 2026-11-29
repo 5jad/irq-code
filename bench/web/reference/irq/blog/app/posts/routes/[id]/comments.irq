@@ -1,0 +1,23 @@
+pub struct Path
+  id: i64
+
+pub struct Payload
+  text: str
+
+# GET /posts/:id/comments
+pub fn get(path: Path, db: Db) -> list<Comment> | err(NotFound, DbError)
+  auth: none
+  reads: db
+  body:
+    let found: list<Comment> = try comments(db, path.id)
+    return ok(found)
+
+# POST /posts/:id/comments
+pub fn post(path: Path, payload: Payload, user: CurrentUser, db: Db) -> Comment | err(InvalidText, NotFound, DbError)
+  auth: user
+  reads: db
+  writes: db
+  body:
+    let t: Text = try comment_text(payload.text)
+    let created: Comment = try add_comment(db, path.id, user_id(user), t)
+    return ok(created)

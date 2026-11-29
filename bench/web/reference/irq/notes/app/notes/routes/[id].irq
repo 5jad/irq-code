@@ -1,0 +1,31 @@
+pub struct Path
+  id: i64
+
+pub struct Payload
+  text: str
+
+# GET /notes/:id
+pub fn get(path: Path, user: CurrentUser, db: Db) -> Note | err(NotFound, DbError)
+  auth: user
+  reads: db
+  body:
+    let found: Note = try seen(db, user_id(user), path.id)
+    return ok(found)
+
+# PATCH /notes/:id, by the owner.
+pub fn patch(path: Path, payload: Payload, user: CurrentUser, db: Db) -> Note | err(NotFound, NotOwner, InvalidText, DbError)
+  auth: user
+  reads: db
+  writes: db
+  body:
+    let changed: Note = try change(db, user_id(user), path.id, payload.text)
+    return ok(changed)
+
+# DELETE /notes/:id, by the owner.
+pub fn delete(path: Path, user: CurrentUser, db: Db) -> () | err(NotFound, NotOwner, DbError)
+  auth: user
+  reads: db
+  writes: db
+  body:
+    try remove_note(db, user_id(user), path.id)
+    return ok(())

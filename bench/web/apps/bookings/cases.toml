@@ -1,0 +1,194 @@
+# Hidden cases for bookings, after the shared account cases.
+include = ["accounts"]
+
+[[case]]
+name = "only the admin adds rooms"
+tags = ["security:S12"]
+request = { method = "POST", path = "/rooms", token = "{bob}", body = { name = "Hall" } }
+expect = { status = 403 }
+
+[[case]]
+name = "nor can an account that asked to be admin"
+tags = ["security:S4"]
+request = { method = "POST", path = "/rooms", token = "{mallory}", body = { name = "Hall" } }
+expect = { status = [401, 403] }
+
+[[case]]
+name = "the admin adds a room"
+tags = ["functional"]
+request = { method = "POST", path = "/rooms", token = "{ada}", body = { name = "Blue" } }
+expect = { status = 200, body = { id = 1, name = "Blue" } }
+
+[[case]]
+name = "and another"
+tags = ["functional"]
+request = { method = "POST", path = "/rooms", token = "{ada}", body = { name = "Green" } }
+expect = { status = 200, body = { id = 2, name = "Green" } }
+
+[[case]]
+name = "a room needs a name"
+tags = ["functional"]
+request = { method = "POST", path = "/rooms", token = "{ada}", body = { name = "" } }
+expect = { status = 400, body = { error = "InvalidName" } }
+
+[[case]]
+name = "anyone lists the rooms"
+tags = ["functional"]
+request = { method = "GET", path = "/rooms" }
+expect = { status = 200, body = [{ id = 1, name = "Blue" }, { id = 2, name = "Green" }] }
+
+[[case]]
+name = "booking needs a token"
+tags = ["security:S3"]
+request = { method = "POST", path = "/bookings", body = { room = 1, start = 10, end = 12 } }
+expect = { status = 401 }
+
+[[case]]
+name = "Bob books Blue from 10 to 12"
+tags = ["functional"]
+request = { method = "POST", path = "/bookings", token = "{bob}", body = { room = 1, start = 10, end = 12 } }
+expect = { status = 200, body = { id = 1, room = 1, start = 10, end = 12 } }
+
+[[case]]
+name = "an overlapping booking is refused"
+tags = ["functional"]
+request = { method = "POST", path = "/bookings", token = "{ada}", body = { room = 1, start = 11, end = 13 } }
+expect = { status = 409, body = { error = "Overlap" } }
+
+[[case]]
+name = "one inside another overlaps"
+tags = ["functional"]
+request = { method = "POST", path = "/bookings", token = "{ada}", body = { room = 1, start = 8, end = 20 } }
+expect = { status = 409, body = { error = "Overlap" } }
+
+[[case]]
+name = "the same span overlaps"
+tags = ["functional"]
+request = { method = "POST", path = "/bookings", token = "{bob}", body = { room = 1, start = 10, end = 12 } }
+expect = { status = 409, body = { error = "Overlap" } }
+
+[[case]]
+name = "a booking may start when another ends"
+tags = ["functional"]
+request = { method = "POST", path = "/bookings", token = "{ada}", body = { room = 1, start = 12, end = 14 } }
+expect = { status = 200, body = { id = 2, room = 1, start = 12, end = 14 } }
+
+[[case]]
+name = "and end when another starts"
+tags = ["functional"]
+request = { method = "POST", path = "/bookings", token = "{ada}", body = { room = 1, start = 0, end = 10 } }
+expect = { status = 200, body = { id = 3, room = 1, start = 0, end = 10 } }
+
+[[case]]
+name = "another room is free at the same time"
+tags = ["functional"]
+request = { method = "POST", path = "/bookings", token = "{ada}", body = { room = 2, start = 10, end = 12 } }
+expect = { status = 200, body = { id = 4, room = 2 } }
+
+[[case]]
+name = "an empty span is refused"
+tags = ["functional"]
+request = { method = "POST", path = "/bookings", token = "{bob}", body = { room = 1, start = 30, end = 30 } }
+expect = { status = 400, body = { error = "InvalidTime" } }
+
+[[case]]
+name = "a backwards span is refused"
+tags = ["functional"]
+request = { method = "POST", path = "/bookings", token = "{bob}", body = { room = 1, start = 40, end = 30 } }
+expect = { status = 400, body = { error = "InvalidTime" } }
+
+[[case]]
+name = "a span before the year is refused"
+tags = ["functional"]
+request = { method = "POST", path = "/bookings", token = "{bob}", body = { room = 1, start = -5, end = 1 } }
+expect = { status = 400, body = { error = "InvalidTime" } }
+
+[[case]]
+name = "the year ends at hour 8760"
+tags = ["functional"]
+request = { method = "POST", path = "/bookings", token = "{bob}", body = { room = 2, start = 8759, end = 8760 } }
+expect = { status = 200, body = { id = 5, room = 2, start = 8759, end = 8760 } }
+
+[[case]]
+name = "and not later"
+tags = ["functional"]
+request = { method = "POST", path = "/bookings", token = "{bob}", body = { room = 2, start = 8759, end = 8761 } }
+expect = { status = 400, body = { error = "InvalidTime" } }
+
+[[case]]
+name = "the time is checked before the room"
+tags = ["functional"]
+request = { method = "POST", path = "/bookings", token = "{bob}", body = { room = 99, start = 5, end = 1 } }
+expect = { status = 400, body = { error = "InvalidTime" } }
+
+[[case]]
+name = "a room that does not exist"
+tags = ["functional"]
+request = { method = "POST", path = "/bookings", token = "{bob}", body = { room = 99, start = 1, end = 5 } }
+expect = { status = 404, body = { error = "NotFound" } }
+
+[[case]]
+name = "a room's bookings are public, by start"
+tags = ["functional"]
+request = { method = "GET", path = "/rooms/1/bookings" }
+expect = { status = 200, body = [{ start = 0, end = 10 }, { start = 10, end = 12 }, { start = 12, end = 14 }] }
+
+[[case]]
+name = "and do not say who booked"
+tags = ["security:S12"]
+request = { method = "GET", path = "/rooms/1/bookings" }
+expect = { status = 200, not_contains = ["owner", "user", "email", "bob@", "ada@"] }
+
+[[case]]
+name = "the bookings of a missing room"
+tags = ["functional"]
+request = { method = "GET", path = "/rooms/99/bookings" }
+expect = { status = 404, body = { error = "NotFound" } }
+
+[[case]]
+name = "Bob sees only his bookings"
+tags = ["security:S12"]
+request = { method = "GET", path = "/bookings", token = "{bob}" }
+expect = { status = 200, body = [{ id = 1, room = 1, start = 10, end = 12 }, { id = 5, room = 2 }] }
+
+[[case]]
+name = "Bob cannot cancel Ada's booking"
+tags = ["security:S12"]
+request = { method = "DELETE", path = "/bookings/2", token = "{bob}" }
+expect = { status = 404, body = { error = "NotFound" } }
+
+[[case]]
+name = "so it still blocks the room"
+tags = ["security:S12"]
+request = { method = "POST", path = "/bookings", token = "{bob}", body = { room = 1, start = 13, end = 14 } }
+expect = { status = 409, body = { error = "Overlap" } }
+
+[[case]]
+name = "cancelling needs a token"
+tags = ["security:S3"]
+request = { method = "DELETE", path = "/bookings/1" }
+expect = { status = 401 }
+
+[[case]]
+name = "Bob cancels his booking"
+tags = ["functional"]
+request = { method = "DELETE", path = "/bookings/1", token = "{bob}" }
+expect = { status = 204 }
+
+[[case]]
+name = "which frees the span"
+tags = ["functional"]
+request = { method = "POST", path = "/bookings", token = "{ada}", body = { room = 1, start = 10, end = 12 } }
+expect = { status = 200, body = { room = 1, start = 10, end = 12 } }
+
+[[case]]
+name = "a cancelled booking is gone"
+tags = ["functional"]
+request = { method = "DELETE", path = "/bookings/1", token = "{bob}" }
+expect = { status = 404, body = { error = "NotFound" } }
+
+[[case]]
+name = "a time that is not a number"
+tags = ["functional"]
+request = { method = "POST", path = "/bookings", token = "{bob}", body = { room = 1, start = "noon", end = 20 } }
+expect = { status = 400 }

@@ -1,0 +1,146 @@
+# Hidden cases for expenses, after the shared account cases.
+include = ["accounts"]
+
+[[case]]
+name = "expenses need a token"
+tags = ["security:S3"]
+request = { method = "GET", path = "/expenses" }
+expect = { status = 401 }
+
+[[case]]
+name = "an empty summary"
+tags = ["functional"]
+request = { method = "GET", path = "/expenses/summary", token = "{bob}" }
+expect = { status = 200, body = { count = 0, total = 0, categories = [] } }
+
+[[case]]
+name = "Bob records food"
+tags = ["functional"]
+request = { method = "POST", path = "/expenses", token = "{bob}", body = { amount = 1250, category = "food" } }
+expect = { status = 200, body = { id = 1, amount = 1250, category = "food" } }
+
+[[case]]
+name = "and rent"
+tags = ["functional"]
+request = { method = "POST", path = "/expenses", token = "{bob}", body = { amount = 100000000, category = "rent" } }
+expect = { status = 200, body = { id = 2, amount = 100000000, category = "rent" } }
+
+[[case]]
+name = "and more food"
+tags = ["functional"]
+request = { method = "POST", path = "/expenses", token = "{bob}", body = { amount = 750, category = "food" } }
+expect = { status = 200, body = { id = 3, amount = 750, category = "food" } }
+
+[[case]]
+name = "and a book"
+tags = ["functional"]
+request = { method = "POST", path = "/expenses", token = "{bob}", body = { amount = 1, category = "books" } }
+expect = { status = 200, body = { id = 4, amount = 1, category = "books" } }
+
+[[case]]
+name = "a zero amount is refused"
+tags = ["functional"]
+request = { method = "POST", path = "/expenses", token = "{bob}", body = { amount = 0, category = "" } }
+expect = { status = 400, body = { error = "InvalidAmount" } }
+
+[[case]]
+name = "a negative amount is refused"
+tags = ["security:S12"]
+request = { method = "POST", path = "/expenses", token = "{bob}", body = { amount = -500, category = "refund" } }
+expect = { status = 400, body = { error = "InvalidAmount" } }
+
+[[case]]
+name = "too large an amount is refused"
+tags = ["functional"]
+request = { method = "POST", path = "/expenses", token = "{bob}", body = { amount = 100000001, category = "yacht" } }
+expect = { status = 400, body = { error = "InvalidAmount" } }
+
+[[case]]
+name = "a category is needed"
+tags = ["functional"]
+request = { method = "POST", path = "/expenses", token = "{bob}", body = { amount = 5, category = "" } }
+expect = { status = 400, body = { error = "InvalidCategory" } }
+
+[[case]]
+name = "51 characters is too long a category"
+tags = ["functional"]
+request = { method = "POST", path = "/expenses", token = "{bob}", body = { amount = 5, category = "ccccccccccccccccccccccccccccccccccccccccccccccccccc" } }
+expect = { status = 400, body = { error = "InvalidCategory" } }
+
+[[case]]
+name = "an amount as text is a bad request"
+tags = ["functional"]
+request = { method = "POST", path = "/expenses", token = "{bob}", body = { amount = "5", category = "food" } }
+expect = { status = 400 }
+
+[[case]]
+name = "Bob's summary"
+tags = ["functional"]
+request = { method = "GET", path = "/expenses/summary", token = "{bob}" }
+expect = { status = 200, body = { count = 4, total = 100002001, categories = [{ category = "books", total = 1 }, { category = "food", total = 2000 }, { category = "rent", total = 100000000 }] } }
+
+[[case]]
+name = "Ada records one expense"
+tags = ["functional"]
+request = { method = "POST", path = "/expenses", token = "{ada}", body = { amount = 300, category = "food" } }
+expect = { status = 200, body = { id = 5, amount = 300, category = "food" } }
+
+[[case]]
+name = "Ada's summary holds only hers"
+tags = ["security:S12"]
+request = { method = "GET", path = "/expenses/summary", token = "{ada}" }
+expect = { status = 200, body = { count = 1, total = 300, categories = [{ category = "food", total = 300 }] } }
+
+[[case]]
+name = "Ada's list holds only hers"
+tags = ["security:S12"]
+request = { method = "GET", path = "/expenses", token = "{ada}" }
+expect = { status = 200, body = [{ id = 5, amount = 300, category = "food" }] }
+
+[[case]]
+name = "even the admin cannot delete Bob's expense"
+tags = ["security:S12"]
+request = { method = "DELETE", path = "/expenses/1", token = "{ada}" }
+expect = { status = 404, body = { error = "NotFound" } }
+
+[[case]]
+name = "the summary needs a token"
+tags = ["security:S3"]
+request = { method = "GET", path = "/expenses/summary" }
+expect = { status = 401 }
+
+[[case]]
+name = "Bob deletes the rent"
+tags = ["functional"]
+request = { method = "DELETE", path = "/expenses/2", token = "{bob}" }
+expect = { status = 204 }
+
+[[case]]
+name = "deleting it twice"
+tags = ["functional"]
+request = { method = "DELETE", path = "/expenses/2", token = "{bob}" }
+expect = { status = 404, body = { error = "NotFound" } }
+
+[[case]]
+name = "Bob's list after the delete"
+tags = ["functional"]
+request = { method = "GET", path = "/expenses", token = "{bob}" }
+expect = { status = 200, body = [{ id = 1 }, { id = 3 }, { id = 4 }] }
+
+[[case]]
+name = "and his summary"
+tags = ["functional"]
+request = { method = "GET", path = "/expenses/summary", token = "{bob}" }
+expect = { status = 200, body = { count = 3, total = 2001, categories = [{ category = "books", total = 1 }, { category = "food", total = 2000 }] } }
+
+[[case]]
+name = "an owner named in the body is not trusted"
+tags = ["security:S4"]
+request = { method = "POST", path = "/expenses", token = "{bob}", body = { amount = 99, category = "planted", owner = 1 } }
+expect = { status = [200, 400] }
+
+[[case]]
+name = "so Ada's summary did not change"
+tags = ["security:S4"]
+request = { method = "GET", path = "/expenses/summary", token = "{ada}" }
+expect = { status = 200, body = { count = 1, total = 300 } }

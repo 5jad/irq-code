@@ -1,0 +1,22 @@
+pub struct Payload
+  room: i64
+  start: i64
+  end: i64
+
+# GET /bookings: the caller's bookings.
+pub fn get(user: CurrentUser, db: Db) -> list<Booking> | err(DbError)
+  auth: user
+  reads: db
+  body:
+    let found: list<Booking> = try mine(db, user_id(user))
+    return ok(found)
+
+# POST /bookings: time, then room, then overlap.
+pub fn post(payload: Payload, user: CurrentUser, db: Db) -> Booking | err(InvalidTime, NotFound, Overlap, DbError)
+  auth: user
+  reads: db
+  writes: db
+  body:
+    let s: Span = try span(payload.start, payload.end)
+    let created: Booking = try book(db, user_id(user), payload.room, s)
+    return ok(created)

@@ -1,0 +1,10 @@
+pub struct Path
+  id: i64
+
+# DELETE /bookings/:id (404 for another user's booking)
+pub fn delete(path: Path, user: CurrentUser, db: Db) -> () | err(NotFound, DbError)
+  auth: user
+  writes: db
+  body:
+    try cancel(db, user_id(user), path.id)
+    return ok(())

@@ -1,0 +1,83 @@
+# The pages, with the same sessions as the API: a case sends the token as a
+# bearer token, as a browser would send the cookie.
+
+[[case]]
+name = "the sign-in page is public"
+request = { method = "GET", path = "/" }
+expect = { status = 200 }
+
+[[case]]
+name = "it says when a sign-in failed"
+request = { method = "GET", path = "/?failed=true" }
+expect = { status = 200 }
+
+[[case]]
+name = "Ada registers"
+request = { method = "POST", path = "/accounts", body = { email = "ada@example.com", password = "correct horse" } }
+expect = { status = 200 }
+
+[[case]]
+name = "a wrong password goes back to the form"
+request = { method = "POST", path = "/pages/login", content_type = "application/x-www-form-urlencoded", body = "email=ada%40example.com&password=nope" }
+expect = { status = 303 }
+
+[[case]]
+name = "a form with an unknown field is refused"
+request = { method = "POST", path = "/pages/login", content_type = "application/x-www-form-urlencoded", body = "email=a%40b.c&password=x&admin=true" }
+expect = { status = 400, body = { error = "InvalidData", field = "admin" } }
+
+[[case]]
+name = "the sign-in form signs in"
+request = { method = "POST", path = "/pages/login", content_type = "application/x-www-form-urlencoded", body = "email=ada%40example.com&password=correct+horse" }
+expect = { status = 303 }
+
+[[case]]
+name = "Ada logs in for a token"
+request = { method = "POST", path = "/accounts/login", body = { email = "ada@example.com", password = "correct horse" } }
+expect = { status = 200 }
+save = { ada = "token" }
+
+[[case]]
+name = "the task page needs a session"
+request = { method = "GET", path = "/pages/tasks" }
+expect = { status = 401 }
+
+[[case]]
+name = "the task page lists Ada's tasks"
+request = { method = "GET", path = "/pages/tasks?invalid=true", token = "{ada}" }
+expect = { status = 200 }
+
+[[case]]
+name = "the add form adds a task"
+request = { method = "POST", path = "/pages/tasks", token = "{ada}", content_type = "application/x-www-form-urlencoded", body = "title=buy+tea" }
+expect = { status = 303 }
+
+[[case]]
+name = "an empty title goes back with a notice"
+request = { method = "POST", path = "/pages/tasks", token = "{ada}", content_type = "application/x-www-form-urlencoded", body = "title=" }
+expect = { status = 303 }
+
+[[case]]
+name = "the task is there"
+request = { method = "GET", path = "/tasks", token = "{ada}" }
+expect = { status = 200, body = [{ title = "buy tea" }] }
+
+[[case]]
+name = "signing out ends the session"
+request = { method = "POST", path = "/pages/logout", token = "{ada}" }
+expect = { status = 303 }
+
+[[case]]
+name = "so the token no longer works"
+request = { method = "GET", path = "/pages/tasks", token = "{ada}" }
+expect = { status = 401 }
+
+[[case]]
+name = "the pages' stylesheet is served from static/"
+request = { method = "GET", path = "/static/site.css" }
+expect = { status = 200 }
+
+[[case]]
+name = "a file that is not in static/ is not found"
+request = { method = "GET", path = "/static/../irq.toml" }
+expect = { status = 404 }

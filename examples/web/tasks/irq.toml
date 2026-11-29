@@ -1,0 +1,8 @@
+[package]
+name = "tasks"
+
+[web]
+port = 8080
+
+[database]
+path = "data/tasks.db"

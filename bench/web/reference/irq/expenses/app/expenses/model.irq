@@ -1,0 +1,39 @@
+pub struct Expense
+  id: i64
+  amount: i64
+  category: str
+
+pub struct CategoryTotal
+  category: str
+  total: i64
+
+pub struct Summary
+  count: i64
+  total: i64
+  categories: list<CategoryTotal>
+
+pub struct Entry
+  amount: i64
+  category: str
+
+# The amount first, then the category.
+pub fn entry(amount: i64, category: str) -> Entry | err(InvalidAmount, InvalidCategory)
+  body:
+    if amount < 1 or amount > 100000000:
+      return err(InvalidAmount)
+    if len(category) == 0 or len(category) > 50:
+      return err(InvalidCategory)
+    return ok(Entry(amount: amount, category: category))
+
+test "an amount is 1 to 100000000 cents"
+  body:
+    match entry(0, "food"):
+      ok(found):
+        assert(false)
+      err(e):
+        assert(true)
+    match entry(100000000, "rent"):
+      ok(found):
+        assert(found.amount == 100000000)
+      err(e):
+        assert(false)

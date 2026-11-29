@@ -1,0 +1,17 @@
+pub struct Entry
+  id: i64
+  name: str
+  message: str
+
+pub struct Signature
+  name: str
+  message: str
+
+# The name first, then the message.
+pub fn signature(name: str, message: str) -> Signature | err(InvalidName, InvalidMessage)
+  body:
+    if len(name) == 0 or len(name) > 50:
+      return err(InvalidName)
+    if len(message) == 0 or len(message) > 500:
+      return err(InvalidMessage)
+    return ok(Signature(name: name, message: message))

@@ -1,0 +1,6 @@
+CREATE TABLE products (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  price INTEGER NOT NULL CHECK (price BETWEEN 1 AND 1000000),
+  stock INTEGER NOT NULL CHECK (stock >= 0)
+);

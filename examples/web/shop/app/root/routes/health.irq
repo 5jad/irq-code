@@ -1,3 +1,4 @@
 pub fn get() -> Health
+  auth: none
   body:
     return Health(status: "ok")

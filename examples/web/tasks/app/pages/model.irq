@@ -1,0 +1,21 @@
+use tasks
+
+# The pages' common frame: every page has the same look (static/site.css),
+# header and title.
+pub fn frame(title: str, parts: list<Html>) -> Html
+  body:
+    let header: Html = element("header", {}, [element("h1", {}, [text("Tasks")])])
+    let main: Html = element("main", {}, parts)
+    return page(title + " · Tasks", [stylesheet("/static/site.css"), header, main])
+
+pub fn notice(message: str) -> Html
+  body:
+    return element("p", {"role": "alert", "class": "notice"}, [text(message)])
+
+# One task in the list.
+pub fn row(task: tasks.Task) -> Html
+  body:
+    let mut mark: str = "[ ] "
+    if task.done:
+      mark = "[x] "
+    return element("li", {"data-id": to_str(task.id.value)}, [text(mark + task.title)])

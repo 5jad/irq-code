@@ -1,0 +1,21 @@
+pub struct Product
+  id: i64
+  name: str
+  price: i64
+  stock: i64
+
+pub struct NewProduct
+  name: str
+  price: i64
+  stock: i64
+
+# Checked in this order: name, price, stock.
+pub fn new_product(name: str, price: i64, stock: i64) -> NewProduct | err(InvalidName, InvalidPrice, InvalidStock)
+  body:
+    if len(name) == 0 or len(name) > 100:
+      return err(InvalidName)
+    if price < 1 or price > 1000000:
+      return err(InvalidPrice)
+    if stock < 0 or stock > 1000000:
+      return err(InvalidStock)
+    return ok(NewProduct(name: name, price: price, stock: stock))

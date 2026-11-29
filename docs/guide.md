@@ -650,6 +650,47 @@ pub fn integer_sqrt(n: u64) -> u64
 Good contracts are short, precise, and state exactly what callers rely on:
 `ensures: result == high - low` is more useful to a caller than `ensures: result >= 0`.
 
+### Tests: `test` and `irq test`
+
+A `test` sits in the same file as the code it checks. It has a name in quotes and a
+`body:`, and may call `assert(condition)`:
+
+```irq
+mod shapes
+
+pub struct Rect
+  width: i64
+  height: i64
+
+pub fn area(r: Rect) -> i64
+  body:
+    return r.width * r.height
+
+test "area of a 2x3 rectangle"
+  body:
+    assert(area(Rect(width: 2, height: 3)) == 6)
+
+test "parsing rejects words"
+  body:
+    match parse_i64("x"):
+      ok(n):
+        assert(false)
+      err(e):
+        return ()
+```
+
+- `irq test file.irq` runs every test in the interpreter and prints JSON: `passed`,
+  `failed`, and a `reason` for each failure (`an assert was false`, `trapped: Overflow`, or
+  `returned err(Name)`). It exits with 1 if any test failed.
+- A test is checked like a function with no parameters that returns `()`. It needs no
+  final `return`, and has no other section.
+- `assert` exists only in tests. In a function, use `requires`/`ensures` or return an
+  error.
+- Tests are never built: `irq build` and `irq emit-rust` leave them out.
+- In an irq-web app, a test whose first line is `db: fresh` gets `db: Db`, a new database
+  with the app's migrations ([web.md](web.md#tests)). `irq web test` runs it; plain
+  `irq test` reports it as failed and says so.
+
 ---
 
 ## 12. Lists and maps
@@ -1208,6 +1249,15 @@ fallible and needs `try` or `match`.
 | `read_line(i)` / `read_all(i)` | `Stdin` | `opt<str>` / `str` | `IoError`, `InvalidData` |
 | `env_var(e, name)` | `Env`, `str` | `opt<str>` | |
 | `now_ms(c)` | `Clock` | `i64` | |
+| `assert(cond)` | `bool` (only in a `test`) | `()` | a false one fails the test |
+| `text(s)` / `element(name, {attrs}, [children])` / `fragment([..])` / `page(title, [..])` | see [web.md](web.md#pages-html) | `Html` | |
+| `redirect(path)` / `sign_in(path, token)` / `sign_out(path)` | a path in the app | `Redirect` | |
+| `let rows: list<R> = try query(db, "SQL", [v...])` | `Db`, literal `str`, values | `list<R>` from context | `DbError` |
+| `let row: R = try query_one(db, "SQL", [v...])` | the same | `R` (the first row) | `NotFound`, `DbError` |
+| `let row: opt<R> = try query_opt(db, "SQL", [v...])` | the same | `opt<R>` | `DbError` |
+| `execute(db, "SQL", [v...])` / `insert(db, ...)` | the same | rows changed `u64` / new id `i64` | `DbError` |
+
+The database built-ins exist in irq-web apps ([web.md](web.md#the-database)).
 
 \* not fallible inside the proven `while i < len(xs):` loop ([§12](#12-lists-and-maps)).
 
@@ -1274,6 +1324,7 @@ What it means precisely:
 | `irq interpret <file.irq> <fn> [args...]` | run with the reference interpreter (no `rustc`, no `Dir`) |
 | `irq run-project <dir> <module> <fn> [args...]` | compile a project and run `module.fn` |
 | `irq verify <file.irq>` | prove contracts with Z3 ([§18](#18-static-verification-with-irq-verify)) |
+| `irq test <file.irq>` | run the file's `test` blocks in the interpreter ([§11](#tests-test-and-irq-test)) |
 | `irq fmt <file.irq>` | print the canonical formatting to stdout (comments kept) |
 | `irq fix <file.irq>` | apply machine fixes from the diagnostics; print the result to stdout |
 | `irq emit-rust <file.irq>` | print the generated Rust |
@@ -1317,7 +1368,8 @@ What it means precisely:
 ### Editors
 
 `irq lsp` works with any LSP client. Setup for Helix, Neovim and VS Code is in
-[`editors.md`](editors.md).
+[`editors.md`](editors.md). In an irq-web app it checks each file as part of the whole app
+([web.md](web.md#in-the-editor)).
 
 ---
 

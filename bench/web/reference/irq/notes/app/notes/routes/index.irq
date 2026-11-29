@@ -1,0 +1,19 @@
+pub struct Payload
+  text: str
+
+# GET /notes: the notes the caller sees.
+pub fn get(user: CurrentUser, db: Db) -> list<Note> | err(DbError)
+  auth: user
+  reads: db
+  body:
+    let found: list<Note> = try visible(db, user_id(user))
+    return ok(found)
+
+# POST /notes
+pub fn post(payload: Payload, user: CurrentUser, db: Db) -> Note | err(InvalidText, DbError)
+  auth: user
+  writes: db
+  body:
+    let text: str = try note_text(payload.text)
+    let created: Note = try write(db, user_id(user), text)
+    return ok(created)

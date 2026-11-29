@@ -8,6 +8,17 @@ use irq_lexer::{Token, TokenKind};
 /// Formats a module. Fails (with the parse error) if the source is not valid IRQ.
 pub fn format_source(source: &str) -> Result<String, ParseError> {
     parse(source)?;
+    format_checked(source)
+}
+
+/// Formats a file of a web feature (no `mod` line). Fails like [`format_source`].
+pub fn format_unit(source: &str) -> Result<String, ParseError> {
+    crate::parse_unit(source, "unit").map_err(|mut e| e.remove(0))?;
+    format_checked(source)
+}
+
+/// Formats source that already parsed.
+fn format_checked(source: &str) -> Result<String, ParseError> {
     let source = source.replace("\r\n", "\n");
     let tokens = irq_lexer::lex(&source).map_err(|e| ParseError {
         code: e.code,
@@ -44,7 +55,7 @@ pub fn format_source(source: &str) -> Result<String, ParseError> {
         let text = format_line(&source, tokens);
         // A blank line before each top-level item.
         let top_level = indent.is_empty()
-            && ["fn ", "pub ", "struct ", "enum "]
+            && ["fn ", "pub ", "struct ", "enum ", "test "]
                 .iter()
                 .any(|k| text.starts_with(k));
         if top_level && !previous_blank && !out.is_empty() {
@@ -66,7 +77,7 @@ pub fn format_source(source: &str) -> Result<String, ParseError> {
 /// Words that are followed by a space even before `(`.
 const SPACED_KEYWORDS: &[&str] = &[
     "if", "while", "for", "in", "match", "return", "not", "try", "and", "or", "let", "mut", "else",
-    "mod", "use", "fn", "pub", "struct", "enum",
+    "mod", "use", "fn", "pub", "struct", "enum", "test",
 ];
 
 fn ident(token: &Token) -> Option<&str> {

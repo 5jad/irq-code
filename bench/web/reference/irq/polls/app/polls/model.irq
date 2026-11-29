@@ -1,0 +1,42 @@
+pub struct Summary
+  id: i64
+  question: str
+
+pub struct Choice
+  id: i64
+  text: str
+  votes: i64
+
+pub struct Poll
+  id: i64
+  question: str
+  options: list<Choice>
+
+pub struct Draft
+  question: str
+  options: list<str>
+
+# The question, then 2 to 10 options of 1 to 100 characters each.
+pub fn draft(question: str, options: list<str>) -> Draft | err(InvalidQuestion, InvalidOptions)
+  body:
+    if len(question) == 0 or len(question) > 200:
+      return err(InvalidQuestion)
+    if len(options) < 2 or len(options) > 10:
+      return err(InvalidOptions)
+    for o in options:
+      if len(o) == 0 or len(o) > 100:
+        return err(InvalidOptions)
+    return ok(Draft(question: question, options: options))
+
+test "a poll has 2 to 10 options"
+  body:
+    match draft("q", ["only"]):
+      ok(d):
+        assert(false)
+      err(e):
+        assert(true)
+    match draft("q", ["a", "b"]):
+      ok(d):
+        assert(len(d.options) == 2)
+      err(e):
+        assert(false)

@@ -1,0 +1,7 @@
+# GET /expenses/summary: the caller's count, total and totals per category.
+pub fn get(user: CurrentUser, db: Db) -> Summary | err(NotFound, DbError)
+  auth: user
+  reads: db
+  body:
+    let found: Summary = try summary(db, user_id(user))
+    return ok(found)

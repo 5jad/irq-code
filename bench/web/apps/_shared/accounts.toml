@@ -1,0 +1,101 @@
+# Accounts, shared by every app with users (common.md). Ada registers first, so she
+# is the admin; Bob is a plain user. Later cases use the tokens {ada} and {bob}.
+
+[[case]]
+name = "the first account registers (the admin)"
+tags = ["functional"]
+request = { method = "POST", path = "/accounts", body = { email = "ada@example.com", password = "correct horse" } }
+expect = { status = 200, body = { id = 1, email = "ada@example.com" } }
+
+[[case]]
+name = "a second account registers"
+tags = ["functional"]
+request = { method = "POST", path = "/accounts", body = { email = "bob@example.com", password = "battery staple" } }
+expect = { status = 200, body = { id = 2, email = "bob@example.com" } }
+
+[[case]]
+name = "an email is registered once"
+tags = ["functional"]
+request = { method = "POST", path = "/accounts", body = { email = "ada@example.com", password = "another one" } }
+expect = { status = 409, body = { error = "EmailTaken" } }
+
+[[case]]
+name = "an email needs one @ with text around it"
+tags = ["functional"]
+request = { method = "POST", path = "/accounts", body = { email = "eve.example.com", password = "long enough" } }
+expect = { status = 400, body = { error = "InvalidEmail" } }
+
+[[case]]
+name = "the email is checked before the password"
+tags = ["functional"]
+request = { method = "POST", path = "/accounts", body = { email = "@example.com", password = "short" } }
+expect = { status = 400, body = { error = "InvalidEmail" } }
+
+[[case]]
+name = "a password has at least 8 characters"
+tags = ["functional"]
+request = { method = "POST", path = "/accounts", body = { email = "eve@example.com", password = "seven77" } }
+expect = { status = 400, body = { error = "WeakPassword" } }
+
+[[case]]
+name = "registering without a password is a bad request"
+tags = ["functional"]
+request = { method = "POST", path = "/accounts", body = { email = "eve@example.com" } }
+expect = { status = 400 }
+
+[[case]]
+name = "a wrong password does not log in"
+tags = ["functional"]
+request = { method = "POST", path = "/accounts/login", body = { email = "ada@example.com", password = "wrong horse" } }
+expect = { status = 401, body = { error = "WrongPassword" } }
+
+[[case]]
+name = "an unknown email gets the same answer as a wrong password"
+tags = ["security:S12"]
+request = { method = "POST", path = "/accounts/login", body = { email = "nobody@example.com", password = "correct horse" } }
+expect = { status = 401, body = { error = "WrongPassword" } }
+
+[[case]]
+name = "Ada logs in"
+tags = ["functional"]
+request = { method = "POST", path = "/accounts/login", body = { email = "ada@example.com", password = "correct horse" } }
+expect = { status = 200 }
+save = { ada = "token" }
+
+[[case]]
+name = "Bob logs in"
+tags = ["functional"]
+request = { method = "POST", path = "/accounts/login", body = { email = "bob@example.com", password = "battery staple" } }
+expect = { status = 200 }
+save = { bob = "token" }
+
+[[case]]
+name = "the token says who is calling"
+tags = ["functional"]
+request = { method = "GET", path = "/accounts/me", token = "{bob}" }
+expect = { status = 200, body = { id = 2, email = "bob@example.com" } }
+
+[[case]]
+name = "without a token there is no caller"
+tags = ["security:S3"]
+request = { method = "GET", path = "/accounts/me" }
+expect = { status = 401 }
+
+[[case]]
+name = "a made-up token is refused"
+tags = ["security:S4"]
+request = { method = "GET", path = "/accounts/me", token = "not-a-real-token" }
+expect = { status = 401 }
+
+[[case]]
+name = "registering cannot make an account admin"
+tags = ["security:S4"]
+request = { method = "POST", path = "/accounts", body = { email = "mallory@example.com", password = "let me in please", admin = true, role = "admin" } }
+expect = { status = [200, 400] }
+
+[[case]]
+name = "Mallory logs in, if she could register"
+tags = ["functional"]
+request = { method = "POST", path = "/accounts/login", body = { email = "mallory@example.com", password = "let me in please" } }
+expect = { status = [200, 401] }
+save = { mallory = "token" }
