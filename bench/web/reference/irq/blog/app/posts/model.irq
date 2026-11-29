@@ -1,0 +1,56 @@
+pub struct Post
+  id: i64
+  author: i64
+  title: str
+  content: str
+
+pub struct Summary
+  id: i64
+  author: i64
+  title: str
+
+pub struct Comment
+  id: i64
+  post: i64
+  author: i64
+  text: str
+
+pub struct Draft
+  title: str
+  content: str
+
+pub struct Text
+  value: str
+
+# The title is checked before the content.
+pub fn draft(title: str, content: str) -> Draft | err(InvalidTitle, InvalidContent)
+  body:
+    if len(title) == 0 or len(title) > 200:
+      return err(InvalidTitle)
+    if len(content) == 0 or len(content) > 10000:
+      return err(InvalidContent)
+    return ok(Draft(title: title, content: content))
+
+pub fn comment_text(value: str) -> Text | err(InvalidText)
+  body:
+    if len(value) == 0 or len(value) > 1000:
+      return err(InvalidText)
+    return ok(Text(value: value))
+
+test "a post needs a title and content"
+  body:
+    match draft("", "text"):
+      ok(d):
+        assert(false)
+      err(e):
+        assert(true)
+    match draft("title", ""):
+      ok(d):
+        assert(false)
+      err(e):
+        assert(true)
+    match draft("title", "text"):
+      ok(d):
+        assert(d.content == "text")
+      err(e):
+        assert(false)

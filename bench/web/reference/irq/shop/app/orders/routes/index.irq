@@ -1,0 +1,21 @@
+pub struct Payload
+  product: i64
+  quantity: i64
+
+# GET /orders: the caller's orders.
+pub fn get(user: CurrentUser, db: Db) -> list<Order> | err(DbError)
+  auth: user
+  reads: db
+  body:
+    let found: list<Order> = try mine(db, user_id(user))
+    return ok(found)
+
+# POST /orders: quantity, then product, then stock.
+pub fn post(payload: Payload, user: CurrentUser, db: Db) -> Order | err(InvalidQuantity, NotFound, OutOfStock, DbError)
+  auth: user
+  reads: db
+  writes: db
+  body:
+    let q: Quantity = try quantity(payload.quantity)
+    let created: Order = try place(db, user_id(user), payload.product, q)
+    return ok(created)

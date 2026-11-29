@@ -1,0 +1,16 @@
+pub struct Path
+  id: i64
+
+# GET /posts/:id/page: the post and its comments as HTML. Every text is escaped.
+pub fn get(path: Path, db: Db) -> Html | err(NotFound, DbError)
+  auth: none
+  reads: db
+  body:
+    let post: Post = try find(db, path.id)
+    let found: list<Comment> = try comments(db, path.id)
+    let mut items: list<Html> = []
+    for c in found:
+      items = push(items, element("li", {}, [text(c.text)]))
+    let heading: Html = element("h1", {}, [text(post.title)])
+    let content: Html = element("p", {}, [text(post.content)])
+    return ok(page(post.title, [heading, content, element("ul", {}, items)]))

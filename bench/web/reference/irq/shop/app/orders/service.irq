@@ -1,0 +1,23 @@
+use products
+
+pub fn mine(db: Db, owner: i64) -> list<Order> | err(DbError)
+  reads: db
+  body:
+    let found: list<Order> = try query(db, "SELECT id, product, quantity, total FROM orders WHERE owner = ? ORDER BY id", [owner])
+    return ok(found)
+
+pub fn find(db: Db, owner: i64, id: i64) -> Order | err(NotFound, DbError)
+  reads: db
+  body:
+    let found: Order = try query_one(db, "SELECT id, product, quantity, total FROM orders WHERE id = ? AND owner = ?", [id, owner])
+    return ok(found)
+
+# Price times quantity: at most 1000000 * 100, far inside i64.
+pub fn place(db: Db, owner: i64, product: i64, q: Quantity) -> Order | err(NotFound, OutOfStock, DbError)
+  reads: db
+  writes: db
+  body:
+    let p: products.Product = try products.take(db, product, q.value)
+    let total: i64 = p.price * q.value
+    let id: i64 = try insert(db, "INSERT INTO orders (owner, product, quantity, total) VALUES (?, ?, ?, ?)", [owner, product, q.value, total])
+    return ok(Order(id: id, product: product, quantity: q.value, total: total))

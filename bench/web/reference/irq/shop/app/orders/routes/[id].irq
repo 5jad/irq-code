@@ -1,0 +1,10 @@
+pub struct Path
+  id: i64
+
+# GET /orders/:id (404 for another user's order)
+pub fn get(path: Path, user: CurrentUser, db: Db) -> Order | err(NotFound, DbError)
+  auth: user
+  reads: db
+  body:
+    let found: Order = try find(db, user_id(user), path.id)
+    return ok(found)

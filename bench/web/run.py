@@ -335,7 +335,7 @@ def main() -> int:
         passed = sum(c["passed"] for c in result["cases"])
         print(f"{app:10} {passed}/{len(result['cases'])}" + (f"  {result['error'][:300]}" if "error" in result else ""))
         for case in result["cases"]:
-            if not case["passed"]:
+            if not case["passed"] and "error" not in result:
                 print(f"    FAIL {case['name']}: {case['reason']}")
     summary = summarize(results)
     print(json.dumps(summary))

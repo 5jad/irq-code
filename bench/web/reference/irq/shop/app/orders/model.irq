@@ -1,0 +1,27 @@
+pub struct Order
+  id: i64
+  product: i64
+  quantity: i64
+  total: i64
+
+pub struct Quantity
+  value: i64
+
+pub fn quantity(value: i64) -> Quantity | err(InvalidQuantity)
+  body:
+    if value < 1 or value > 100:
+      return err(InvalidQuantity)
+    return ok(Quantity(value: value))
+
+test "a quantity is 1 to 100"
+  body:
+    match quantity(0):
+      ok(q):
+        assert(false)
+      err(e):
+        assert(true)
+    match quantity(100):
+      ok(q):
+        assert(q.value == 100)
+      err(e):
+        assert(false)

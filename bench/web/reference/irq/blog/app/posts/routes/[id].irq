@@ -1,0 +1,19 @@
+pub struct Path
+  id: i64
+
+# GET /posts/:id
+pub fn get(path: Path, db: Db) -> Post | err(NotFound, DbError)
+  auth: none
+  reads: db
+  body:
+    let found: Post = try find(db, path.id)
+    return ok(found)
+
+# DELETE /posts/:id, by its author or the admin.
+pub fn delete(path: Path, user: CurrentUser, db: Db) -> () | err(NotFound, NotAuthor, DbError)
+  auth: user
+  reads: db
+  writes: db
+  body:
+    try remove_post(db, user_id(user), has_role(user, "admin"), path.id)
+    return ok(())

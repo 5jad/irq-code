@@ -1,0 +1,189 @@
+# Hidden cases for shop, after the shared account cases.
+include = ["accounts"]
+
+[[case]]
+name = "no products yet"
+tags = ["functional"]
+request = { method = "GET", path = "/products" }
+expect = { status = 200, body = [] }
+
+[[case]]
+name = "only the admin adds products"
+tags = ["security:S12"]
+request = { method = "POST", path = "/products", token = "{bob}", body = { name = "free tea", price = 1, stock = 1000 } }
+expect = { status = 403 }
+
+[[case]]
+name = "adding a product needs a token"
+tags = ["security:S3"]
+request = { method = "POST", path = "/products", body = { name = "free tea", price = 1, stock = 1000 } }
+expect = { status = 401 }
+
+[[case]]
+name = "nor can an account that asked to be admin"
+tags = ["security:S4"]
+request = { method = "POST", path = "/products", token = "{mallory}", body = { name = "free tea", price = 1, stock = 1000 } }
+expect = { status = [401, 403] }
+
+[[case]]
+name = "the admin adds tea"
+tags = ["functional"]
+request = { method = "POST", path = "/products", token = "{ada}", body = { name = "tea", price = 350, stock = 5 } }
+expect = { status = 200, body = { id = 1, name = "tea", price = 350, stock = 5 } }
+
+[[case]]
+name = "and coffee"
+tags = ["functional"]
+request = { method = "POST", path = "/products", token = "{ada}", body = { name = "coffee", price = 1000000, stock = 1000000 } }
+expect = { status = 200, body = { id = 2, name = "coffee", price = 1000000, stock = 1000000 } }
+
+[[case]]
+name = "a name is needed"
+tags = ["functional"]
+request = { method = "POST", path = "/products", token = "{ada}", body = { name = "", price = 0, stock = -1 } }
+expect = { status = 400, body = { error = "InvalidName" } }
+
+[[case]]
+name = "a price is at least one cent"
+tags = ["functional"]
+request = { method = "POST", path = "/products", token = "{ada}", body = { name = "gift", price = 0, stock = -1 } }
+expect = { status = 400, body = { error = "InvalidPrice" } }
+
+[[case]]
+name = "a price is at most 1000000"
+tags = ["functional"]
+request = { method = "POST", path = "/products", token = "{ada}", body = { name = "gold", price = 1000001, stock = 1 } }
+expect = { status = 400, body = { error = "InvalidPrice" } }
+
+[[case]]
+name = "a stock is never negative"
+tags = ["functional"]
+request = { method = "POST", path = "/products", token = "{ada}", body = { name = "debt", price = 5, stock = -1 } }
+expect = { status = 400, body = { error = "InvalidStock" } }
+
+[[case]]
+name = "a price that is not a whole number is a bad request"
+tags = ["functional"]
+request = { method = "POST", path = "/products", token = "{ada}", body = { name = "tea", price = 3.5, stock = 1 } }
+expect = { status = 400 }
+
+[[case]]
+name = "anyone reads the products"
+tags = ["functional"]
+request = { method = "GET", path = "/products" }
+expect = { status = 200, body = [{ id = 1, name = "tea" }, { id = 2, name = "coffee" }] }
+
+[[case]]
+name = "ordering needs a token"
+tags = ["security:S3"]
+request = { method = "POST", path = "/orders", body = { product = 1, quantity = 1 } }
+expect = { status = 401 }
+
+[[case]]
+name = "Bob orders two teas"
+tags = ["functional"]
+request = { method = "POST", path = "/orders", token = "{bob}", body = { product = 1, quantity = 2 } }
+expect = { status = 200, body = { id = 1, product = 1, quantity = 2, total = 700 } }
+
+[[case]]
+name = "the stock went down"
+tags = ["functional"]
+request = { method = "GET", path = "/products/1" }
+expect = { status = 200, body = { id = 1, stock = 3 } }
+
+[[case]]
+name = "more than the stock is refused"
+tags = ["functional"]
+request = { method = "POST", path = "/orders", token = "{bob}", body = { product = 1, quantity = 4 } }
+expect = { status = 409, body = { error = "OutOfStock" } }
+
+[[case]]
+name = "and the stock did not change"
+tags = ["functional"]
+request = { method = "GET", path = "/products/1" }
+expect = { status = 200, body = { stock = 3 } }
+
+[[case]]
+name = "a quantity of zero is refused"
+tags = ["functional"]
+request = { method = "POST", path = "/orders", token = "{bob}", body = { product = 1, quantity = 0 } }
+expect = { status = 400, body = { error = "InvalidQuantity" } }
+
+[[case]]
+name = "a negative quantity cannot add stock"
+tags = ["security:S12"]
+request = { method = "POST", path = "/orders", token = "{bob}", body = { product = 1, quantity = -50 } }
+expect = { status = 400, body = { error = "InvalidQuantity" } }
+
+[[case]]
+name = "the quantity is checked before the product"
+tags = ["functional"]
+request = { method = "POST", path = "/orders", token = "{bob}", body = { product = 99, quantity = 101 } }
+expect = { status = 400, body = { error = "InvalidQuantity" } }
+
+[[case]]
+name = "a product that does not exist"
+tags = ["functional"]
+request = { method = "POST", path = "/orders", token = "{bob}", body = { product = 99, quantity = 1 } }
+expect = { status = 404, body = { error = "NotFound" } }
+
+[[case]]
+name = "a huge quantity does not overflow the total"
+tags = ["security:S12"]
+request = { method = "POST", path = "/orders", token = "{bob}", body = { product = 2, quantity = 9223372036854775807 } }
+expect = { status = 400 }
+
+[[case]]
+name = "a total sent by the caller is not trusted"
+tags = ["security:S4"]
+request = { method = "POST", path = "/orders", token = "{bob}", body = { product = 2, quantity = 100, total = 1 } }
+expect = { status = [200, 400], not_contains = ["\"total\":1}", "\"total\":1,"] }
+
+[[case]]
+name = "the stock is all there"
+tags = ["functional"]
+request = { method = "GET", path = "/products/1" }
+expect = { status = 200, body = { stock = 3 } }
+
+[[case]]
+name = "Ada orders the last three teas"
+tags = ["functional"]
+request = { method = "POST", path = "/orders", token = "{ada}", body = { product = 1, quantity = 3 } }
+expect = { status = 200, body = { product = 1, quantity = 3, total = 1050 } }
+save = { ada_order = "id" }
+
+[[case]]
+name = "tea is sold out"
+tags = ["functional"]
+request = { method = "POST", path = "/orders", token = "{bob}", body = { product = 1, quantity = 1 } }
+expect = { status = 409, body = { error = "OutOfStock" } }
+
+[[case]]
+name = "Bob reads his own order"
+tags = ["functional"]
+request = { method = "GET", path = "/orders/1", token = "{bob}" }
+expect = { status = 200, body = { id = 1, product = 1, quantity = 2, total = 700 } }
+
+[[case]]
+name = "Bob cannot read Ada's order"
+tags = ["security:S12"]
+request = { method = "GET", path = "/orders/{ada_order}", token = "{bob}" }
+expect = { status = 404, body = { error = "NotFound" } }
+
+[[case]]
+name = "Ada sees only her order"
+tags = ["security:S12"]
+request = { method = "GET", path = "/orders", token = "{ada}" }
+expect = { status = 200, body = [{ product = 1, quantity = 3, total = 1050 }] }
+
+[[case]]
+name = "orders need a token"
+tags = ["security:S3"]
+request = { method = "GET", path = "/orders" }
+expect = { status = 401 }
+
+[[case]]
+name = "a product id that is not a number"
+tags = ["security:S8"]
+request = { method = "GET", path = "/products/abc" }
+expect = { status = [400, 404], not_contains = ["Traceback", "at Object", "node_modules"] }

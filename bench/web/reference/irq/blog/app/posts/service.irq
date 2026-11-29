@@ -1,0 +1,46 @@
+# Posts and their comments. Deleting a post deletes its comments.
+
+pub fn summaries(db: Db) -> list<Summary> | err(DbError)
+  reads: db
+  body:
+    let found: list<Summary> = try query(db, "SELECT id, author, title FROM posts ORDER BY id", [])
+    return ok(found)
+
+pub fn find(db: Db, id: i64) -> Post | err(NotFound, DbError)
+  reads: db
+  body:
+    let found: Post = try query_one(db, "SELECT id, author, title, content FROM posts WHERE id = ?", [id])
+    return ok(found)
+
+pub fn write(db: Db, author: i64, d: Draft) -> Post | err(DbError)
+  writes: db
+  body:
+    let id: i64 = try insert(db, "INSERT INTO posts (author, title, content) VALUES (?, ?, ?)", [author, d.title, d.content])
+    return ok(Post(id: id, author: author, title: d.title, content: d.content))
+
+# Only the author or an admin may delete a post.
+pub fn remove_post(db: Db, caller: i64, admin: bool, id: i64) -> () | err(NotFound, NotAuthor, DbError)
+  reads: db
+  writes: db
+  body:
+    let post: Post = try find(db, id)
+    if post.author != caller and not admin:
+      return err(NotAuthor)
+    let gone: u64 = try execute(db, "DELETE FROM comments WHERE post = ?", [id])
+    let removed: u64 = try execute(db, "DELETE FROM posts WHERE id = ?", [id])
+    return ok(())
+
+pub fn comments(db: Db, post: i64) -> list<Comment> | err(NotFound, DbError)
+  reads: db
+  body:
+    let p: Post = try find(db, post)
+    let found: list<Comment> = try query(db, "SELECT id, post, author, text FROM comments WHERE post = ? ORDER BY id", [p.id])
+    return ok(found)
+
+pub fn add_comment(db: Db, post: i64, author: i64, t: Text) -> Comment | err(NotFound, DbError)
+  reads: db
+  writes: db
+  body:
+    let p: Post = try find(db, post)
+    let id: i64 = try insert(db, "INSERT INTO comments (post, author, text) VALUES (?, ?, ?)", [p.id, author, t.value])
+    return ok(Comment(id: id, post: p.id, author: author, text: t.value))

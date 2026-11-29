@@ -1,0 +1,29 @@
+pub fn all(db: Db) -> list<Product> | err(DbError)
+  reads: db
+  body:
+    let found: list<Product> = try query(db, "SELECT id, name, price, stock FROM products ORDER BY id", [])
+    return ok(found)
+
+pub fn find(db: Db, id: i64) -> Product | err(NotFound, DbError)
+  reads: db
+  body:
+    let found: Product = try query_one(db, "SELECT id, name, price, stock FROM products WHERE id = ?", [id])
+    return ok(found)
+
+pub fn add(db: Db, p: NewProduct) -> Product | err(DbError)
+  writes: db
+  body:
+    let id: i64 = try insert(db, "INSERT INTO products (name, price, stock) VALUES (?, ?, ?)", [p.name, p.price, p.stock])
+    return ok(Product(id: id, name: p.name, price: p.price, stock: p.stock))
+
+# Takes `quantity` from the stock and answers the product as it was. The request's
+# transaction makes the read and the update one step.
+pub fn take(db: Db, id: i64, quantity: i64) -> Product | err(NotFound, OutOfStock, DbError)
+  reads: db
+  writes: db
+  body:
+    let product: Product = try find(db, id)
+    if product.stock < quantity:
+      return err(OutOfStock)
+    let changed: u64 = try execute(db, "UPDATE products SET stock = stock - ? WHERE id = ?", [quantity, id])
+    return ok(product)
