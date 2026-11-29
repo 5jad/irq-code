@@ -1,0 +1,10 @@
+pub struct Path
+  id: i64
+
+# DELETE /expenses/:id (404 for another user's expense, even for the admin)
+pub fn delete(path: Path, user: CurrentUser, db: Db) -> () | err(NotFound, DbError)
+  auth: user
+  writes: db
+  body:
+    try remove_expense(db, user_id(user), path.id)
+    return ok(())
