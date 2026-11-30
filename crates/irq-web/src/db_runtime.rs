@@ -929,10 +929,12 @@ fn __rt_smtp_send(
     let addresses: Vec<std::net::SocketAddr> = std::net::ToSocketAddrs::to_socket_addrs(server)
         .map_err(|_| "the SMTP host was not found".to_string())?
         .collect();
-    let address = addresses.first().ok_or("the SMTP host was not found")?;
     let timeout = std::time::Duration::from_secs(20);
-    let tcp = std::net::TcpStream::connect_timeout(address, timeout)
-        .map_err(|_| "cannot connect to the SMTP server".to_string())?;
+    // Every address the name has, in order: `localhost` may be `::1` first.
+    let tcp = addresses
+        .iter()
+        .find_map(|a| std::net::TcpStream::connect_timeout(a, timeout).ok())
+        .ok_or_else(|| "cannot connect to the SMTP server".to_string())?;
     let _ = tcp.set_read_timeout(Some(timeout));
     let _ = tcp.set_write_timeout(Some(timeout));
     let local = host == "localhost" || host == "127.0.0.1" || host == "[::1]";
