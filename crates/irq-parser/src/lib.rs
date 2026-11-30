@@ -1273,6 +1273,10 @@ mod formatting {
                 ..f.clone()
             })
             .collect();
+        for t in &mut m.tests {
+            t.line = 0;
+            t.body = strip(&t.body);
+        }
         m
     }
 
