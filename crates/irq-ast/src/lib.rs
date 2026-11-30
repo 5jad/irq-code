@@ -625,6 +625,7 @@ pub const INTRINSICS: &[(&str, &[&str])] = &[
     ("save_upload", &[]),
     ("download", &["NotFound"]),
     ("delete_upload", &["NotFound"]),
+    ("send_mail", &["InvalidMail"]),
     ("redirect", &[]),
     ("sign_in", &[]),
     ("sign_out", &[]),
@@ -810,6 +811,7 @@ pub const NATIVE_INTRINSICS: &[&str] = &[
     "end_session",
     "http_get",
     "http_post",
+    "send_mail",
 ];
 
 /// Database built-ins: `(db, "literal SQL", [params])`.
@@ -833,6 +835,7 @@ pub const CAPABILITIES: &[&str] = &[
     "Secrets",
     "Http",
     "Uploads",
+    "Mail",
 ];
 
 pub fn is_capability(ty: &str) -> bool {
@@ -859,6 +862,7 @@ pub const BUILTIN_ERROR_TAGS: &[&str] = &[
     "IoError",
     "DbError",
     "HttpError",
+    "InvalidMail",
 ];
 
 /// Resources a function may declare in `reads:`.
@@ -866,7 +870,7 @@ pub const READ_RESOURCES: &[&str] = &[
     "clock", "db", "env", "fs", "io", "net", "secrets", "uploads",
 ];
 /// Resources a function may declare in `writes:`.
-pub const WRITE_RESOURCES: &[&str] = &["db", "fs", "io", "net", "uploads"];
+pub const WRITE_RESOURCES: &[&str] = &["db", "fs", "io", "mail", "net", "uploads"];
 
 /// Effects of an intrinsic: `(reads, writes)` resources.
 pub fn intrinsic_effects(name: &str) -> (&'static [&'static str], &'static [&'static str]) {
@@ -884,6 +888,7 @@ pub fn intrinsic_effects(name: &str) -> (&'static [&'static str], &'static [&'st
         "execute" | "insert" | "start_session" | "end_session" => (&[], &["db"]),
         "download" => (&["uploads"], &[]),
         "save_upload" | "delete_upload" => (&[], &["uploads"]),
+        "send_mail" => (&[], &["mail"]),
         _ => (&[], &[]),
     }
 }

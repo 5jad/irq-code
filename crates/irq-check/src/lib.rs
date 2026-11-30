@@ -1747,6 +1747,7 @@ fn intrinsic(
         "save_upload" | "download" | "delete_upload" => 2,
         "sign_in" => 2,
         "element" => 3,
+        "send_mail" => 4,
         "http_post" => 3,
         "get" | "push" | "char_at" | "code_at" | "split" | "read_text" | "list_dir"
         | "path_exists" | "subdir" | "remove" | "lookup" | "has" => 2,
@@ -1895,6 +1896,13 @@ fn intrinsic(
         "upload_size" => {
             expect(0, "Upload")?;
             "u64".to_owned()
+        }
+        "send_mail" => {
+            expect(0, "Mail")?;
+            expect(1, "str")?;
+            expect(2, "str")?;
+            expect(3, "str")?;
+            "()".to_owned()
         }
         "save_upload" => {
             expect(0, "Uploads")?;

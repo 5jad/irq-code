@@ -805,3 +805,260 @@ pub(crate) fn __rt_pg_drop_schema(url: &str, schema: &str) {
         let _ = client.batch_execute(&format!("DROP SCHEMA \"{schema}\" CASCADE"));
     }
 }
+
+// ---------------------------------------------------------------- mail sender
+//
+// Delivers the outbox (`.eml` files that http_runtime.rs writes) by SMTP:
+// implicit TLS (port 465) checked against the Mozilla roots, or plain text
+// only to this machine (`localhost`, for a local mail catcher). A message
+// that is sent moves to `sent/`; one that fails is tried again after 1, 2, 4,
+// ... minutes, and moves to `failed/` after 8 tries. The log names the
+// outbox file and the kind of failure, never an address or a password.
+
+/// One SMTP reply: its code, after reading every line of it.
+fn __rt_smtp_reply<S: std::io::Read>(stream: &mut S) -> Result<u16, String> {
+    let mut line = Vec::new();
+    loop {
+        let mut byte = [0u8; 1];
+        match stream.read(&mut byte) {
+            Ok(0) => return Err("the server closed the connection".into()),
+            Ok(_) => {}
+            Err(_) => return Err("no reply from the server".into()),
+        }
+        line.push(byte[0]);
+        if line.ends_with(b"\r\n") {
+            let text = String::from_utf8_lossy(&line).into_owned();
+            let code: u16 = text
+                .get(..3)
+                .and_then(|c| c.parse().ok())
+                .ok_or("not an SMTP reply")?;
+            if text.as_bytes().get(3) != Some(&b'-') {
+                return Ok(code);
+            }
+            line.clear();
+        }
+        if line.len() > 4096 {
+            return Err("an SMTP reply line is too long".into());
+        }
+    }
+}
+
+fn __rt_smtp_step<S: std::io::Read + std::io::Write>(
+    stream: &mut S,
+    command: &str,
+    expect: &[u16],
+    what: &str,
+) -> Result<(), String> {
+    if !command.is_empty() {
+        stream
+            .write_all(command.as_bytes())
+            .and_then(|()| stream.write_all(b"\r\n"))
+            .and_then(|()| stream.flush())
+            .map_err(|_| format!("{what}: the connection failed"))?;
+    }
+    let code = __rt_smtp_reply(stream)?;
+    if expect.contains(&code) {
+        Ok(())
+    } else {
+        Err(format!("{what}: the server answered {code}"))
+    }
+}
+
+fn __rt_smtp_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = (u32::from(chunk[0]) << 16)
+            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*chunk.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(TABLE[((n >> (18 - 6 * i)) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// One message over an open connection: greeting, EHLO, AUTH PLAIN when a
+/// user is set, then the envelope and the data (lines starting with `.` doubled).
+fn __rt_smtp_session<S: std::io::Read + std::io::Write>(
+    stream: &mut S,
+    login: Option<(&str, &str)>,
+    from: &str,
+    to: &str,
+    message: &str,
+) -> Result<(), String> {
+    __rt_smtp_step(stream, "", &[220], "greeting")?;
+    __rt_smtp_step(stream, "EHLO irq-web", &[250], "EHLO")?;
+    if let Some((user, password)) = login {
+        let token = __rt_smtp_base64(format!("\0{user}\0{password}").as_bytes());
+        __rt_smtp_step(stream, &format!("AUTH PLAIN {token}"), &[235], "login")?;
+    }
+    __rt_smtp_step(stream, &format!("MAIL FROM:<{from}>"), &[250], "MAIL FROM")?;
+    __rt_smtp_step(stream, &format!("RCPT TO:<{to}>"), &[250, 251], "RCPT TO")?;
+    __rt_smtp_step(stream, "DATA", &[354], "DATA")?;
+    let mut data = String::with_capacity(message.len() + 64);
+    for line in message.split("\r\n") {
+        if line.starts_with('.') {
+            data.push('.');
+        }
+        data.push_str(line);
+        data.push_str("\r\n");
+    }
+    while data.ends_with("\r\n\r\n") {
+        data.truncate(data.len() - 2);
+    }
+    data.push_str(".");
+    __rt_smtp_step(stream, &data, &[250], "the message")?;
+    let _ = __rt_smtp_step(stream, "QUIT", &[221], "QUIT");
+    Ok(())
+}
+
+/// Sends one message to `server` (`host:port`).
+fn __rt_smtp_send(
+    server: &str,
+    login: Option<(&str, &str)>,
+    from: &str,
+    to: &str,
+    message: &str,
+) -> Result<(), String> {
+    let host = server.rsplit_once(':').map_or(server, |(h, _)| h);
+    let addresses: Vec<std::net::SocketAddr> = std::net::ToSocketAddrs::to_socket_addrs(server)
+        .map_err(|_| "the SMTP host was not found".to_string())?
+        .collect();
+    let address = addresses.first().ok_or("the SMTP host was not found")?;
+    let timeout = std::time::Duration::from_secs(20);
+    let tcp = std::net::TcpStream::connect_timeout(address, timeout)
+        .map_err(|_| "cannot connect to the SMTP server".to_string())?;
+    let _ = tcp.set_read_timeout(Some(timeout));
+    let _ = tcp.set_write_timeout(Some(timeout));
+    let local = host == "localhost" || host == "127.0.0.1" || host == "[::1]";
+    if local {
+        let mut tcp = tcp;
+        return __rt_smtp_session(&mut tcp, login, from, to, message);
+    }
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|_| "TLS setup failed".to_string())?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    let name = rustls::pki_types::ServerName::try_from(host.to_string())
+        .map_err(|_| "the SMTP host is not a valid name".to_string())?;
+    let connection = rustls::ClientConnection::new(std::sync::Arc::new(config), name)
+        .map_err(|_| "TLS setup failed".to_string())?;
+    let mut tls = rustls::StreamOwned::new(connection, tcp);
+    __rt_smtp_session(&mut tls, login, from, to, message)
+}
+
+/// The address in `Name <a@b>` or `a@b`.
+fn __rt_mail_address(from: &str) -> String {
+    match (from.rfind('<'), from.rfind('>')) {
+        (Some(open), Some(close)) if open < close => from[open + 1..close].to_string(),
+        _ => from.trim().to_string(),
+    }
+}
+
+/// Starts the thread that delivers the outbox. `user_secret` and
+/// `password_secret` name environment variables; their values are read here
+/// and never printed.
+#[allow(dead_code)]
+pub(crate) fn __rt_mail_start_sender(
+    server: &str,
+    user_secret: Option<&str>,
+    password_secret: Option<&str>,
+    from: &str,
+    outbox: &str,
+) {
+    let server = server.to_string();
+    let login = match (user_secret, password_secret) {
+        (Some(u), Some(p)) => match (std::env::var(u), std::env::var(p)) {
+            (Ok(user), Ok(password)) => Some((user, password)),
+            _ => {
+                eprintln!(
+                    "{{\"level\":\"warn\",\"mail\":\"the SMTP user or password variable is not set\"}}"
+                );
+                None
+            }
+        },
+        _ => None,
+    };
+    let from = __rt_mail_address(from);
+    let outbox = std::path::PathBuf::from(outbox);
+    std::thread::spawn(move || {
+        let mut tries: std::collections::BTreeMap<std::path::PathBuf, (u32, std::time::Instant)> =
+            std::collections::BTreeMap::new();
+        loop {
+            let mut waiting: Vec<std::path::PathBuf> = std::fs::read_dir(&outbox)
+                .map(|d| {
+                    d.filter_map(Result::ok)
+                        .map(|e| e.path())
+                        .filter(|p| p.extension().is_some_and(|x| x == "eml"))
+                        .collect()
+                })
+                .unwrap_or_default();
+            waiting.sort();
+            for path in waiting {
+                if tries
+                    .get(&path)
+                    .is_some_and(|(_, next)| std::time::Instant::now() < *next)
+                {
+                    continue;
+                }
+                let Ok(content) = std::fs::read_to_string(&path) else {
+                    continue;
+                };
+                let Some((first, message)) = content.split_once("\r\n") else {
+                    continue;
+                };
+                let to = first
+                    .strip_prefix("X-Irq-Envelope-To: ")
+                    .unwrap_or("")
+                    .to_string();
+                let login = login.as_ref().map(|(u, p)| (u.as_str(), p.as_str()));
+                let file = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let outcome = __rt_smtp_send(&server, login, &from, &to, message);
+                let (count, _) = tries
+                    .get(&path)
+                    .copied()
+                    .unwrap_or((0, std::time::Instant::now()));
+                let place = match &outcome {
+                    Ok(()) => Some("sent"),
+                    Err(_) if count + 1 >= 8 => Some("failed"),
+                    Err(_) => None,
+                };
+                match &outcome {
+                    Ok(()) => {
+                        eprintln!("{{\"level\":\"info\",\"mail\":\"sent\",\"file\":\"{file}\"}}")
+                    }
+                    Err(e) => eprintln!(
+                        "{{\"level\":\"warn\",\"mail\":\"not sent\",\"file\":\"{file}\",\"try\":{},\"why\":\"{}\"}}",
+                        count + 1,
+                        e.replace('"', "'")
+                    ),
+                }
+                match place {
+                    Some(folder) => {
+                        let _ = std::fs::create_dir_all(outbox.join(folder));
+                        let _ = std::fs::rename(&path, outbox.join(folder).join(&file));
+                        tries.remove(&path);
+                    }
+                    None => {
+                        let wait = std::time::Duration::from_secs(60 * (1u64 << count.min(6)));
+                        tries.insert(path.clone(), (count + 1, std::time::Instant::now() + wait));
+                    }
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
+    });
+}

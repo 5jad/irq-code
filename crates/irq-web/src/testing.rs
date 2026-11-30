@@ -256,6 +256,12 @@ pub struct Case {
     /// `request.files = { field = "path" }`: a form with files, as a browser
     /// sends it (`multipart/form-data`); the paths are relative to the app.
     pub files: Vec<(String, String)>,
+    /// `job = "name"` instead of `request`: runs that job once. It answers
+    /// 200 when it succeeds and 500 with `{"error": ...}` when it fails.
+    pub job: Option<String>,
+    /// `expect.mails = [{ to, subject, text }]`: the mail this case sent, in
+    /// order; `text` is a part of the message's text.
+    pub expect_mails: Option<Vec<Json>>,
 }
 
 /// Parses the TOML subset cases are written in: `[[case]]` headers, `key =
@@ -404,7 +410,11 @@ fn case_of(line: usize, table: Json) -> Result<Case, String> {
             None => Ok(()),
         }
     };
-    only(&table, "case", &["name", "request", "expect", "save"])?;
+    only(
+        &table,
+        "case",
+        &["name", "request", "job", "expect", "save"],
+    )?;
     let text = |value: Option<&Json>, what: &str| -> Result<String, String> {
         match value {
             Some(Json::Str(s)) => Ok(s.clone()),
@@ -412,7 +422,21 @@ fn case_of(line: usize, table: Json) -> Result<Case, String> {
         }
     };
     let name = text(table.get("name"), "name")?;
-    let request = table.get("request").ok_or("a case needs `request`")?;
+    let job = match (table.get("job"), table.get("request")) {
+        (Some(job), None) => Some(text(Some(job), "job")?),
+        (Some(_), Some(_)) => return Err("a case has `request` or `job`, not both".into()),
+        (None, _) => None,
+    };
+    let empty = Json::Obj(vec![
+        ("method".into(), Json::Str("POST".into())),
+        ("path".into(), Json::Str("/".into())),
+    ]);
+    let request = match &job {
+        Some(_) => &empty,
+        None => table
+            .get("request")
+            .ok_or("a case needs `request` (or `job`)")?,
+    };
     only(
         request,
         "request",
@@ -492,7 +516,19 @@ fn case_of(line: usize, table: Json) -> Result<Case, String> {
         Some(_) => return Err("`save` is a table: `save = { token = \"token\" }`".into()),
     };
     let expect = table.get("expect").ok_or("a case needs `expect`")?;
-    only(expect, "expect", &["status", "body"])?;
+    only(expect, "expect", &["status", "body", "mails"])?;
+    let expect_mails = match expect.get("mails") {
+        None => None,
+        Some(Json::Arr(mails)) => {
+            for mail in mails {
+                only(mail, "expect.mails[]", &["to", "subject", "text"])?;
+            }
+            Some(mails.clone())
+        }
+        Some(_) => {
+            return Err("`expect.mails` is a list: `mails = [{ to = \"ada@example.com\", subject = \"Hello\" }]`".into());
+        }
+    };
     let status = match expect.get("status") {
         Some(Json::Int(n)) => n
             .parse::<u16>()
@@ -513,6 +549,8 @@ fn case_of(line: usize, table: Json) -> Result<Case, String> {
         token,
         save,
         files,
+        job,
+        expect_mails,
     })
 }
 
@@ -700,22 +738,134 @@ pub fn run_http_cases(
         *crate::dev::UPLOADS_DIR
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(uploads.clone());
+        // And mail to an outbox of their own: `expect.mails` reads it.
+        let outbox = uploads.with_extension("outbox");
+        *crate::dev::OUTBOX_DIR
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(outbox.clone());
         if let Err(mut e) = crate::dev::open_database(&loaded, &target) {
             problems.append(&mut e);
             cleanup();
             continue;
         }
         let mut saved = std::collections::BTreeMap::new();
+        let mut read = BTreeSet::new();
         for case in cases {
-            results.push(run_case(&loaded, &case, &file, &mut saved));
+            let mut result = run_case(&loaded, &case, &file, &mut saved);
+            let mails = new_mails(&outbox, &mut read);
+            if result.failure.is_none()
+                && let Some(expected) = &case.expect_mails
+            {
+                result.failure = mails_mismatch(expected, &mails);
+            }
+            results.push(result);
         }
         let _ = std::fs::remove_dir_all(&uploads);
+        let _ = std::fs::remove_dir_all(&outbox);
         cleanup();
     }
     if !problems.is_empty() {
         return Err(problems);
     }
     Ok((results.clone(), coverage(app, modules, &results)))
+}
+
+/// A sent message as a test sees it: (to, subject, text).
+type Mail = (String, String, String);
+
+fn base64_decode(text: &str) -> Vec<u8> {
+    let value = |c: u8| match c {
+        b'A'..=b'Z' => Some(c - b'A'),
+        b'a'..=b'z' => Some(c - b'a' + 26),
+        b'0'..=b'9' => Some(c - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    };
+    let digits: Vec<u8> = text.bytes().filter_map(value).collect();
+    let mut out = Vec::new();
+    for chunk in digits.chunks(4) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, d)| n | (u32::from(*d) << (18 - 6 * i)));
+        for i in 0..chunk.len().saturating_sub(1) {
+            out.push((n >> (16 - 8 * i)) as u8);
+        }
+    }
+    out
+}
+
+/// The messages written to the outbox since the last look, oldest first.
+fn new_mails(outbox: &Path, read: &mut BTreeSet<String>) -> Vec<Mail> {
+    let mut names: Vec<String> = std::fs::read_dir(outbox)
+        .map(|d| {
+            d.filter_map(Result::ok)
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.ends_with(".eml"))
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    let mut mails = Vec::new();
+    for name in names {
+        if !read.insert(name.clone()) {
+            continue;
+        }
+        let Ok(content) = std::fs::read_to_string(outbox.join(&name)) else {
+            continue;
+        };
+        let (head, body) = content.split_once("\r\n\r\n").unwrap_or((&content, ""));
+        let header = |key: &str| {
+            head.split("\r\n")
+                .find_map(|l| l.strip_prefix(key))
+                .unwrap_or("")
+                .to_owned()
+        };
+        let subject = header("Subject: ");
+        let subject = subject
+            .strip_prefix("=?UTF-8?B?")
+            .and_then(|s| s.strip_suffix("?="))
+            .map(|b| String::from_utf8_lossy(&base64_decode(b)).into_owned())
+            .unwrap_or(subject);
+        let text = String::from_utf8_lossy(&base64_decode(body)).replace("\r\n", "\n");
+        mails.push((header("X-Irq-Envelope-To: "), subject, text));
+    }
+    mails
+}
+
+/// How the mail a case sent differs from `expect.mails`, if it does.
+fn mails_mismatch(expected: &[Json], sent: &[Mail]) -> Option<String> {
+    if expected.len() != sent.len() {
+        return Some(format!(
+            "expected {} mail(s), the case sent {}: {:?}",
+            expected.len(),
+            sent.len(),
+            sent.iter()
+                .map(|(to, subject, _)| format!("{to}: {subject}"))
+                .collect::<Vec<_>>()
+        ));
+    }
+    for (i, (want, (to, subject, text))) in expected.iter().zip(sent).enumerate() {
+        let field = |key: &str| match want.get(key) {
+            Some(Json::Str(v)) => Some(v.clone()),
+            _ => None,
+        };
+        if let Some(want) = field("to").filter(|w| w != to) {
+            return Some(format!("mails[{i}].to: expected {want:?}, got {to:?}"));
+        }
+        if let Some(want) = field("subject").filter(|w| w != subject) {
+            return Some(format!(
+                "mails[{i}].subject: expected {want:?}, got {subject:?}"
+            ));
+        }
+        if let Some(want) = field("text").filter(|w| !text.contains(w.as_str())) {
+            return Some(format!(
+                "mails[{i}].text does not contain {want:?}: {text:?}"
+            ));
+        }
+    }
+    None
 }
 
 /// `text` with each `{name}` replaced by a saved value.
@@ -773,6 +923,14 @@ fn run_case(
             .to_ascii_lowercase(),
         None => "application/json".to_owned(),
     };
+    // A job: run once, as the server's scheduler runs it.
+    if let Some(job) = &case.job {
+        let response = match crate::dev::run_job(loaded, job) {
+            Ok(()) => __RtResponse::json(200, "{}".into()),
+            Err(why) => __RtResponse::error(500, &why, None),
+        };
+        return finish(case, file, saved, response, Some(format!("job {job}")));
+    }
     // A form with files: its files go through the same checks as on a server.
     let (body, media) = if case.files.is_empty() {
         (body, media)
@@ -824,7 +982,7 @@ fn run_case(
         &router,
     );
     // Saves of this request's files happen only when it succeeded.
-    crate::http_runtime::__rt_uploads_done(response.status < 400);
+    crate::http_runtime::__rt_request_done(response.status < 400);
     let which = answered.into_inner().unwrap_or_else(|e| e.into_inner());
     let route_label = which.map(|i| {
         let r = &loaded.app.routes[i];

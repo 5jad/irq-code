@@ -360,6 +360,7 @@ dependencies = [
  "irq-verify",
  "irq-web",
  "postgres",
+ "rusqlite",
  "serde_json",
 ]
 
@@ -465,9 +466,11 @@ dependencies = [
  "irq-parser",
  "postgres",
  "rusqlite",
+ "rustls",
  "sha2",
  "tokio-postgres-rustls",
  "ureq",
+ "webpki-roots",
 ]
 
 [[package]]

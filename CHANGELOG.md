@@ -5,6 +5,18 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **Mail:** `send_mail(mail, to, subject, text)` with the `Mail` capability. One plain
+  address per call, no header can be injected, and mail is written to the outbox only
+  when the request succeeds. A sender thread delivers the outbox by SMTP over TLS
+  (`[mail] smtp`, user and password from environment variables named in irq.toml), with
+  retries and `sent/`/`failed/` folders; without `smtp`, mail stays in the outbox.
+  `tests.http.toml` checks mail with `expect.mails`; `irq web audit` lists routes that
+  send mail.
+- **Jobs:** `[jobs.<name>] run = "feature.function" every = "1h"` runs a service function
+  on a schedule, in one transaction, never overlapping itself, in both servers.
+  `irq web job <app> <name>` runs one once; a test case runs one with `job = "name"`.
+  `examples/web/photos` mails on upload and sends a daily report.
+
 - **File uploads and downloads:** a `Payload` field of type `Upload` takes a file from a
   `multipart/form-data` form; `save_upload`, `download`, `delete_upload` and
   `upload_name`/`upload_type`/`upload_size` work with the `Uploads` capability. A file's

@@ -194,6 +194,8 @@
 - [x] `db: fresh` داخل `test`: قاعدة جديدة بالـmigrations لكل اختبار (SQLite وPostgreSQL)، تُحذف بعده.
 - [x] ملفات `static/` (CSS، وJS، وصور، وخطوط) مع `stylesheet()` و`script()`: مسار حرفي لملف موجود، و`ETag`/`304`، ومضمّنة بالخادم المبني، وبلا كود inline.
 - [x] رفع الملفات وتنزيلها: `Upload` و`Uploads` و`Download`، والنوع من المحتوى لا من الاسم، والحفظ فقط إذا نجح الطلب، وحد للحجم، واختبارات `files`.
+- [x] البريد: `send_mail` و`Mail`، وصندوق صادر يُكتب فقط إذا نجح الطلب، وإرسال SMTP عبر TLS مع إعادة المحاولة، و`expect.mails` بالاختبارات.
+- [x] المهام المجدولة: `[jobs.<name>]`، بنفس transaction الطلب، وبالخادمين، و`irq web job`، و`job = "..."` بالاختبارات.
 - [x] W6: صفحات HTML (`Html` آمن بالبناء، ونماذج، و`Redirect`، وكوكي جلسات مع حماية CSRF).
 - [x] W4.1: `auth:` إجباري، و`CurrentUser`، وجلسات bearer، وArgon2، و401/403 بنفس الطريقة بكل مكان.
 - [x] W4.2a: `irq web audit`، و`irq web openapi`.

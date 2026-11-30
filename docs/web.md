@@ -142,7 +142,7 @@ A route's parameters must use these names and types, in this order:
 | `query: Query` | `?a=1&b=x`; fields are `str`, `bool`, integers or `opt` of one (missing = `none`) | `400` with `"field"`; unknown and repeated keys are rejected |
 | `payload: Payload` | the JSON body, decoded strictly ([guide §13](guide.md#13-strings-and-json)) | `415` without `Content-Type: application/json`; `400` with the `"field"` where decoding stopped, such as `items[1].quantity` |
 | `user: CurrentUser` | the session of the request (`auth: user` or `role(...)` only) | `401`/`403` before anything else ([below](#who-may-call-a-route)) |
-| `clock: Clock`, `env: Env`, `secrets: Secrets`, `http: Http`, `uploads: Uploads`, `db: Db` | granted by the server | — |
+| `clock: Clock`, `env: Env`, `secrets: Secrets`, `http: Http`, `uploads: Uploads`, `mail: Mail`, `db: Db` | granted by the server | — |
 
 (`body` is reserved by the language for the `body:` section, hence `payload`.)
 
@@ -645,6 +645,97 @@ expect = { status = 200, body = { type = "image/png" } }
 The paths are relative to the app. The files go through the same checks as on a
 server, into a folder of the test run's own.
 
+## Mail
+
+A route or a job that takes `mail: Mail` sends plain-text mail:
+
+```text
+# Keeps the photo and tells its owner.
+pub fn add(db: Db, mail: Mail, owner: i64, t: str) -> Photo | err(NotFound, InvalidMail, DbError)
+  reads: db
+  writes: db, mail
+  body:
+    ...
+    let who: accounts.Account = try accounts.account(db, owner)
+    try send_mail(mail, who.email, "Photo received", "Your photo \"" + t + "\" is saved.")
+```
+
+`send_mail(mail, to, subject, text)` declares `writes: mail` and fails with `InvalidMail`
+when:
+
+- `to` is not one plain address: exactly one `@` with text on both sides, at most 254
+  characters, and no spaces, line breaks, `<>`, `,` or `;`. One call never reaches a
+  second recipient, and no header can be added;
+- the subject is empty, longer than 200 characters, or holds a control character;
+- the text is longer than 100 000 characters or holds a control character other than a
+  tab or a line break.
+
+**Mail leaves only when the request succeeds**, like a database transaction: a request
+that ends in an error or a trap sends nothing. Each message is written to the outbox
+(`[mail] outbox`, `data/outbox` by default), one `.eml` file each. The subject and the
+text are encoded, so what a user typed cannot become a header.
+
+The server sends the outbox by SMTP when irq.toml says how:
+
+```toml
+[mail]
+from = "Photos <noreply@photos.example>"
+smtp = "smtp.example.com:465"       # TLS on connect, checked against the usual roots
+user_secret = "SMTP_USER"           # names of environment variables, never the values
+password_secret = "SMTP_PASSWORD"
+```
+
+- Without `smtp`, mail stays in the outbox, to be read. That is what you want while
+  developing.
+- `smtp` to `localhost:PORT` is sent without TLS, for a local mail catcher; any other host
+  needs TLS.
+- A message that is sent moves to `sent/`. One that fails is tried again after 1, 2, 4, ...
+  minutes, and moves to `failed/` after 8 tries. The log names the file and the kind of
+  failure, never an address or a password.
+- An app that sends mail must set `from`.
+
+In `tests.http.toml`, mail goes to an outbox of the test run's own, and a case checks
+what it sent:
+
+```toml
+expect = { status = 200, mails = [{ to = "ada@example.com", subject = "Photo received", text = "is saved" }] }
+```
+
+`mails = []` checks that the case sent nothing; `text` is a part of the message.
+
+## Jobs: work on a schedule
+
+A job is a `pub fn` of a feature's `service.irq` that the server runs every so often:
+
+```toml
+[jobs.report]
+run = "photos.report"
+every = "1d"          # "30s", "5m", "1h" or "1d": from 10 seconds to 30 days
+```
+
+```text
+# Every user hears how many photos they keep.
+pub fn report(mail: Mail, db: Db) -> () | err(InvalidMail, DbError)
+  reads: db
+  writes: mail
+  body:
+    ...
+```
+
+- A job takes only what the server grants, by these names and in this order:
+  `clock: Clock`, `env: Env`, `secrets: Secrets`, `http: Http`, `uploads: Uploads`,
+  `mail: Mail`, `db: Db`. It returns `()`, or `() | err(...)`.
+- It runs like a request: in one database transaction, rolled back on an error or a
+  trap. Its files and mail are kept only when it succeeds.
+- Each job runs `every` after its last run ended (the first time, `every` after the
+  server started), so a job never overlaps itself. Every run logs one line:
+  `{"job":"report","status":"ok","ms":12}`, or `"status":"failed"` with `why`.
+- `irq web dev` runs jobs too, and follows changes to `[jobs]`.
+- `irq web job <app> <name> [--db FILE]` runs a job once now. Use it from cron when a
+  server is not running all the time; its mail waits in the outbox.
+- A case in `tests.http.toml` runs a job with `job = "report"` instead of `request`. It
+  answers `200` when the job succeeds, and `500` with `{"error": ...}` when it fails.
+
 ## Calling other services: `Http`
 
 ```toml
@@ -708,6 +799,7 @@ file and line:
 | review | `trusted_html` | text sent as HTML without escaping: it must never contain anything a user wrote |
 | review | `calls_network` | a route calls another service: check what it sends, and to which host |
 | review | `reads_secret` | a route reads a secret: check that its value never reaches a response or a log |
+| review / info | `sends_mail` | a route sends mail: who receives it (review when anyone may call it: it could mail strangers) |
 | review / info | `accepts_files` | a route takes files: who may send them (review when anyone may), and whether anything deletes them |
 | review | `row_chosen_by_url` | a route with `[id]` reads or changes a row with a single `WHERE` condition. If rows belong to users, add the owner (`AND owner = ?`) |
 
@@ -805,5 +897,4 @@ cors = ["https://app.example"]
 
 | Missing | Phase |
 | --- | --- |
-| sending email, background jobs | after 1.0 |
 | keep-alive, TLS, HTTP/2 | after 1.0 (use a reverse proxy) |

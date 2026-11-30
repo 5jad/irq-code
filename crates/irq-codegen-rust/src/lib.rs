@@ -119,6 +119,13 @@ pub fn needs_database(modules: &[Module]) -> bool {
 const DB_RUNTIME: &str = r#"
 #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct IrqDb;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct IrqHttp;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct IrqMail;
+
+/// Queues a message for this request (see http_runtime.rs).
+#[allow(dead_code)]
+fn __rt_irq_send_mail(to: &str, subject: &str, text: &str) -> Result<(), IrqError> {
+    if __rt_mail_send(to, subject, text) { Ok(()) } else { Err(IrqError::InvalidMail) }
+}
 
 /// Who sent the request: built by the server from the session, never by IRQ code.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -790,7 +797,7 @@ type DbIds = Option<BTreeSet<String>>;
 fn uses_db(modules: &[&Module]) -> DbIds {
     let native = |f: &irq_hir::Function| {
         let mut found = f.parameters.iter().any(
-            |(_, t)| matches!(t, Type::Cap(c) if c == "Db" || c == "CurrentUser" || c == "Http"),
+            |(_, t)| matches!(t, Type::Cap(c) if c == "Db" || c == "CurrentUser" || c == "Http" || c == "Mail"),
         );
         irq_hir::visit_expressions(f, &mut |e| {
             if let ExpressionKind::Intrinsic { name, .. } = &e.kind
@@ -1926,6 +1933,12 @@ fn emit_intrinsic(name: &str, args: &[Expression], ty: &Type) -> Result<String, 
         "save_upload" => format!("__rt_upload_save({})", emit_borrow(&args[1])?),
         "download" => format!("__rt_irq_download({})", emit_borrow(&args[1])?),
         "delete_upload" => format!("__rt_irq_delete_upload({})", emit_borrow(&args[1])?),
+        "send_mail" => format!(
+            "__rt_irq_send_mail({}, {}, {})",
+            emit_borrow(&args[1])?,
+            emit_borrow(&args[2])?,
+            emit_borrow(&args[3])?
+        ),
         "script" => format!("__rt_html_script({})", emit_borrow(&args[0])?),
         "fragment" => format!("({}).concat()", emit_borrow(&args[0])?),
         "page" => format!(

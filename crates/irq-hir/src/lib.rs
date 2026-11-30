@@ -59,7 +59,7 @@ impl Type {
             "Download" => Ok(Self::Download),
             "Dir" => Ok(Self::Dir),
             "Stdout" | "Stderr" | "Stdin" | "Env" | "Clock" | "Db" | "CurrentUser" | "Secrets"
-            | "Http" | "Uploads" => Ok(Self::Cap(name.to_owned())),
+            | "Http" | "Uploads" | "Mail" => Ok(Self::Cap(name.to_owned())),
             other if irq_ast::map_types(other).is_some() => {
                 let (key, value) = irq_ast::map_types(other).unwrap_or_default();
                 Ok(Self::Map(
@@ -921,6 +921,7 @@ fn lower_expr(
                     ("sign_in", 1) => Some(Type::Str),
                     ("save_upload", 1) => Some(Type::Upload),
                     ("download" | "delete_upload", 1) => Some(Type::Str),
+                    ("send_mail", _) => Some(Type::Str),
                     ("element", 2) | ("page", 1) => Some(Type::List(Box::new(Type::Html))),
                     ("start_session", 2) => Some(Type::List(Box::new(Type::Str))),
                     ("put", 2) => map_value.clone(),
@@ -954,7 +955,7 @@ fn lower_expr(
                 "upload_name" | "upload_type" | "save_upload" => Type::Str,
                 "upload_size" => Type::U64,
                 "download" => Type::Download,
-                "delete_upload" => Type::Unit,
+                "delete_upload" | "send_mail" => Type::Unit,
                 "redirect" | "sign_in" | "sign_out" => Type::Redirect,
                 "lookup" => Type::Opt(Box::new(
                     map_value.ok_or_else(|| LowerError("`lookup` needs a map".into()))?,
@@ -1224,7 +1225,7 @@ fn expression_type(
                 "upload_name" | "upload_type" | "save_upload" => Type::Str,
                 "upload_size" => Type::U64,
                 "download" => Type::Download,
-                "delete_upload" => Type::Unit,
+                "delete_upload" | "send_mail" => Type::Unit,
                 "redirect" | "sign_in" | "sign_out" => Type::Redirect,
                 "lookup" | "keys" | "values" => {
                     match expression_type(&arguments[0], locals, signatures)? {

@@ -3,6 +3,8 @@ pub fn status(error: Error) -> u32
     match error:
       DbError:
         return 500
+      InvalidMail:
+        return 500
       InvalidTitle:
         return 400
       NotFound:

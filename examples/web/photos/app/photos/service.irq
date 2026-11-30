@@ -1,3 +1,5 @@
+use accounts
+
 pub fn mine(db: Db, owner: i64) -> list<Photo> | err(DbError)
   reads: db
   body:
@@ -10,13 +12,41 @@ pub fn find(db: Db, id: i64) -> Photo | err(NotFound, DbError)
     let found: Photo = try query_one(db, "SELECT id, title, file, name, type, size FROM photos WHERE id = ?", [id])
     return ok(found)
 
-# Keeps the file and records it. Both happen only if the request succeeds.
-pub fn add(db: Db, uploads: Uploads, owner: i64, t: str, f: Upload) -> Photo | err(DbError)
-  writes: db, uploads
+struct Count
+  n: i64
+
+# Keeps the file, records it and tells the owner by mail. All of it happens
+# only if the request succeeds.
+pub fn add(db: Db, uploads: Uploads, mail: Mail, owner: i64, t: str, f: Upload) -> Photo | err(NotFound, InvalidMail, DbError)
+  reads: db
+  writes: db, uploads, mail
   body:
     let file: str = save_upload(uploads, f)
     let id: i64 = try insert(db, "INSERT INTO photos (owner, title, file, name, type, size) VALUES (?, ?, ?, ?, ?, ?)", [owner, t, file, upload_name(f), upload_type(f), upload_size(f)])
+    let who: accounts.Account = try accounts.account(db, owner)
+    try send_mail(mail, who.email, "Photo received", "Your photo \"" + t + "\" is saved.")
     return ok(Photo(id: id, title: t, file: file, name: upload_name(f), type: upload_type(f), size: upload_size(f)))
+
+# The `report` job (irq.toml): every user hears how many photos they keep.
+pub fn report(mail: Mail, db: Db) -> () | err(InvalidMail, DbError)
+  reads: db
+  writes: mail
+  body:
+    let people: list<accounts.Account> = try accounts.everyone(db)
+    for who in people:
+      let kept: Count = try query_one_count(db, who.id)
+      try send_mail(mail, who.email, "Your photos", "You keep " + to_str(kept.n) + " photo(s).")
+    return ok(())
+
+fn query_one_count(db: Db, owner: i64) -> Count | err(DbError)
+  reads: db
+  body:
+    let found: opt<Count> = try query_opt(db, "SELECT COUNT(*) AS n FROM photos WHERE owner = ?", [owner])
+    match found:
+      some(c):
+        return ok(c)
+      none:
+        return ok(Count(n: 0))
 
 # Only the owner removes a photo; another user's photo is not found.
 pub fn remove_photo(db: Db, uploads: Uploads, owner: i64, id: i64) -> () | err(NotFound, DbError)

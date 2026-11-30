@@ -25,3 +25,4 @@ irq-web = { path = "../irq-web" }
 [dev-dependencies]
 serde_json.workspace = true
 postgres.workspace = true
+rusqlite.workspace = true

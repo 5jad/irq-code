@@ -1,0 +1,11 @@
+X-Irq-Envelope-To: ada@example.com
+From: Photos <noreply@photos.example>
+To: ada@example.com
+Subject: =?UTF-8?B?UGhvdG8gcmVjZWl2ZWQ=?=
+Date: Mon, 30 Nov 2026 04:40:52 +0000
+Message-ID: <e6b67ce47f4d1231ee157bba75cf6b85@photos.example>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: base64
+
+WW91ciBwaG90byAiU3Vuc2V0IiBpcyBzYXZlZC4=

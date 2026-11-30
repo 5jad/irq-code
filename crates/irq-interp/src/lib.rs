@@ -847,6 +847,11 @@ impl<'m, 'h> Machine<'m, 'h> {
             "save_upload" | "download" | "delete_upload" => {
                 vec![DbValue::Text(text(&values[1]))]
             }
+            "send_mail" => vec![
+                DbValue::Text(text(&values[1])),
+                DbValue::Text(text(&values[2])),
+                DbValue::Text(text(&values[3])),
+            ],
             "http_post" => vec![
                 DbValue::Text(text(&values[1])),
                 DbValue::Text(text(&values[2])),
@@ -862,6 +867,7 @@ impl<'m, 'h> Machine<'m, 'h> {
             "start_session" | "end_session" => Some("DbError"),
             "http_get" | "http_post" => Some("HttpError"),
             "download" | "delete_upload" => Some("NotFound"),
+            "send_mail" => Some("InvalidMail"),
             _ => None,
         };
         Some(match host.native(name, &args) {

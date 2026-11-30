@@ -147,6 +147,34 @@ pub struct WebApp {
     pub statics: Vec<statics::StaticFile>,
     /// `[uploads]`: where files sent with forms are kept, and which.
     pub uploads: UploadSettings,
+    /// `[mail]`: who sends, where messages wait, and how they leave.
+    pub mail: MailSettings,
+    /// `[jobs.<name>]`: functions the server runs on a schedule.
+    pub jobs: Vec<Job>,
+}
+
+/// `[mail]` in irq.toml.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MailSettings {
+    /// `from = "Shop <noreply@shop.example>"`; needed by an app that sends mail.
+    pub from: Option<String>,
+    /// The outbox folder (relative like `[database] path`): `data/outbox`.
+    pub outbox: String,
+    /// `smtp = "smtp.example.com:465"`; without it mail stays in the outbox.
+    pub smtp: Option<String>,
+    /// Names of the environment variables with the SMTP user and password.
+    pub user_secret: Option<String>,
+    pub password_secret: Option<String>,
+}
+
+/// One `[jobs.<name>]`: `run` names a public function of a feature's service
+/// (`feature.function`), run every `every` seconds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Job {
+    pub name: String,
+    pub feature: String,
+    pub function: String,
+    pub every_seconds: u64,
 }
 
 /// `[uploads]` in irq.toml.
@@ -203,6 +231,8 @@ struct Manifest {
     http: Vec<String>,
     postgres: Option<String>,
     uploads: UploadSettings,
+    mail: MailSettings,
+    jobs: Vec<Job>,
 }
 
 /// `[web]` settings past the port. The defaults are the safe ones; `irq web
@@ -271,6 +301,25 @@ fn parse_manifest(text: &str) -> Result<Manifest, String> {
     let mut web = WebSettings::default();
     let mut http: Vec<String> = Vec::new();
     let mut uploads = UploadSettings::default();
+    let mut mail = MailSettings {
+        outbox: "data/outbox".into(),
+        ..MailSettings::default()
+    };
+    let mut jobs: Vec<Job> = Vec::new();
+    let quoted = |value: &str| -> Option<String> {
+        value
+            .strip_prefix('"')
+            .and_then(|v| v.strip_suffix('"'))
+            .filter(|v| !v.contains('"') && !v.contains('\\'))
+            .map(str::to_owned)
+    };
+    let variable = |value: &str| -> Option<String> {
+        quoted(value).filter(|v| {
+            v.starts_with(|c: char| c.is_ascii_uppercase())
+                && v.chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+        })
+    };
     let number = |value: &str, key: &str, low: u64, high: u64| -> Result<u64, String> {
         value
             .parse::<u64>()
@@ -284,11 +333,31 @@ fn parse_manifest(text: &str) -> Result<Manifest, String> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if let Some(t) = ["package", "web", "database", "secrets", "http", "uploads"]
-            .into_iter()
-            .find(|t| line == format!("[{t}]"))
+        if let Some(t) = [
+            "package", "web", "database", "secrets", "http", "uploads", "mail",
+        ]
+        .into_iter()
+        .find(|t| line == format!("[{t}]"))
         {
             table = t;
+            continue;
+        }
+        if let Some(name) = line
+            .strip_prefix("[jobs.")
+            .and_then(|r| r.strip_suffix(']'))
+        {
+            if !is_ident(name) || jobs.iter().any(|j| j.name == name) {
+                return Err(format!(
+                    "irq.toml line {at}: [jobs.{name}]: a job's name is snake_case and used once"
+                ));
+            }
+            jobs.push(Job {
+                name: name.to_owned(),
+                feature: String::new(),
+                function: String::new(),
+                every_seconds: 0,
+            });
+            table = "job";
             continue;
         }
         let Some((key, value)) = line.split_once('=') else {
@@ -385,6 +454,81 @@ fn parse_manifest(text: &str) -> Result<Manifest, String> {
                 }
                 http = hosts.iter().map(|h| h.to_ascii_lowercase()).collect();
             }
+            ("mail", "from") => {
+                let from = quoted(value).filter(|f| {
+                    let address = match (f.rfind('<'), f.rfind('>')) {
+                        (Some(o), Some(c)) if o < c && c == f.len() - 1 => &f[o + 1..c],
+                        _ => f.as_str(),
+                    };
+                    http_runtime::__rt_mail_address_ok(address) && !f.chars().any(char::is_control)
+                });
+                mail.from = Some(from.ok_or_else(|| {
+                    format!("irq.toml line {at}: `from` is an address: \"noreply@shop.example\" or \"Shop <noreply@shop.example>\"")
+                })?);
+            }
+            ("mail", "outbox") => {
+                mail.outbox = quoted(value).filter(|v| !v.is_empty()).ok_or_else(|| {
+                    format!("irq.toml line {at}: `outbox` must be a quoted folder path")
+                })?;
+            }
+            ("mail", "smtp") => {
+                let server = quoted(value)
+                    .filter(|v| {
+                        v.rsplit_once(':').is_some_and(|(host, port)| {
+                            !host.is_empty()
+                                && port.parse::<u16>().is_ok_and(|p| p > 0)
+                                && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+                        })
+                    })
+                    .ok_or_else(|| {
+                        format!("irq.toml line {at}: `smtp` is a host and port, such as \"smtp.example.com:465\" (TLS) or \"localhost:1025\"")
+                    })?;
+                mail.smtp = Some(server);
+            }
+            ("mail", "user_secret") | ("mail", "password_secret") => {
+                let name = variable(value).ok_or_else(|| {
+                    format!("irq.toml line {at}: `{key}` names an environment variable, such as \"SMTP_USER\" (never the value)")
+                })?;
+                if key == "user_secret" {
+                    mail.user_secret = Some(name);
+                } else {
+                    mail.password_secret = Some(name);
+                }
+            }
+            ("job", "run") => {
+                let target = quoted(value)
+                    .and_then(|v| {
+                        let (f, function) = v.split_once('.')?;
+                        (is_ident(f) && is_ident(function)).then(|| (f.to_owned(), function.to_owned()))
+                    })
+                    .ok_or_else(|| {
+                        format!("irq.toml line {at}: `run` names a public function of a feature's service: \"photos.cleanup\"")
+                    })?;
+                let job = jobs.last_mut().expect("a [jobs.x] table is open");
+                job.feature = target.0;
+                job.function = target.1;
+            }
+            ("job", "every") => {
+                let text = quoted(value).unwrap_or_default();
+                let (n, unit) = text.split_at(
+                    text.find(|c: char| !c.is_ascii_digit())
+                        .unwrap_or(text.len()),
+                );
+                let seconds = n.parse::<u64>().ok().and_then(|n| {
+                    let factor = match unit {
+                        "s" => 1,
+                        "m" => 60,
+                        "h" => 3_600,
+                        "d" => 86_400,
+                        _ => return None,
+                    };
+                    n.checked_mul(factor)
+                });
+                let job = jobs.last_mut().expect("a [jobs.x] table is open");
+                job.every_seconds = seconds.filter(|s| (10..=30 * 86_400).contains(s)).ok_or_else(|| {
+                    format!("irq.toml line {at}: `every` is a time such as \"30s\", \"5m\", \"1h\" or \"1d\", from 10 seconds to 30 days")
+                })?;
+            }
             ("uploads", "dir") => {
                 uploads.dir = value
                     .strip_prefix('"')
@@ -451,6 +595,22 @@ fn parse_manifest(text: &str) -> Result<Manifest, String> {
             }
         }
     }
+    if mail.user_secret.is_some() != mail.password_secret.is_some() {
+        return Err(
+            "irq.toml: [mail] needs both `user_secret` and `password_secret`, or neither".into(),
+        );
+    }
+    if mail.smtp.is_some() && mail.from.is_none() {
+        return Err("irq.toml: [mail] `smtp` needs `from`".into());
+    }
+    for job in &jobs {
+        if job.function.is_empty() || job.every_seconds == 0 {
+            return Err(format!(
+                "irq.toml: [jobs.{}] needs `run = \"feature.function\"` and `every = \"1h\"`",
+                job.name
+            ));
+        }
+    }
     let postgres = match (postgres, url_secret) {
         (None, None) => None,
         (Some(_), Some(secret)) if database.is_none() => Some(secret),
@@ -481,6 +641,8 @@ fn parse_manifest(text: &str) -> Result<Manifest, String> {
         http,
         postgres,
         uploads,
+        mail,
+        jobs,
     })
 }
 
@@ -665,6 +827,8 @@ pub fn load(root: &Path) -> Result<WebApp, Vec<WebDiagnostic>> {
         http,
         postgres,
         uploads,
+        mail,
+        jobs,
     } = parse_manifest(&manifest)
         .map_err(|m| vec![WebDiagnostic::web(Some("irq.toml".into()), None, m)])?;
     let app_dir = Path::new("app");
@@ -797,6 +961,8 @@ pub fn load(root: &Path) -> Result<WebApp, Vec<WebDiagnostic>> {
         postgres,
         statics,
         uploads,
+        mail,
+        jobs,
     };
     // Every SQL literal, prepared against the schema the migrations build.
     let schema = database::build_schema(&app.migrations)?;
@@ -808,11 +974,131 @@ pub fn load(root: &Path) -> Result<WebApp, Vec<WebDiagnostic>> {
     problems.extend(check_secrets(&app, &modules));
     problems.extend(check_hosts(&app, &modules));
     problems.extend(statics::check_references(&app, &modules));
+    problems.extend(check_mail_and_jobs(&app, &modules));
     if problems.is_empty() {
         Ok(app)
     } else {
         Err(problems)
     }
+}
+
+/// Whether the app sends mail: some function takes `Mail` or calls `send_mail`.
+pub fn needs_mail(modules: &[irq_hir::Module]) -> bool {
+    modules.iter().any(|m| {
+        m.functions.iter().any(|f| {
+            let mut found = f
+                .parameters
+                .iter()
+                .any(|(_, t)| *t == irq_hir::Type::Cap("Mail".into()));
+            irq_hir::visit_expressions(f, &mut |e| {
+                if let irq_hir::ExpressionKind::Intrinsic { name, .. } = &e.kind
+                    && name == "send_mail"
+                {
+                    found = true;
+                }
+            });
+            found
+        })
+    })
+}
+
+/// The capabilities a job may take, by parameter name, in this order.
+pub const JOB_INPUTS: &[(&str, &str)] = &[
+    ("clock", "Clock"),
+    ("env", "Env"),
+    ("secrets", "Secrets"),
+    ("http", "Http"),
+    ("uploads", "Uploads"),
+    ("mail", "Mail"),
+    ("db", "Db"),
+];
+
+/// The function a job runs, if `[jobs.x] run` names one.
+pub fn job_function<'a>(app: &'a WebApp, job: &Job) -> Option<&'a irq_ast::Function> {
+    app.features
+        .iter()
+        .find(|f| f.name == job.feature)?
+        .module
+        .functions
+        .iter()
+        .find(|f| f.name == job.function)
+}
+
+/// `[mail] from` for an app that sends mail; each job runs a public service
+/// function that takes only capabilities, in order, and returns `()`.
+fn check_mail_and_jobs(app: &WebApp, modules: &[irq_hir::Module]) -> Vec<WebDiagnostic> {
+    let mut problems = Vec::new();
+    let manifest = || Some(PathBuf::from("irq.toml"));
+    if needs_mail(modules) && app.mail.from.is_none() {
+        problems.push(WebDiagnostic::web(
+            manifest(),
+            None,
+            "the app sends mail: say who from in irq.toml, [mail] from = \"noreply@app.example\""
+                .into(),
+        ));
+    }
+    for job in &app.jobs {
+        let at = format!(
+            "[jobs.{}] run = \"{}.{}\"",
+            job.name, job.feature, job.function
+        );
+        let Some(feature) = app.features.iter().find(|f| f.name == job.feature) else {
+            problems.push(WebDiagnostic::web(
+                manifest(),
+                None,
+                format!("{at}: there is no feature `{}`", job.feature),
+            ));
+            continue;
+        };
+        let service = Path::new("app").join(&feature.name).join("service.irq");
+        let Some(function) = job_function(app, job)
+            .filter(|f| f.public && feature.origins.get(&f.name) == Some(&service))
+        else {
+            problems.push(WebDiagnostic::web(
+                manifest(),
+                None,
+                format!("{at}: a job runs a `pub fn` of {}", service.display()),
+            ));
+            continue;
+        };
+        let mut last = 0;
+        for p in &function.parameters {
+            match JOB_INPUTS
+                .iter()
+                .position(|(name, ty)| *name == p.name && *ty == p.ty)
+            {
+                Some(rank) if rank >= last => last = rank,
+                _ => {
+                    problems.push(WebDiagnostic::web(
+                        Some(service.clone()),
+                        Some(function.line),
+                        format!(
+                            "`{}` runs as job `{}`: it takes only {} (in that order), which the server grants",
+                            function.name,
+                            job.name,
+                            JOB_INPUTS
+                                .iter()
+                                .map(|(n, t)| format!("`{n}: {t}`"))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                    ));
+                    break;
+                }
+            }
+        }
+        if function.return_type != "()" {
+            problems.push(WebDiagnostic::web(
+                Some(service.clone()),
+                Some(function.line),
+                format!(
+                    "`{}` runs as job `{}`: it returns `()` (or `() | err(...)`): nothing reads a job's result",
+                    function.name, job.name
+                ),
+            ));
+        }
+    }
+    problems
 }
 
 /// The literal start of a URL expression (`"https://api.x/" + id` gives
@@ -1256,7 +1542,7 @@ fn build_feature(
             let mut inputs = Vec::new();
             let order = [
                 "path", "query", "payload", "user", "clock", "env", "secrets", "http", "uploads",
-                "db",
+                "mail", "db",
             ];
             let mut last = 0;
             for p in &f.parameters {
@@ -1309,13 +1595,14 @@ fn build_feature(
                     "secrets" => ("Secrets", Input::Capability("Secrets".into())),
                     "http" => ("Http", Input::Capability("Http".into())),
                     "uploads" => ("Uploads", Input::Capability("Uploads".into())),
+                    "mail" => ("Mail", Input::Capability("Mail".into())),
                     "user" => ("CurrentUser", Input::Capability("CurrentUser".into())),
                     other => {
                         problems.push(WebDiagnostic::web(
                             Some(relative.clone()),
                             Some(f.line),
                             format!(
-                                "`{}` parameter `{other}`: a route takes `path: Path`, `query: Query`, `payload: Payload`, `user: CurrentUser`, `clock: Clock`, `env: Env`, `secrets: Secrets`, `http: Http`, `uploads: Uploads` and `db: Db`, in that order",
+                                "`{}` parameter `{other}`: a route takes `path: Path`, `query: Query`, `payload: Payload`, `user: CurrentUser`, `clock: Clock`, `env: Env`, `secrets: Secrets`, `http: Http`, `uploads: Uploads`, `mail: Mail` and `db: Db`, in that order",
                                 f.name
                             ),
                         ));
@@ -1328,7 +1615,7 @@ fn build_feature(
                         Some(relative.clone()),
                         Some(f.line),
                         format!(
-                            "`{}`: parameters go in the order path, query, payload, user, clock, env, secrets, http, uploads, db",
+                            "`{}`: parameters go in the order path, query, payload, user, clock, env, secrets, http, uploads, mail, db",
                             f.name
                         ),
                     ));
@@ -1696,6 +1983,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mail_and_jobs_settings_are_checked() {
+        let parsed = parse_manifest(
+            "[package]\nname = \"a\"\n[mail]\nfrom = \"Shop <noreply@shop.example>\"\nsmtp = \"smtp.shop.example:465\"\nuser_secret = \"SMTP_USER\"\npassword_secret = \"SMTP_PASSWORD\"\n[jobs.cleanup]\nrun = \"photos.cleanup\"\nevery = \"2h\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            parsed.mail.from.as_deref(),
+            Some("Shop <noreply@shop.example>")
+        );
+        assert_eq!(parsed.mail.smtp.as_deref(), Some("smtp.shop.example:465"));
+        assert_eq!(
+            parsed.jobs,
+            vec![Job {
+                name: "cleanup".into(),
+                feature: "photos".into(),
+                function: "cleanup".into(),
+                every_seconds: 7200,
+            }]
+        );
+        for bad in [
+            "[mail]\nfrom = \"not an address\"",
+            "[mail]\nfrom = \"a@b.c\\r\\nBcc: x@y.z\"",
+            "[mail]\nfrom = \"a@b.c\"\nsmtp = \"smtp.example.com\"",
+            "[mail]\nsmtp = \"smtp.example.com:465\"",
+            "[mail]\nfrom = \"a@b.c\"\nuser_secret = \"SMTP_USER\"",
+            "[mail]\nfrom = \"a@b.c\"\npassword_secret = \"hunter2\"",
+            "[jobs.x]\nrun = \"photos.cleanup\"",
+            "[jobs.x]\nrun = \"photos.cleanup\"\nevery = \"5s\"",
+            "[jobs.x]\nrun = \"photos.cleanup\"\nevery = \"10 minutes\"",
+            "[jobs.x]\nrun = \"cleanup\"\nevery = \"1h\"",
+            "[jobs.Bad]\nrun = \"a.b\"\nevery = \"1h\"",
+        ] {
+            assert!(
+                parse_manifest(&format!("[package]\nname = \"a\"\n{bad}\n")).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
     fn uploads_settings_are_checked() {
         let parsed = parse_manifest(
             "[package]\nname = \"a\"\n[uploads]\ndir = \"files\"\nmax_bytes = 2048\ntypes = [\"image/png\", \"application/pdf\"]\n",
@@ -1734,6 +2061,11 @@ mod tests {
             http: Vec::new(),
             postgres: None,
             uploads: UploadSettings::default(),
+            mail: MailSettings {
+                outbox: "data/outbox".into(),
+                ..MailSettings::default()
+            },
+            jobs: Vec::new(),
         };
         assert_eq!(
             parse_manifest("[package]\nname = \"shop\"\n"),
