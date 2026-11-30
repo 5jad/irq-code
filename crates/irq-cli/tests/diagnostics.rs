@@ -1432,6 +1432,31 @@ fn structured_arguments_are_json_in_both_backends() {
     }
 }
 
+/// Constants read the same compiled and interpreted.
+#[test]
+fn constants_agree_compiled_and_interpreted() {
+    let example = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/limits.irq");
+    for args in [
+        vec!["fits", r#"["a","b","c"]"#],
+        vec!["fits", r#"["a","b","c","d"]"#],
+        vec!["with_tax", "19.99"],
+        vec!["hello", "Ali"],
+    ] {
+        let answer = |command: &str| {
+            let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+                .arg(command)
+                .arg(&example)
+                .args(&args)
+                .output()
+                .unwrap();
+            serde_json::from_slice::<Value>(&output.stdout).unwrap()
+        };
+        let compiled = answer("run");
+        assert_eq!(compiled, answer("interpret"), "{args:?}");
+        assert_eq!(compiled["status"], "ok", "{compiled}");
+    }
+}
+
 /// `match e:` tells errors apart, compiled and interpreted alike, and must name
 /// every error in order.
 #[test]

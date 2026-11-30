@@ -5,6 +5,13 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **Constants:** `const NAME: Type = literal` and `pub const` at the top level, used by
+  name or as `module.NAME` from a module that `use`s it. A constant is a function of
+  the module, so the checker, both backends and project interfaces handle it unchanged.
+- **Formatter:** a comment right above a top-level item stays with it (the blank line goes
+  before the comment), and constants may stand on consecutive lines. A test now keeps
+  every example and benchmark reference in `irq fmt` form.
+
 - **Editors:** `irq lsp` checks a project file with the project's other modules, so
   `use` resolves; definition and hover reach the other files, and a change re-checks
   the open files that use it.

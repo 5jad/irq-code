@@ -83,6 +83,10 @@ pub(crate) fn calls(modules: &[Module], index: usize, function: &str) -> Vec<Str
 }
 
 fn signature(f: &irq_ast::Function) -> String {
+    // A constant (`__const_MAX`) is shown as it is written.
+    if let Some(name) = f.name.strip_prefix("__const_") {
+        return format!("const {name}: {}", f.return_type);
+    }
     let params: Vec<String> = f
         .parameters
         .iter()

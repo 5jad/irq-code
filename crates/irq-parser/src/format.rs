@@ -53,13 +53,24 @@ fn format_checked(source: &str) -> Result<String, ParseError> {
         }
         let indent = " ".repeat(raw.len() - raw.trim_start().len());
         let text = format_line(&source, tokens);
-        // A blank line before each top-level item.
+        // A blank line before each top-level item; constants may stand together.
         let top_level = indent.is_empty()
             && ["fn ", "pub ", "struct ", "enum ", "test "]
                 .iter()
                 .any(|k| text.starts_with(k));
-        if top_level && !previous_blank && !out.is_empty() {
-            out.push(String::new());
+        let is_const = |line: &str| line.starts_with("const ") || line.starts_with("pub const ");
+        let after_const = out.last().is_some_and(|l| is_const(l));
+        let grouped = is_const(&text) && after_const;
+        if top_level && !previous_blank && !out.is_empty() && !grouped {
+            // Comments right above an item belong to it: the blank line goes
+            // before them.
+            let mut at = out.len();
+            while at > 0 && out[at - 1].starts_with('#') {
+                at -= 1;
+            }
+            if at > 0 && !out[at - 1].is_empty() {
+                out.insert(at, String::new());
+            }
         }
         out.push(format!("{indent}{text}"));
         previous_blank = false;

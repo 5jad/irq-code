@@ -1,4 +1,5 @@
 mod json_fields
+
 # Field names may be any word, reserved ones included, so JSON names fit.
 
 pub struct Message

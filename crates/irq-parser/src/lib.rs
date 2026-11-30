@@ -404,6 +404,7 @@ impl ExprParser<'_> {
     }
 }
 
+mod consts;
 mod format;
 #[cfg(test)]
 mod legacy;
@@ -845,6 +846,48 @@ mod tests {
     }
 
     #[test]
+    fn constants_become_calls_and_must_be_named_literals() {
+        let ok = "mod m\nuse geo\n\nconst MAX: i64 = -3\n\nfn f(x: i64) -> i64\n  requires: x < MAX\n  body:\n    return MAX + geo.LIMIT\n";
+        let module = parse(ok).unwrap();
+        let f = module.functions.iter().find(|f| f.name == "f").unwrap();
+        let call = |callee: &str| Expression::Call {
+            callee: callee.into(),
+            arguments: vec![],
+        };
+        assert_eq!(
+            f.body[0].kind,
+            Statement::Return(Expression::Binary {
+                left: Box::new(call("__const_MAX")),
+                op: BinaryOp::Add,
+                right: Box::new(call("geo.__const_LIMIT")),
+            })
+        );
+        assert!(
+            matches!(&f.requires, Expression::Binary { right, .. } if **right == call("__const_MAX"))
+        );
+        for (source, message) in [
+            ("const max: i64 = 1", "UPPER_SNAKE_CASE"),
+            ("const MAX: i64 = 1 + 1", "a literal"),
+            (
+                "const MAX: i64 = 1\nconst MAX: i64 = 2",
+                "duplicate constant",
+            ),
+            ("const MAX:i64 = 1", "const NAME: Type = value"),
+            (
+                "const MAX: i64 = 1\nfn g(MAX: i64) -> i64\n  body:\n    return 1",
+                "is a constant",
+            ),
+        ] {
+            let text = format!("mod m\n\n{source}\n\nfn f() -> i64\n  body:\n    return 1\n");
+            let errors = parse_all(&text).unwrap_err();
+            assert!(
+                errors.iter().any(|e| e.message.contains(message)),
+                "{source}: {errors:?}"
+            );
+        }
+    }
+
+    #[test]
     fn reserved_words_can_name_fields_but_not_variables() {
         let fields = "mod m\n\nstruct M\n  type: str\n  body: str\n\nenum E\n  A(for: i64)\n\nfn f(m: M) -> str\n  body:\n    let mut n: M = M(type: m.type, body: \"x\")\n    n.body = m.body\n    return n.body\n";
         assert!(parse(fields).is_ok(), "{:?}", parse(fields).err());
@@ -1084,6 +1127,8 @@ mod differential {
             l.starts_with("use ")
                 || l.trim_end().ends_with(": fs")
                 || l.starts_with("enum ")
+                || l.starts_with("const ")
+                || l.starts_with("pub const ")
                 || l.starts_with("pub enum ")
                 || l.contains("opt<")
                 || l.contains("map<")
@@ -1361,7 +1406,7 @@ mod formatting {
     #[test]
     fn formats_spacing_variants_canonically() {
         let messy = "mod  m\n# note\nfn f(a: i32, b: list<i64>) -> i64 | err(E)\n  requires: a>0 and len(b)  >  0\n  body:\n    let   mut  x: list<i64>= [1, 2,  -3]\n    let y: i64 = - g( a ) * (2+-3)\n\n\n    x = push( x , -1 )\n    if not(a == 1)  or  -g(a)<0:\n      return ok(y)\n    return err( E )\nfn g(a: i32) -> i64\n  body:\n    return to_i64(a)\n";
-        let expected = "mod m\n# note\n\nfn f(a: i32, b: list<i64>) -> i64 | err(E)\n  requires: a > 0 and len(b) > 0\n  body:\n    let mut x: list<i64> = [1, 2, -3]\n    let y: i64 = -g(a) * (2 + -3)\n\n    x = push(x, -1)\n    if not (a == 1) or -g(a) < 0:\n      return ok(y)\n    return err(E)\n\nfn g(a: i32) -> i64\n  body:\n    return to_i64(a)\n";
+        let expected = "mod m\n\n# note\nfn f(a: i32, b: list<i64>) -> i64 | err(E)\n  requires: a > 0 and len(b) > 0\n  body:\n    let mut x: list<i64> = [1, 2, -3]\n    let y: i64 = -g(a) * (2 + -3)\n\n    x = push(x, -1)\n    if not (a == 1) or -g(a) < 0:\n      return ok(y)\n    return err(E)\n\nfn g(a: i32) -> i64\n  body:\n    return to_i64(a)\n";
         assert_eq!(format_source(messy).unwrap(), expected);
         check_formatting(messy);
     }

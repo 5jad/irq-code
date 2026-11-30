@@ -97,6 +97,20 @@ fn module_error(module: &Module, line: usize, code: &'static str, message: Strin
 /// Checks one module of a project. `imports` holds the interfaces of the other
 /// modules (see `irq_ast::interface`); only those named by `use` can be referred to.
 pub fn check_with(module: &Module, imports: &[Interface]) -> Result<(), Vec<CheckError>> {
+    // A constant is the function `__const_NAME` (see the parser); messages name
+    // it as the source does.
+    check_module(module, imports).map_err(|errors| {
+        errors
+            .into_iter()
+            .map(|mut e| {
+                e.message = e.message.replace("__const_", "");
+                e
+            })
+            .collect()
+    })
+}
+
+fn check_module(module: &Module, imports: &[Interface]) -> Result<(), Vec<CheckError>> {
     // Tests are checked as private functions `__test_<i>() -> ()`.
     let original = module;
     let expanded = irq_ast::with_tests(module);

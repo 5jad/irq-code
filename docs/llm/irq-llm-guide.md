@@ -205,6 +205,11 @@ forces you to handle `OutOfBounds`. Exception: inside `while i < len(xs):` the c
 `get(xs, i)` and `set(xs, i, v)` in bounds, so they need no `try` until `i` or `xs` changes in
 that iteration (updating `xs` with `push`/`set` on itself keeps the proof).
 
+## Constants
+`const MAX_ITEMS: u64 = 20` (or `pub const`) at the top level, after `use` lines: an
+UPPER_SNAKE_CASE name and a literal value (number, text, bool or a list of them). Use it
+by name (`len(xs) <= MAX_ITEMS`); another module reads a `pub const` as `shop.VAT`.
+
 ## Statements
 ```
 let name: T = expr          # immutable

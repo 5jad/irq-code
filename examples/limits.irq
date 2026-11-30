@@ -1,0 +1,29 @@
+mod limits
+
+# Constants: a name for a literal value, written UPPER_SNAKE_CASE. `pub const` is
+# read from other modules as `limits.LIMITS`.
+
+const MAX_ITEMS: u64 = 3
+const VAT: dec = 0.15
+const GREETING: str = "مرحبا"
+pub const LIMITS: list<i64> = [10, -20, 30]
+const STRICT: bool = true
+
+pub fn fits(xs: list<str>) -> bool
+  requires: MAX_ITEMS > 0
+  body:
+    return len(xs) <= MAX_ITEMS and STRICT
+
+pub fn with_tax(price: dec) -> str
+  body:
+    return format_dec(price + price * VAT, 2)
+
+pub fn hello(name: str) -> str
+  body:
+    return GREETING + " " + name + " " + to_str(len(LIMITS))
+
+test "constants read like values"
+  body:
+    assert(fits(["a", "b"]))
+    assert(not fits(["a", "b", "c", "d"]))
+    assert(with_tax(100.0) == "115.00")

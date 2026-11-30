@@ -338,6 +338,7 @@ impl<'t> Parser<'_, 't> {
         }
 
         let mut functions = Vec::new();
+        let mut consts: Vec<String> = Vec::new();
         let mut structs = Vec::new();
         let mut enums = Vec::new();
         let mut tests = Vec::new();
@@ -355,6 +356,8 @@ impl<'t> Parser<'_, 't> {
                 && matches!(line.tokens.get(1).map(|t| &t.kind), Some(TokenKind::Ident(k)) if k == "struct");
             let public_enum = matches!(head, TokenKind::Ident(k) if k == "pub")
                 && matches!(line.tokens.get(1).map(|t| &t.kind), Some(TokenKind::Ident(k)) if k == "enum");
+            let public_const = matches!(head, TokenKind::Ident(k) if k == "pub")
+                && matches!(line.tokens.get(1).map(|t| &t.kind), Some(TokenKind::Ident(k)) if k == "const");
             let result = if matches!(head, TokenKind::Ident(k) if k == "use") {
                 Err(at(
                     span,
@@ -364,6 +367,11 @@ impl<'t> Parser<'_, 't> {
                 self.struct_decl().map(|s| structs.push(s))
             } else if matches!(head, TokenKind::Ident(k) if k == "enum") || public_enum {
                 self.enum_decl().map(|e| enums.push(e))
+            } else if matches!(head, TokenKind::Ident(k) if k == "const") || public_const {
+                self.const_decl(&consts).map(|(name, f)| {
+                    consts.push(name);
+                    functions.push(f);
+                })
             } else if matches!(head, TokenKind::Ident(k) if k == "fn" || k == "pub") {
                 self.function().map(|f| functions.push(f))
             } else if matches!(head, TokenKind::Ident(k) if k == "test") {
@@ -371,7 +379,7 @@ impl<'t> Parser<'_, 't> {
             } else {
                 Err(at(
                     span,
-                    "expected `fn name(...) -> Type`, `struct Name`, `enum Name` or `test \"name\"`",
+                    "expected `fn name(...) -> Type`, `struct Name`, `enum Name`, `const NAME: Type = value` or `test \"name\"`",
                 ))
             };
             if let Err(e) = result {
@@ -390,14 +398,85 @@ impl<'t> Parser<'_, 't> {
                 self.src,
             ));
         }
-        Some(Module {
+        let mut module = Module {
             name,
             uses,
             structs,
             enums,
             functions,
             tests,
-        })
+        };
+        for (line, message) in crate::consts::resolve(&mut module, &consts) {
+            self.errors.push(at_line(line, &message, self.src));
+        }
+        Some(module)
+    }
+
+    /// `const NAME: Type = literal` or `pub const ...`: `(NAME, its function)`.
+    fn const_decl(
+        &mut self,
+        earlier: &[String],
+    ) -> Result<(String, irq_ast::Function), ParseError> {
+        let line = &self.lines[self.pos];
+        let span = line.span();
+        let number = line.number;
+        let toks = line.tokens;
+        let shape = || at(span, "a constant is written `const NAME: Type = value`");
+        let public = matches!(&toks[0].kind, TokenKind::Ident(k) if k == "pub");
+        let start = usize::from(public);
+        if public && !self.spaced(&toks[0], &toks[1]) {
+            return Err(shape());
+        }
+        let (Some(kw), Some(name_tok), Some(colon), Some(ty_start)) = (
+            toks.get(start),
+            toks.get(start + 1),
+            toks.get(start + 2),
+            toks.get(start + 3),
+        ) else {
+            return Err(shape());
+        };
+        let TokenKind::Ident(name) = &name_tok.kind else {
+            return Err(shape());
+        };
+        if !self.spaced(kw, name_tok)
+            || !matches!(colon.kind, TokenKind::Colon)
+            || !self.adjacent(name_tok, colon)
+            || !self.spaced(colon, ty_start)
+        {
+            return Err(shape());
+        }
+        if !crate::consts::valid_name(name) {
+            return Err(at(
+                span,
+                &format!(
+                    "a constant's name is UPPER_SNAKE_CASE, such as `MAX_ITEMS`, not `{name}`"
+                ),
+            ));
+        }
+        if earlier.contains(name) {
+            return Err(at(span, &format!("duplicate constant `{name}`")));
+        }
+        let (ty, next) = self.parse_type(toks, start + 3).ok_or_else(shape)?;
+        let eq = toks.get(next).ok_or_else(shape)?;
+        let value_start = toks.get(next + 1).ok_or_else(shape)?;
+        if !matches!(eq.kind, TokenKind::Eq)
+            || !self.spaced(&toks[next - 1], eq)
+            || !self.spaced(eq, value_start)
+        {
+            return Err(shape());
+        }
+        let value = self.expression(&toks[next + 1..], eq.span)?;
+        if !crate::consts::literal(&value) {
+            return Err(at(
+                span,
+                "a constant's value is a literal: a number, text, `true`, `false` or a list of them",
+            ));
+        }
+        self.pos += 1;
+        Ok((
+            name.clone(),
+            crate::consts::function(public, name, &ty, value, number, (span.start, span.end)),
+        ))
     }
 
     /// `test "name"` followed by a `body:` section (no other sections).

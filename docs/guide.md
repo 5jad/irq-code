@@ -372,6 +372,24 @@ name.a.b = expression              # nested field assignment
   that block.
 - There are no compound operators: write `i = i + 1`, not `i += 1`.
 
+### Constants
+
+```irq
+mod shop
+
+const MAX_ITEMS: u64 = 20
+pub const VAT: dec = 0.15
+
+pub fn fits(items: list<str>) -> bool
+  body:
+    return len(items) <= MAX_ITEMS
+```
+
+A constant is declared at the top level with `const NAME: Type = value`, where the name is
+`UPPER_SNAKE_CASE` and the value a literal: a number (optionally negative), text, `true`,
+`false`, or a list of them. Use it by name; another module that `use`s this one reads a
+`pub const` as `shop.VAT`. A variable or parameter may not have a constant's name.
+
 ---
 
 ## 6. Expressions and operators
@@ -1737,7 +1755,7 @@ syntax that is not in this guide: anything not described here does not exist.
 
 **Not in the language (yet):** floating point (`dec` covers money), `char`, tuples,
 generics, closures, traits/interfaces, references, `null`, exceptions, global
-variables, constants, hexadecimal literals, multi-line strings, network,
+variables, hexadecimal literals, multi-line strings, network,
 randomness, processes, files other than through `Dir`, and binary data (`bytes`).
 
 **Tooling limits:**
