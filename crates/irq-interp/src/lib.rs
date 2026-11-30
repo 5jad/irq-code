@@ -16,11 +16,13 @@
 mod db;
 mod json;
 
-/// The HTML builder, shared with the Rust backend (one file, both sides).
+/// Times, shared with the Rust backend (one file, both sides).
 #[allow(dead_code, clippy::all)]
 mod time {
     include!("../../irq-codegen-rust/src/time_runtime.rs");
 }
+/// The HTML builder, shared with the Rust backend (one file, both sides).
+#[allow(dead_code, clippy::all)]
 mod html {
     include!("../../irq-codegen-rust/src/html_runtime.rs");
 }
