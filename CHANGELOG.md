@@ -5,6 +5,9 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **Matching an error:** the `e` of `err(e)` can be matched by name (`match e:` with one
+  arm per error, in the callee's order), compiled and interpreted alike.
+
 - **Times:** `format_time(ms, pattern)`, `parse_time(text, pattern)` (fails with
   `InvalidTime` unless the text matches and names a real date) and `weekday(ms)`, on
   `i64` milliseconds since 1970 UTC. One file serves the interpreter and compiled code;

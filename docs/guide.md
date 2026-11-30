@@ -607,10 +607,43 @@ pub fn port_or_default(text: str) -> u32
         return 8080
 ```
 
+### Which error it was
+
+The `e` of an `err(e)` arm can be matched by name, with one arm per error the call can
+give, in the order its `| err(...)` lists them (no catch-all, like an enum):
+
+```irq
+mod sizes
+
+fn check(n: i64) -> i64 | err(TooSmall, TooBig)
+  body:
+    if n < 0:
+      return err(TooSmall)
+    if n > 10:
+      return err(TooBig)
+    return ok(n)
+
+pub fn describe(n: i64) -> str
+  body:
+    match check(n):
+      ok(v):
+        return "fine"
+      err(e):
+        match e:
+          TooSmall:
+            return "below zero"
+          TooBig:
+            return "above ten"
+```
+
+An error is a name only. When a failure must carry details (which field, how far off),
+return an enum whose variants hold them instead (see [§14](#14-structs-and-enums)).
+
 ### Built-in error names
 
 `Overflow`, `DivisionByZero`, `OutOfBounds`, `InvalidNumber`, `NotFound`, `Denied`,
-`InvalidPath`, `InvalidData`, `IoError`. You may use them in your own functions too.
+`InvalidPath`, `InvalidData`, `IoError`, `InvalidTime`. You may use them in your own
+functions too.
 
 ### Trap names
 

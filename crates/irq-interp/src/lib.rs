@@ -509,6 +509,7 @@ impl<'m, 'h> Machine<'m, 'h> {
                     Value::Enum { variant, payload } => (variant, payload),
                     Value::Opt(Some(value)) => ("some".to_owned(), Some(value)),
                     Value::Opt(None) => ("none".to_owned(), None),
+                    Value::Error(tag) => (tag, None),
                     other => unreachable!("checked: match on {other:?}"),
                 };
                 let arm = arms

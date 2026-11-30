@@ -1347,12 +1347,21 @@ fn check_match_enum(
         }
     };
     let optional;
+    let error_names;
     let variants = if let Some(inner) = irq_ast::opt_element(&ty) {
         optional = vec![
             ("some".to_owned(), Some(inner.to_owned())),
             ("none".to_owned(), None),
         ];
         Some(&optional)
+    } else if let Some(names) = ty.strip_prefix("error<").and_then(|r| r.strip_suffix('>')) {
+        // An error from `err(e)`: one arm per name it can be, in the order the
+        // function's `| err(...)` lists them.
+        error_names = names
+            .split('|')
+            .map(|n| (n.to_owned(), None))
+            .collect::<Vec<(String, Option<String>)>>();
+        Some(&error_names)
     } else {
         ctx.enums.get(&ty)
     };

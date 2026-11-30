@@ -1222,3 +1222,43 @@ fn time_builtins_agree_compiled_and_interpreted() {
         assert_ne!(compiled["status"], "error", "{compiled}");
     }
 }
+
+/// `match e:` tells errors apart, compiled and interpreted alike, and must name
+/// every error in order.
+#[test]
+fn an_error_can_be_matched_by_name() {
+    let root = temp_project();
+    let file = root.join("e.irq");
+    let source = "mod e\n\nfn check(n: i64) -> i64 | err(TooSmall, TooBig)\n  body:\n    if n < 0:\n      return err(TooSmall)\n    if n > 10:\n      return err(TooBig)\n    return ok(n)\n\npub fn describe(n: i64) -> str\n  body:\n    match check(n):\n      ok(v):\n        return \"ok\"\n      err(e):\n        match e:\n          TooSmall:\n            return \"small\"\n          TooBig:\n            return \"big\"\n";
+    std::fs::write(&file, source).unwrap();
+    for (n, want) in [("20", "big"), ("-3", "small"), ("5", "ok")] {
+        for command in ["run", "interpret"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+                .arg(command)
+                .arg(&file)
+                .args(["describe", n])
+                .output()
+                .unwrap();
+            let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(response["value"], want, "{command} {n}: {response}");
+        }
+    }
+    let swapped = source.replace(
+        "          TooSmall:\n            return \"small\"\n          TooBig:\n            return \"big\"\n",
+        "          TooBig:\n            return \"big\"\n          TooSmall:\n            return \"small\"\n",
+    );
+    std::fs::write(&file, swapped).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .arg("check")
+        .arg(&file)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        response["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("in declaration order: TooSmall, TooBig")
+    );
+}

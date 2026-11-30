@@ -1503,6 +1503,22 @@ fn emit_block(body: &[Statement], depth: usize, out: &mut String) -> Result<(), 
                 }
                 writeln!(out, "{pad}}}").unwrap();
             }
+            Statement::MatchEnum { scrutinee, arms } if scrutinee.ty == Type::Error => {
+                writeln!(out, "{pad}match {} {{", emit_expr(scrutinee)?).unwrap();
+                for arm in arms {
+                    writeln!(out, "{pad}    IrqError::{} => {{", arm.variant).unwrap();
+                    emit_block(&arm.body, depth + 2, out)?;
+                    writeln!(out, "{pad}    }}").unwrap();
+                }
+                // IrqError holds every error of the program; the checker proved
+                // this value is one of the arms.
+                writeln!(
+                    out,
+                    "{pad}    _ => unreachable!(\"checked: the error is one of the arms\"),"
+                )
+                .unwrap();
+                writeln!(out, "{pad}}}").unwrap();
+            }
             Statement::MatchEnum { scrutinee, arms } => {
                 let Type::Enum(enum_name) = &scrutinee.ty else {
                     return Err(CodegenError("`match` on a non-enum value".into()));

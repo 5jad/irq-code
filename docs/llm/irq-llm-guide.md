@@ -286,6 +286,8 @@ Times are i64 ms since 1970 UTC: `format_time(ms, "YYYY-MM-DD hh:mm:ss")` -> str
 `  db: fresh` before `  body:` gives the test `db: Db`, a new migrated database
 (`irq web test` only). Errors cannot be compared with
 `==`; check them with `match f(...): ok(v): assert(false)` / `err(e): return ()`.
+To tell errors apart, `match e:` with one arm per name of the callee's `| err(...)`, in
+that order, e.g. `TooSmall:` then `TooBig:` (no catch-all).
 
 ## Complete example
 ```

@@ -657,7 +657,7 @@ fn lower_block(
                 let scrutinee = lower_expr(scrutinee, None, locals, signatures)?;
                 let enum_name = match &scrutinee.ty {
                     Type::Enum(name) => Some(name.clone()),
-                    Type::Opt(_) => None,
+                    Type::Opt(_) | Type::Error => None,
                     _ => return Err(LowerError("`match` on a non-enum value".into())),
                 };
                 let arms = arms
