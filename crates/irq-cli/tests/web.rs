@@ -2209,8 +2209,10 @@ fn uploads_are_checked_kept_only_on_success_and_sent_back_safely() {
         String::from_utf8_lossy(&built.stdout),
         String::from_utf8_lossy(&built.stderr)
     );
+    // Run where its outbox ([mail] outbox, relative) cannot land in the repository.
     let mut command = Command::new(&binary);
     command
+        .current_dir(&dir)
         .args(["--port", "0", "--db"])
         .arg(dir.join("built.db"))
         .arg("--uploads")
