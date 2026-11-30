@@ -5,6 +5,10 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **Editors:** `irq lsp` checks a project file with the project's other modules, so
+  `use` resolves; definition and hover reach the other files, and a change re-checks
+  the open files that use it.
+
 - **Field names:** a struct or variant field may be named with a reserved word (`body`,
   `match`, `for`), so JSON names fit; variables and functions still may not.
 - **Command-line arguments:** `irq run` and `irq interpret` take lists, structs, enums,

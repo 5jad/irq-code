@@ -7,8 +7,11 @@
 - whole-document formatting (`irq fmt` semantics: comments are kept);
 - go to definition and hover for functions, structs, enums and enum variants.
 
-It analyses one file at a time; for multi-module projects run
-`irq check-project <dir>` as well.
+A file listed in the `sources` of an `irq.toml` is checked with the project's other
+modules (the editor's unsaved buffers first, then the files on disk), so `use geo` and
+`geo.area(...)` resolve, go to definition opens `geo.irq`, and changing a module
+re-checks the open files that use it. A file of an irq-web app is checked with the
+whole app.
 
 ## Helix (`languages.toml`)
 

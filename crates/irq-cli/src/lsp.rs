@@ -283,7 +283,7 @@ fn line_range(text: &str, line: usize) -> (usize, usize) {
 
 // ------------------------------------------------------------- analysis
 
-fn diagnostics(text: &str) -> Json {
+fn diagnostics(text: &str, imports: &[irq_ast::Interface]) -> Json {
     let mut out = Vec::new();
     let mut push = |start: usize, end: usize, code: &str, message: String| {
         out.push(obj(vec![
@@ -304,7 +304,7 @@ fn diagnostics(text: &str) -> Json {
             }
         }
         Ok(module) => {
-            if let Err(errors) = irq_check::check(&module) {
+            if let Err(errors) = irq_check::check_with(&module, imports) {
                 for e in errors {
                     let fallback = module
                         .functions
@@ -381,6 +381,62 @@ fn definition_in(module: &irq_ast::Module, name: &str) -> Option<(usize, String)
                 .map_or(e.line, |v| v.line);
             Some((line, format!("enum {}\n{}", e.name, variants.join("\n"))))
         })
+}
+
+// ------------------------------------------------------------- projects
+//
+// A file listed in `sources` of an `irq.toml` (not an irq-web app) is checked
+// with the interfaces of the project's other modules, so `use geo` and
+// `geo.area(...)` resolve, and definition and hover reach the other files.
+
+/// The other modules of the project that lists `uri`, parsed from the editor's
+/// buffers when open and from disk otherwise: `(path, text, module)`.
+fn project_modules(
+    uri: &str,
+    documents: &HashMap<String, String>,
+) -> Option<Vec<(PathBuf, String, irq_ast::Module)>> {
+    let path = uri_path(uri)?;
+    let mut dir = path.parent()?;
+    let root = loop {
+        if dir.join("irq.toml").is_file() {
+            break dir;
+        }
+        dir = dir.parent()?;
+    };
+    let manifest =
+        irq_project::parse_manifest(&std::fs::read_to_string(root.join("irq.toml")).ok()?).ok()?;
+    let same = |a: &Path, b: &Path| match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    };
+    if !manifest.sources.iter().any(|s| same(&root.join(s), &path)) {
+        return None;
+    }
+    let mut out = Vec::new();
+    for source in &manifest.sources {
+        let file = root.join(source);
+        if same(&file, &path) {
+            continue;
+        }
+        let text = documents
+            .get(&file_uri(&file))
+            .cloned()
+            .or_else(|| std::fs::read_to_string(&file).ok())?;
+        // A module that does not parse yet contributes nothing.
+        if let Ok(module) = irq_parser::parse(&text) {
+            out.push((file, text, module));
+        }
+    }
+    Some(out)
+}
+
+/// The interfaces a project file sees (none outside a project).
+fn imports_of(uri: &str, documents: &HashMap<String, String>) -> Vec<irq_ast::Interface> {
+    project_modules(uri, documents)
+        .unwrap_or_default()
+        .iter()
+        .map(|(_, _, m)| irq_ast::interface(m))
+        .collect()
 }
 
 // ------------------------------------------------------------- web apps
@@ -691,7 +747,26 @@ pub fn serve(input: &mut impl BufRead, output: &mut impl Write) -> i32 {
                                 }
                             }
                         }
-                        None => publish(output, &uri, diagnostics(text)),
+                        // In a project a change can affect the files that use this one.
+                        None => {
+                            let open: Vec<(String, String)> = documents
+                                .iter()
+                                .filter(|(other, _)| {
+                                    **other == uri
+                                        || (app_of(other).is_none()
+                                            && project_modules(other, &documents).is_some_and(
+                                                |mods| {
+                                                    mods.iter().any(|(p, _, _)| file_uri(p) == uri)
+                                                },
+                                            ))
+                                })
+                                .map(|(u, t)| (u.clone(), t.clone()))
+                                .collect();
+                            for (other, text) in open {
+                                let imports = imports_of(&other, &documents);
+                                publish(output, &other, diagnostics(&text, &imports));
+                            }
+                        }
                     }
                 }
             }
@@ -749,13 +824,29 @@ pub fn serve(input: &mut impl BufRead, output: &mut impl Write) -> i32 {
                             )])
                         });
                     }
-                    let word = word_at(text, offset(text, line, character))?;
-                    let (def_line, header) = definition(text, &word)?;
-                    let (start, end) = line_range(text, def_line);
+                    let at = offset(text, line, character);
+                    // `geo.area`: the definition is in module `geo` of the project.
+                    let elsewhere = qualified_at(text, at).and_then(|(module, name)| {
+                        let module = module?;
+                        project_modules(&uri, &documents)?
+                            .into_iter()
+                            .find(|(_, _, m)| m.name == module)
+                            .and_then(|(file, other, m)| {
+                                definition_in(&m, &name).map(|d| (file_uri(&file), other, d))
+                            })
+                    });
+                    let (target, target_text, (def_line, header)) = match elsewhere {
+                        Some(found) => found,
+                        None => {
+                            let word = word_at(text, at)?;
+                            (uri.clone(), text.clone(), definition(text, &word)?)
+                        }
+                    };
+                    let (start, end) = line_range(&target_text, def_line);
                     Some(if method.ends_with("definition") {
                         obj(vec![
-                            ("uri", Json::Str(uri.clone())),
-                            ("range", range(text, start, end)),
+                            ("uri", Json::Str(target)),
+                            ("range", range(&target_text, start, end)),
                         ])
                     } else {
                         obj(vec![(

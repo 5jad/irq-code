@@ -903,6 +903,89 @@ mod lsp_session {
         send(json!({"jsonrpc":"2.0","method":"exit"}));
         assert_eq!(child.wait().unwrap().code(), Some(0));
     }
+
+    fn uri_of(path: &std::path::Path) -> String {
+        let text = path.to_string_lossy().replace('\\', "/");
+        if text.starts_with('/') {
+            format!("file://{text}")
+        } else {
+            format!("file:///{text}")
+        }
+    }
+
+    /// A file of a project sees the modules it `use`s: no false errors, a
+    /// definition in another file, and an error when a used module changes.
+    #[test]
+    fn lsp_resolves_use_across_project_files() {
+        let example =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/project");
+        let root = super::temp_project();
+        std::fs::copy(example.join("irq.toml"), root.join("irq.toml")).unwrap();
+        for name in ["app.irq", "geo.irq", "math.irq"] {
+            std::fs::copy(example.join("src").join(name), root.join("src").join(name)).unwrap();
+        }
+        let app_uri = uri_of(&root.join("src/app.irq"));
+        let geo_uri = uri_of(&root.join("src/geo.irq"));
+        let app = std::fs::read_to_string(root.join("src/app.irq")).unwrap();
+        let geo = std::fs::read_to_string(root.join("src/geo.irq")).unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_irq"))
+            .arg("lsp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut send = |m: Value| stdin.write_all(&frame(&m)).unwrap();
+        send(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}));
+        read(&mut stdout);
+        send(
+            json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":app_uri,"languageId":"irq","version":1,"text":app}}}),
+        );
+        let published = read(&mut stdout);
+        assert_eq!(published["params"]["diagnostics"], json!([]), "{published}");
+
+        // `geo.manhattan` on line 13 (0-based 12) leads to geo.irq.
+        let line = app.lines().nth(12).unwrap();
+        let character = line.find("manhattan").unwrap() + 2;
+        send(
+            json!({"jsonrpc":"2.0","id":2,"method":"textDocument/definition","params":{"textDocument":{"uri":app_uri},"position":{"line":12,"character":character}}}),
+        );
+        let definition = read(&mut stdout);
+        assert_eq!(definition["result"]["uri"], json!(geo_uri), "{definition}");
+        let def_line = geo
+            .lines()
+            .position(|l| l.contains("fn manhattan"))
+            .unwrap();
+        assert_eq!(
+            definition["result"]["range"]["start"]["line"],
+            json!(def_line)
+        );
+
+        // Renaming the function in geo.irq (unsaved) is an error in app.irq.
+        let renamed = geo.replace("fn manhattan", "fn taxicab");
+        send(
+            json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":geo_uri,"languageId":"irq","version":1,"text":renamed}}}),
+        );
+        let mut seen = Vec::new();
+        for _ in 0..2 {
+            let published = read(&mut stdout);
+            seen.push((
+                published["params"]["uri"].as_str().unwrap().to_owned(),
+                published["params"]["diagnostics"].as_array().unwrap().len(),
+            ));
+        }
+        seen.sort();
+        let mut want = vec![(app_uri.clone(), 1), (geo_uri.clone(), 0)];
+        want.sort();
+        assert_eq!(seen, want);
+
+        send(json!({"jsonrpc":"2.0","id":3,"method":"shutdown"}));
+        read(&mut stdout);
+        send(json!({"jsonrpc":"2.0","method":"exit"}));
+        assert_eq!(child.wait().unwrap().code(), Some(0));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 /// Enum results print as `"Variant"` or `{"Variant":{fields}}`, `opt<T>` as the

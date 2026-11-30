@@ -1745,7 +1745,6 @@ randomness, processes, files other than through `Dir`, and binary data (`bytes`)
 - `irq verify` handles loop-free integer and `bool` code; loops need invariants, which are not
   supported yet.
 - `irq run` needs `rustc`; `irq interpret` needs nothing but cannot grant directories.
-- `irq lsp` analyses one file at a time.
 - The file capability is a language-level guarantee, not an OS sandbox.
 
 **Hard limits:** 1 MiB and 100,000 tokens per file; 1024 files per project; paths up to 4096
