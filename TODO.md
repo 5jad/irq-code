@@ -20,7 +20,7 @@
 - [x] تشخيصات JSON برموز ثابتة وJSON Schema، وSourceMap بإزاحات UTF-8.
 - [x] أنواع `i32/i64/u32/u64/bool/str/()`، `let`/`let mut`، `if/else`، `while`، استدعاءات محلية، checked arithmetic.
 - [x] فحص الثوابت (المجال والقسمة على صفر)، وfuzz-smoke حتمي للـlexer/parser.
-- [x] `check`, `check-project`, `emit-rust`, `build`, `fmt` محافظ.
+- [x] نجاح CI البعيد على Linux/Windows/macOS (ومعه PostgreSQL ومراجع benchmark الإطار).
 - [ ] نجاح CI البعيد على Linux/Windows/macOS. مُعلّق منذ 0.1: jobs تنتهي قبل بدء runner (`runner_id=0`)، ويحتاج فحصاً من إعدادات GitHub Actions في المستودع.
 
 ## المرحلة B — نموذج الأخطاء والعقود (IRQ 0.2) ✅

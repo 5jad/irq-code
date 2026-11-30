@@ -5,6 +5,13 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **Field names:** a struct or variant field may be named with a reserved word (`body`,
+  `match`, `for`), so JSON names fit; variables and functions still may not.
+- **Command-line arguments:** `irq run` and `irq interpret` take lists, structs, enums,
+  maps and `opt` as JSON, read like `decode_json`.
+- **Fix:** `irq interpret` wrote control characters in its JSON output as `\u{1}`, which is
+  not JSON; it now uses the same encoder as `encode_json` (`\u0001`).
+
 - **Exact decimals:** the `dec` type for money and rates: literals like `19.99`, exact
   `+` `-` and comparisons, `*` `/` rounded half to even at 6 places, `Overflow` and
   `DivisionByZero` traps. `to_dec`, `int_part`, `parse_dec`, `round_dec`, `format_dec`,

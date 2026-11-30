@@ -1,0 +1,27 @@
+mod json_fields
+# Field names may be any word, reserved ones included, so JSON names fit.
+
+pub struct Message
+  type: str
+  body: str
+  match: bool
+
+pub enum Event
+  Posted(body: str, for: i64)
+  Gone
+
+pub fn show(text: str) -> str
+  body:
+    let mut m: Message = Message(type: "note", body: text, match: true)
+    m.body = m.body + "!"
+    let e: Event = Posted(body: m.body, for: 3)
+    match e:
+      Posted(p):
+        return encode_json(m) + " " + p.body + " " + to_str(p.for)
+      Gone:
+        return ""
+
+pub fn read(json: str) -> str | err(InvalidData)
+  body:
+    let m: Message = try decode_json(json)
+    return ok(m.type + "/" + m.body)

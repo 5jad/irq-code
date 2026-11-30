@@ -172,6 +172,8 @@ use <other_module>             # zero or more, right after `mod`
   body none let mut if else while for break return match try ok err and or not true false
   i32 i64 u32 u64 bool str Result const enum errdef test old null opt some`. Also avoid naming
   things `continue`, `in`, `list`, `Dir`, `result`, `fs`, or a built-in function name.
+  **Field names** of structs and enum variants are the exception: any name, reserved words
+  included, so JSON names fit (`body: str`, then `m.body` and `Message(body: ...)`).
 - **Required spaces:** after every comma, after `:` in parameters and fields, around `and` /
   `or`, around `->` and `|` in signatures. `irq fmt` produces the canonical spacing.
 - **Files** are UTF-8 with LF (or CRLF) line endings, at most 1 MiB and 100,000 tokens.
@@ -1468,7 +1470,8 @@ What it means precisely:
 | `Dir` | a directory path (`irq run` only) |
 | `Stdout`, `Stderr`, `Stdin`, `Env`, `Clock` | nothing: granted automatically |
 | final `args: list<str>` | all remaining arguments |
-| `list<T>`, `map<K, V>`, `opt<T>`, structs, enums | not accepted; write a small wrapper function that builds them |
+| `dec` | a decimal: `12.5`, `-0.25` |
+| `list<T>`, `map<K, V>`, `opt<T>`, structs, enums | JSON, read like `decode_json`: `'[1, 2]'`, `'{"x": 1}'`, `'"Red"'`, `null` |
 
 ### Results and exit codes
 
@@ -1742,7 +1745,6 @@ randomness, processes, files other than through `Dir`, and binary data (`bytes`)
 - `irq verify` handles loop-free integer and `bool` code; loops need invariants, which are not
   supported yet.
 - `irq run` needs `rustc`; `irq interpret` needs nothing but cannot grant directories.
-- `irq run` cannot pass lists, structs or enums as arguments.
 - `irq lsp` analyses one file at a time.
 - The file capability is a language-level guarantee, not an OS sandbox.
 

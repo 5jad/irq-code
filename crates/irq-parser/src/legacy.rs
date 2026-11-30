@@ -1,7 +1,7 @@
 //! The original line-oriented parser, kept only as a test oracle for the token
 //! parser in `structure.rs` (differential tests in `lib.rs`).
 
-use crate::{MAX_BLOCK_DEPTH, ParseError, error, parse_expression, valid_ident};
+use crate::{MAX_BLOCK_DEPTH, ParseError, error, parse_expression, valid_field_name, valid_ident};
 use irq_ast::{Expression, Function, Module, Parameter, Statement, Stmt, StructDef};
 use irq_diagnostics::codes;
 
@@ -74,7 +74,7 @@ pub(crate) fn parse_inner(source: &str) -> Result<Module, ParseError> {
                     .trim_start()
                     .split_once(':')
                     .ok_or_else(|| error(field_line, "each field is written `name: Type`"))?;
-                if !valid_ident(field_name)
+                if !valid_field_name(field_name)
                     || !field_ty.starts_with(' ')
                     || field_ty.trim().is_empty()
                 {

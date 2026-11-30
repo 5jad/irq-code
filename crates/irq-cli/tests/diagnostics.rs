@@ -1255,6 +1255,100 @@ fn decimals_agree_compiled_and_interpreted() {
     }
 }
 
+/// Reserved words name fields (`type`, `body`, `match`), so JSON names fit,
+/// compiled and interpreted alike.
+#[test]
+fn reserved_words_name_fields() {
+    let example = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/json_fields.irq");
+    for args in [
+        vec!["show", "hi"],
+        vec!["read", r#"{"type":"a","body":"b","match":false}"#],
+        vec!["read", r#"{"type":"a"}"#],
+    ] {
+        let answer = |command: &str| {
+            let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+                .arg(command)
+                .arg(&example)
+                .args(&args)
+                .output()
+                .unwrap();
+            serde_json::from_slice::<Value>(&output.stdout).unwrap()
+        };
+        let compiled = answer("run");
+        assert_eq!(compiled, answer("interpret"), "{args:?}");
+        assert_ne!(compiled["status"], "error", "{compiled}");
+    }
+}
+
+/// Lists, structs, enums, maps and `opt` are passed to `irq run` and
+/// `irq interpret` as JSON, read like `decode_json`; the output is JSON even
+/// for control characters.
+#[test]
+fn structured_arguments_are_json_in_both_backends() {
+    let example = |name: &str| {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples")
+            .join(name)
+    };
+    let s = temp_project().join("s.irq");
+    std::fs::write(
+        &s,
+        "mod s\n\npub fn f(t: str) -> str\n  body:\n    return t\n",
+    )
+    .unwrap();
+    for (file, args, want) in [
+        (
+            example("options.irq"),
+            vec!["find", "[1,5,3]", "5"],
+            r#"{"status":"ok","value":1}"#,
+        ),
+        (
+            example("enums.irq"),
+            vec!["area", r#"{"Rect":{"width":2,"height":3}}"#],
+            r#"{"status":"ok","value":6}"#,
+        ),
+        (
+            example("enums.irq"),
+            vec!["next", r#""Red""#],
+            r#"{"status":"ok","value":"Green"}"#,
+        ),
+        (
+            example("money.irq"),
+            vec!["invoice", r#"[{"price":19.99,"quantity":3}]"#, "0.15"],
+            r#"{"status":"ok","value":"59.97 + 9.00 = 68.97"}"#,
+        ),
+        (
+            s.clone(),
+            vec!["f", "a\u{1}\"b"],
+            r#"{"status":"ok","value":"a\u0001\"b"}"#,
+        ),
+    ] {
+        for command in ["run", "interpret"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+                .arg(command)
+                .arg(&file)
+                .args(&args)
+                .output()
+                .unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout).trim(),
+                want,
+                "{command} {args:?}"
+            );
+        }
+    }
+    for command in ["run", "interpret"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+            .arg(command)
+            .arg(example("options.irq"))
+            .args(["find", "[1,", "5"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("must be JSON"));
+    }
+}
+
 /// `match e:` tells errors apart, compiled and interpreted alike, and must name
 /// every error in order.
 #[test]

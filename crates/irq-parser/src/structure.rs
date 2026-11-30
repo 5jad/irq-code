@@ -9,7 +9,7 @@
 //! Errors are collected with recovery: a malformed statement is reported and
 //! skipped together with its nested block, so one run reports independent errors.
 
-use crate::{ExprParser, MAX_BLOCK_DEPTH, ParseError, error, valid_ident};
+use crate::{ExprParser, MAX_BLOCK_DEPTH, ParseError, error, valid_field_name, valid_ident};
 use irq_ast::{
     EnumArm, EnumDef, Expression, Function, Module, Parameter, Statement, Stmt, StructDef, Variant,
 };
@@ -521,7 +521,7 @@ impl<'t> Parser<'_, 't> {
                     let TokenKind::Ident(field_name) = &name_tok.kind else {
                         return Err(shape_error());
                     };
-                    if !valid_ident(field_name) {
+                    if !valid_field_name(field_name) {
                         return Err(shape_error());
                     }
                     (field_name.clone(), self.whole_type(ty, field_span)?)
@@ -655,7 +655,7 @@ impl<'t> Parser<'_, 't> {
                 .filter(|t| matches!(t.kind, TokenKind::Colon) && self.adjacent(name_tok, t))
                 .ok_or_else(shape)?;
             let ty_start = toks.get(j + 2).ok_or_else(shape)?;
-            if !self.spaced(colon, ty_start) || !valid_ident(field_name) {
+            if !self.spaced(colon, ty_start) || !valid_field_name(field_name) {
                 return Err(shape());
             }
             let (ty, next) = self.parse_type(toks, j + 2).ok_or_else(shape)?;
@@ -1588,7 +1588,12 @@ impl<'t> Parser<'_, 't> {
                 let mut well_formed = true;
                 for (index, tok) in target.iter().enumerate() {
                     match (&tok.kind, index % 2) {
-                        (TokenKind::Ident(n), 0) if valid_ident(n) => names.push(n.clone()),
+                        (TokenKind::Ident(n), 0) if index == 0 && valid_ident(n) => {
+                            names.push(n.clone())
+                        }
+                        (TokenKind::Ident(n), 0) if index > 0 && valid_field_name(n) => {
+                            names.push(n.clone())
+                        }
                         (TokenKind::Dot, 1) => {}
                         _ => well_formed = false,
                     }

@@ -1232,16 +1232,15 @@ fn runner(
             Type::Dir => format!(
                 "IrqDir::grant(&args[{at}]).unwrap_or_else(|m| __rt_usage(&format!(\"argument `{name}`: {{m}}\")))"
             ),
-            Type::Error
-            | Type::Html
-            | Type::Redirect
-            | Type::Upload
-            | Type::Download
-            | Type::List(_)
-            | Type::Struct(_)
-            | Type::Enum(_)
-            | Type::Opt(_)
-            | Type::Map(..) => {
+            // Lists, structs, enums, maps and `opt` come as JSON, read like
+            // `decode_json` (`'[1, 2]'`, `'{"x": 1}'`, `null`).
+            Type::List(_) | Type::Struct(_) | Type::Enum(_) | Type::Opt(_) | Type::Map(..) => {
+                format!(
+                    "__rt_json_decode::<{}>(&args[{at}]).unwrap_or_else(|_| __rt_usage(\"argument `{name}` must be JSON of its type, as `decode_json` reads it\"))",
+                    rust_type(ty)
+                )
+            }
+            Type::Error | Type::Html | Type::Redirect | Type::Upload | Type::Download => {
                 return Err(CodegenError(format!(
                     "`irq run` cannot pass a `{}` argument; call this function from another IRQ function",
                     irq_type(ty)
@@ -1880,6 +1879,7 @@ fn irq_type(ty: &Type) -> String {
         Type::Map(key, value) => format!("map<{}, {}>", irq_type(key), irq_type(value)),
         Type::Dir => "Dir".into(),
         Type::Str => "str".into(),
+        Type::Dec => "dec".into(),
         Type::Html => "Html".into(),
         Type::Redirect => "Redirect".into(),
         Type::Error => "error".into(),

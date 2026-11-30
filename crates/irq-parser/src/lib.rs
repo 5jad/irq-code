@@ -486,6 +486,15 @@ pub(crate) fn valid_ident(s: &str) -> bool {
         && !is_reserved(s)
 }
 
+/// A struct or enum field name: any identifier, reserved words included
+/// (`body`, `type`, `match`), so JSON names fit. A field is only ever read after
+/// `.` or written before `:`, where no keyword can stand.
+pub(crate) fn valid_field_name(s: &str) -> bool {
+    let mut c = s.chars();
+    matches!(c.next(), Some(x) if x.is_ascii_alphabetic() || x == '_')
+        && c.all(|x| x.is_ascii_alphanumeric() || x == '_')
+}
+
 pub(crate) fn is_reserved(s: &str) -> bool {
     matches!(
         s,
@@ -833,6 +842,17 @@ mod tests {
             );
         }
         assert!(parse(&VALID.replace("fn main()", "fn return_value()")).is_ok());
+    }
+
+    #[test]
+    fn reserved_words_can_name_fields_but_not_variables() {
+        let fields = "mod m\n\nstruct M\n  type: str\n  body: str\n\nenum E\n  A(for: i64)\n\nfn f(m: M) -> str\n  body:\n    let mut n: M = M(type: m.type, body: \"x\")\n    n.body = m.body\n    return n.body\n";
+        assert!(parse(fields).is_ok(), "{:?}", parse(fields).err());
+        let variable =
+            "mod m\n\nfn f() -> str\n  body:\n    let body: str = \"x\"\n    return body\n";
+        assert!(parse(variable).is_err());
+        let parameter = "mod m\n\nfn f(for: str) -> str\n  body:\n    return for\n";
+        assert!(parse(parameter).is_err());
     }
 
     #[test]
