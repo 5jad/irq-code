@@ -1,0 +1,15 @@
+use shared
+
+# GET /: the home page.
+pub fn get() -> Html
+  auth: none
+  body:
+    let logo: Html = element("img", {"src": "/static/img/logo.jpg", "alt": "IRQ Digital Technologies", "width": "1200", "height": "567"}, [])
+    let headline: Html = element("h1", {}, [text("نبني حلولاً رقمية تعمل بثقة")])
+    let lead: Html = element("p", {}, [text("IRQ للتقنيات الرقمية: نصمم المواقع والتطبيقات والأنظمة، ونبنيها آمنة وسريعة وسهلة الصيانة، من الفكرة إلى التشغيل.")])
+    let actions: Html = element("div", {"class": "actions"}, [element("a", {"href": "/contact", "class": "button primary"}, [text("ابدأ مشروعك")]), element("a", {"href": "/services", "class": "button"}, [text("خدماتنا")])])
+    let hero: Html = element("div", {"class": "hero"}, [logo, headline, lead, actions])
+    let offer: Html = element("div", {"class": "cards"}, [shared.card("المواقع والتطبيقات", "مواقع ومتاجر وتطبيقات ويب سريعة، تعمل على كل الشاشات وباللغتين."), shared.card("الأنظمة والبرمجيات", "أنظمة إدارة وحلول مخصصة لعمل مؤسستك، مع قواعد بيانات وصلاحيات واضحة."), shared.card("الأمان والبنية التحتية", "استضافة وتشغيل ومراقبة، مع حماية من الثغرات الشائعة منذ اليوم الأول.")])
+    let why: Html = element("ol", {"class": "steps"}, [element("li", {}, [text("نفهم عملك أولاً، ثم نقترح الحل المناسب لا الأغلى.")]), element("li", {}, [text("نبني بأدوات تمنع الأخطاء الشائعة قبل أن تصل إلى المستخدم.")]), element("li", {}, [text("نسلّم نظاماً موثقاً ومختبراً، ونبقى معك بعد الإطلاق.")])])
+    let call: Html = element("div", {"class": "actions"}, [element("a", {"href": "/contact", "class": "button primary"}, [text("تحدث معنا")])])
+    return shared.frame("الرئيسية", "/", [hero, shared.section("ماذا نقدم", [offer]), shared.section("كيف نعمل", [why]), shared.section("لديك فكرة؟", [element("p", {"class": "lead"}, [text("أخبرنا عنها، وسنعود إليك بخطة واضحة وتقدير للوقت والكلفة.")]), call])])

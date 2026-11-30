@@ -1,0 +1,21 @@
+use shared
+
+pub struct Query
+  failed: opt<bool>
+
+# GET /admin: the admin's sign-in page.
+pub fn get(query: Query) -> Html
+  auth: none
+  body:
+    let mut parts: list<Html> = []
+    match query.failed:
+      some(failed):
+        if failed:
+          parts = push(parts, shared.notice("error", "البريد أو كلمة المرور غير صحيحة."))
+      none:
+        parts = parts
+    let email: Html = element("label", {}, [text("البريد الإلكتروني"), element("input", {"type": "email", "name": "email", "required": "", "dir": "ltr", "autocomplete": "username"}, [])])
+    let password: Html = element("label", {}, [text("كلمة المرور"), element("input", {"type": "password", "name": "password", "required": "", "dir": "ltr", "autocomplete": "current-password"}, [])])
+    let send: Html = element("button", {"type": "submit", "class": "button primary"}, [text("دخول")])
+    parts = push(parts, element("form", {"method": "post", "action": "/admin/login", "class": "contact"}, [email, password, send]))
+    return shared.frame("الإدارة", "/admin", [shared.section("دخول الإدارة", parts)])

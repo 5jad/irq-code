@@ -1,0 +1,7 @@
+# POST /admin/logout
+pub fn post(user: CurrentUser, db: Db) -> Redirect | err(DbError)
+  auth: user
+  writes: db
+  body:
+    try end_session(user)
+    return ok(sign_out("/"))

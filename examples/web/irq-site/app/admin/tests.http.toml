@@ -1,0 +1,83 @@
+# The admin pages: only the admin (the first account) reads the messages.
+
+[[case]]
+name = "the sign-in page is public"
+request = { method = "GET", path = "/admin?failed=true" }
+expect = { status = 200 }
+
+[[case]]
+name = "the messages need a session"
+request = { method = "GET", path = "/admin/messages" }
+expect = { status = 401 }
+
+[[case]]
+name = "the first account is the admin"
+request = { method = "POST", path = "/accounts", body = { email = "admin@irq.example", password = "irq-admin-2026" } }
+expect = { status = 200, body = { id = 1 } }
+
+[[case]]
+name = "a second account is not"
+request = { method = "POST", path = "/accounts", body = { email = "eve@example.com", password = "long enough" } }
+expect = { status = 200, body = { id = 2 } }
+
+[[case]]
+name = "a wrong password goes back to the form"
+request = { method = "POST", path = "/admin/login", content_type = "application/x-www-form-urlencoded", body = "email=admin%40irq.example&password=nope" }
+expect = { status = 303 }
+
+[[case]]
+name = "so does a bad address"
+request = { method = "POST", path = "/admin/login", content_type = "application/x-www-form-urlencoded", body = "email=admin&password=nope" }
+expect = { status = 303 }
+
+[[case]]
+name = "the admin signs in"
+request = { method = "POST", path = "/admin/login", content_type = "application/x-www-form-urlencoded", body = "email=admin%40irq.example&password=irq-admin-2026" }
+expect = { status = 303 }
+
+[[case]]
+name = "the admin's token"
+request = { method = "POST", path = "/accounts/login", body = { email = "admin@irq.example", password = "irq-admin-2026" } }
+expect = { status = 200 }
+save = { admin = "token" }
+
+[[case]]
+name = "Eve's token"
+request = { method = "POST", path = "/accounts/login", body = { email = "eve@example.com", password = "long enough" } }
+expect = { status = 200 }
+save = { eve = "token" }
+
+[[case]]
+name = "Eve cannot read the messages"
+request = { method = "GET", path = "/admin/messages", token = "{eve}" }
+expect = { status = 403 }
+
+[[case]]
+name = "nobody has written yet"
+request = { method = "GET", path = "/admin/messages", token = "{admin}" }
+expect = { status = 200 }
+
+[[case]]
+name = "a message that does not exist"
+request = { method = "POST", path = "/admin/messages/9/done", token = "{admin}" }
+expect = { status = 404, body = { error = "NotFound" } }
+
+[[case]]
+name = "Eve cannot mark messages"
+request = { method = "POST", path = "/admin/messages/1/done", token = "{eve}" }
+expect = { status = 403 }
+
+[[case]]
+name = "the digest job runs (and sends nothing without an inbox)"
+job = "digest"
+expect = { status = 200, mails = [] }
+
+[[case]]
+name = "who is signed in"
+request = { method = "GET", path = "/accounts/me", token = "{admin}" }
+expect = { status = 200, body = { id = 1 } }
+
+[[case]]
+name = "signing out"
+request = { method = "POST", path = "/admin/logout", token = "{admin}" }
+expect = { status = 303 }

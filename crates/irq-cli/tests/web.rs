@@ -2755,3 +2755,13 @@ fn insert_account(db: &Path, email: &str) -> bool {
     )
     .is_ok()
 }
+
+#[test]
+fn the_irq_company_site_passes_its_tests() {
+    let site = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/web/irq-site");
+    let (ok, report) = json_of(&["web", "test", site.to_str().unwrap()]);
+    assert!(ok, "{report}");
+    assert_eq!(report["failed"], 0);
+    assert!(report["passed"].as_u64().unwrap() >= 27, "{report}");
+    assert!(!site.join("data").exists());
+}

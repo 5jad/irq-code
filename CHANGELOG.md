@@ -5,6 +5,12 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **Fix:** compiled code moved an `opt`, `map` or enum variable into a `match`, so using
+  the variable after the `match` did not compile (`irq web build` of a site that matched
+  on an optional form field). Such variables are now cloned like strings and lists.
+- **Example:** `examples/web/irq-site`, the IRQ company website: Arabic pages, a contact
+  form that saves and mails messages, an admin area, and a daily digest job.
+
 - **Mail:** `send_mail(mail, to, subject, text)` with the `Mail` capability. One plain
   address per call, no header can be injected, and mail is written to the outbox only
   when the request succeeds. A sender thread delivers the outbox by SMTP over TLS

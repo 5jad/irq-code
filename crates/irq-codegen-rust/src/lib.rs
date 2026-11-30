@@ -1675,6 +1675,9 @@ fn emit_expr(expr: &Expression) -> Result<String, CodegenError> {
                         | Type::Download
                         | Type::List(_)
                         | Type::Struct(_)
+                        | Type::Opt(_)
+                        | Type::Map(..)
+                        | Type::Enum(_)
                         | Type::Dir
                 )
             {

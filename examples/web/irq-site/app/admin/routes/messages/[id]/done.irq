@@ -1,0 +1,12 @@
+use messages
+
+pub struct Path
+  id: i64
+
+# POST /admin/messages/:id/done: the message is answered.
+pub fn post(path: Path, db: Db) -> Redirect | err(NotFound, DbError)
+  auth: role(admin)
+  writes: db
+  body:
+    try messages.mark_handled(db, path.id)
+    return ok(redirect("/admin/messages"))

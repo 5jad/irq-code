@@ -1146,3 +1146,23 @@ fn opt_and_map_of_another_modules_struct_keep_its_name() {
     let response: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(response["value"], 10, "{response}");
 }
+
+/// A `match` on an `opt`, `map` or enum variable leaves the variable usable
+/// afterwards in compiled code (it once moved the value out).
+#[test]
+fn a_matched_variable_can_be_used_again_when_compiled() {
+    let root = temp_project();
+    let source = "mod m\n\nenum Shape\n  Circle(r: i64)\n  Dot\n\npub fn demo(name: str) -> str\n  body:\n    let phone: opt<str> = some(name)\n    let mut out: str = \"\"\n    match phone:\n      some(p):\n        out = p\n      none:\n        out = \"-\"\n    let again: opt<str> = phone\n    let s: Shape = Circle(r: 2)\n    match s:\n      Circle(c):\n        out = out + to_str(c.r)\n      Dot:\n        out = out\n    let t: Shape = s\n    let m: map<str, str> = {\"a\": \"b\"}\n    match lookup(m, \"a\"):\n      some(v):\n        out = out + v\n      none:\n        out = out\n    let kept: map<str, str> = m\n    match again:\n      some(q):\n        return out + q + to_str(len(kept))\n      none:\n        return out\n";
+    let file = root.join("m.irq");
+    std::fs::write(&file, source).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .args(["run"])
+        .arg(&file)
+        .args(["demo", "x"])
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+    let response: Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stdout)));
+    assert_eq!(response["value"], "x2bx1", "{response}");
+}

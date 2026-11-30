@@ -1,0 +1,81 @@
+# A message sent with the contact form.
+pub struct Message
+  id: i64
+  name: str
+  email: str
+  phone: opt<str>
+  text: str
+  handled: bool
+
+pub struct Draft
+  name: str
+  email: str
+  phone: opt<str>
+  text: str
+
+pub struct Count
+  n: i64
+
+# The form's rules, field by field, so the page can say which one is wrong.
+pub fn draft(name: str, email: str, phone: opt<str>, text: str) -> Draft | err(InvalidName, InvalidEmail, InvalidPhone, InvalidText)
+  body:
+    if len(name) == 0 or len(name) > 100:
+      return err(InvalidName)
+    let parts: list<str> = split(email, "@")
+    if len(parts) != 2 or len(email) > 254 or len(email) < 3:
+      return err(InvalidEmail)
+    match phone:
+      some(p):
+        if len(p) > 30:
+          return err(InvalidPhone)
+      none:
+        let nothing: bool = true
+    if len(text) == 0 or len(text) > 5000:
+      return err(InvalidText)
+    return ok(Draft(name: name, email: email, phone: phone, text: text))
+
+# The first field the form got wrong (`name`, `email`, `phone`, `message`),
+# or "" when every field is right.
+pub fn wrong_field(name: str, email: str, phone: opt<str>, text: str) -> str
+  body:
+    match draft(name, email, phone, text):
+      ok(d):
+        return ""
+      err(e):
+        if len(name) == 0 or len(name) > 100:
+          return "name"
+        let parts: list<str> = split(email, "@")
+        if len(parts) != 2 or len(email) > 254 or len(email) < 3:
+          return "email"
+        if len(text) == 0 or len(text) > 5000:
+          return "message"
+        return "phone"
+
+# What the contact page says about a wrong field.
+pub fn problem(field: str) -> str
+  body:
+    if field == "name":
+      return "اكتب اسمك (حتى 100 حرف)."
+    if field == "email":
+      return "تأكد من البريد الإلكتروني."
+    if field == "phone":
+      return "رقم الهاتف أطول من 30 حرفاً."
+    return "اكتب رسالتك (حتى 5000 حرف)."
+
+test "a message needs a name, an email and some text"
+  body:
+    match draft("", "a@b.iq", none, "hi"):
+      ok(d):
+        assert(false)
+      err(e):
+        assert(true)
+    match draft("Ali", "ali.example.iq", none, "hi"):
+      ok(d):
+        assert(false)
+      err(e):
+        assert(true)
+    match draft("Ali", "ali@example.iq", some("0770 000 0000"), "Hello"):
+      ok(d):
+        assert(d.name == "Ali")
+      err(e):
+        assert(false)

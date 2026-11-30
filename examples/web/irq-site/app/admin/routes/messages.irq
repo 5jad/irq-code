@@ -1,0 +1,33 @@
+use shared
+use messages
+
+# GET /admin/messages: every message, newest first, for the admin.
+pub fn get(db: Db) -> Html | err(DbError)
+  auth: role(admin)
+  reads: db
+  body:
+    let found: list<messages.Message> = try messages.all(db)
+    let head: Html = element("tr", {}, [element("th", {}, [text("#")]), element("th", {}, [text("من")]), element("th", {}, [text("الرسالة")]), element("th", {}, [text("الحالة")])])
+    let mut rows: list<Html> = [head]
+    for m in found:
+      let mut who: list<Html> = [text(m.name), element("br", {}, []), element("a", {"href": "mailto:" + m.email, "dir": "ltr"}, [text(m.email)])]
+      match m.phone:
+        some(p):
+          who = push(who, element("br", {}, []))
+          who = push(who, element("span", {"dir": "ltr"}, [text(p)]))
+        none:
+          who = who
+      let mut state: Html = element("span", {"class": "done"}, [text("تم الرد")])
+      if not m.handled:
+        let button: Html = element("button", {"type": "submit", "class": "button"}, [text("تم الرد")])
+        state = element("form", {"method": "post", "action": "/admin/messages/" + to_str(m.id) + "/done", "class": "inline"}, [button])
+      rows = push(rows, element("tr", {}, [element("td", {}, [text(to_str(m.id))]), element("td", {}, who), element("td", {"class": "text"}, [text(m.text)]), element("td", {}, [state])]))
+    let table: Html = element("table", {}, rows)
+    let out: Html = element("form", {"method": "post", "action": "/admin/logout"}, [element("button", {"type": "submit", "class": "button"}, [text("خروج")])])
+    let mut parts: list<Html> = []
+    if len(found) == 0:
+      parts = push(parts, element("p", {"class": "lead"}, [text("لا توجد رسائل بعد.")]))
+    else:
+      parts = push(parts, element("div", {"class": "table-wrap"}, [table]))
+    parts = push(parts, out)
+    return ok(shared.frame("الرسائل", "/admin", [shared.section("رسائل الموقع", parts)]))
