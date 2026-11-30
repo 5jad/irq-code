@@ -1057,7 +1057,10 @@ fn check_mail_and_jobs(app: &WebApp, modules: &[irq_hir::Module]) -> Vec<WebDiag
             problems.push(WebDiagnostic::web(
                 manifest(),
                 None,
-                format!("{at}: a job runs a `pub fn` of {}", service.display()),
+                format!(
+                    "{at}: a job runs a `pub fn` of {}",
+                    service.to_string_lossy().replace('\\', "/")
+                ),
             ));
             continue;
         };
