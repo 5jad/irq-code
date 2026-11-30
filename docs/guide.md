@@ -354,7 +354,7 @@ Use parentheses whenever it helps readability: `(a + b) * c`, `not (x == y)`.
   `to_str(n)`.
 - `==` and `!=` work on every type except `Dir` (integers, bools, strings, lists, structs;
   lists and structs compare element by element / field by field).
-- `<` `<=` `>` `>=` work on **integers only**. Strings cannot be ordered with them.
+- `<` `<=` `>` `>=` work on integers of the same type and on strings.
 - Conditions of `if` / `while` must be `bool`: `if n:` is an error; write `if n != 0:`.
 - There is no ternary operator and no `if`-expression. Use an `if` statement with two
   `return`s or two assignments.
@@ -463,7 +463,7 @@ block** (put it inside an `if` when it is conditional).
 ```irq
 mod search
 
-pub fn index_of(xs: list<i64>, target: i64) -> i64
+pub fn position_of(xs: list<i64>, target: i64) -> i64
   body:
     let mut i: i64 = 0
     for x in xs:
@@ -703,6 +703,8 @@ let first: i64 = try get(xs, 0)     # can fail with OutOfBounds
 xs = try set(xs, 0, 99)             # replace an element; can fail with OutOfBounds
 for x in xs:                        # iterate over a snapshot
   ...
+let s: list<i64> = sort(xs)         # smallest first (integers, str or bool)
+let r: list<i64> = reverse(xs)      # last first
 ```
 
 - Positions are `u64` and start at `0`.
@@ -801,8 +803,8 @@ pub fn report(text: str) -> str
 - `str` holds Unicode text. `len(s)` counts **characters** (code points), and every position
   is a character position. `len("عالم") == 4`.
 - `+` joins strings. Convert numbers with `to_str(n)`.
-- `==` / `!=` compare strings. There is no `<` on strings; compare character codes with
-  `code_at` if you need an order.
+- `==` / `!=` compare strings, and `<` `<=` `>` `>=` order them by character code
+  (`"B" < "a"`, as in a dictionary that puts capitals first).
 - A string literal is one line; use `\n` for a newline.
 
 | Function | Result | Fails with |
@@ -813,6 +815,12 @@ pub fn report(text: str) -> str
 | `slice(s, start, end)` | characters `start .. end-1` | `OutOfBounds` |
 | `split(s, sep)` | `list<str>`; `split(s, "")` gives the characters | |
 | `parse_i64(s)` | `i64` | `InvalidNumber` |
+| `contains(s, part)` / `starts_with(s, p)` / `ends_with(s, p)` | `bool` | |
+| `index_of(s, part)` | `opt<u64>`: the character position of the first `part` | |
+| `replace(s, from, to)` | every `from` replaced (an empty `from` changes nothing) | |
+| `trim(s)` | without spaces and line breaks at both ends | |
+| `upper(s)` / `lower(s)` | in capitals / small letters (Unicode) | |
+| `join(parts, sep)` | a `list<str>` joined with `sep` | |
 | `to_str(x)` | text of an integer, `bool` or `str` | |
 
 ```irq
@@ -1239,6 +1247,13 @@ fallible and needs `try` or `match`.
 | `let x: T = try decode_json(s)` | `str` | `T` from context | `InvalidData` |
 | `to_i32(x)` `to_i64(x)` `to_u32(x)` `to_u64(x)` | any integer | that type | `Overflow` when lossy (§4) |
 | `checked_add/sub/mul(a, b)` | two of the same integer type | that type | `Overflow` |
+| `min(a, b)` / `max(a, b)` | two integers of one type, or two `str` | that type | |
+| `abs(n)` | `i32` or `i64` | that type | `Overflow` (only for the smallest value) |
+| `sort(xs)` / `reverse(xs)` | a list (`sort`: of integers, `str` or `bool`) | that list type | |
+| `contains`, `starts_with`, `ends_with` | two `str` | `bool` | |
+| `index_of(s, part)` | two `str` | `opt<u64>` | |
+| `replace(s, from, to)`, `trim(s)`, `upper(s)`, `lower(s)` | `str` | `str` | |
+| `join(parts, sep)` | `list<str>`, `str` | `str` | |
 | `checked_div/rem(a, b)` | two of the same integer type | that type | `DivisionByZero`, `Overflow` |
 | `read_text(d, p)` | `Dir`, `str` | `str` | `NotFound`, `Denied`, `InvalidPath`, `InvalidData` |
 | `write_text(d, p, t)` | `Dir`, `str`, `str` | `()` | `NotFound`, `Denied`, `InvalidPath`, `IoError` |
@@ -1556,19 +1571,17 @@ pub fn total(g: list<list<i64>>) -> i64
 
 ### Building text
 
+`join(parts, sep)` puts a list of strings together; build the parts with a loop:
+
 ```irq
 mod report
 
-pub fn join(parts: list<str>, sep: str) -> str
+pub fn line(names: list<str>, total: i64) -> str
   body:
-    let mut out: str = ""
-    let mut first: bool = true
-    for p in parts:
-      if not first:
-        out = out + sep
-      out = out + p
-      first = false
-    return out
+    let mut parts: list<str> = []
+    for n in names:
+      parts = push(parts, upper(trim(n)))
+    return join(sort(parts), ", ") + ": " + to_str(total)
 ```
 
 ---

@@ -773,10 +773,10 @@ impl<'m, 'h> Machine<'m, 'h> {
             BinaryOp::And | BinaryOp::Or => Value::Bool(boolean(&r)),
             BinaryOp::Equal => Value::Bool(l == r),
             BinaryOp::NotEqual => Value::Bool(l != r),
-            BinaryOp::Less => Value::Bool(int(&l) < int(&r)),
-            BinaryOp::LessEqual => Value::Bool(int(&l) <= int(&r)),
-            BinaryOp::Greater => Value::Bool(int(&l) > int(&r)),
-            BinaryOp::GreaterEqual => Value::Bool(int(&l) >= int(&r)),
+            BinaryOp::Less => Value::Bool(order(&l, &r).is_lt()),
+            BinaryOp::LessEqual => Value::Bool(order(&l, &r).is_le()),
+            BinaryOp::Greater => Value::Bool(order(&l, &r).is_gt()),
+            BinaryOp::GreaterEqual => Value::Bool(order(&l, &r).is_ge()),
             BinaryOp::Add if expr.ty == Type::Str => {
                 Value::Str(format!("{}{}", string(&l), string(&r)))
             }
@@ -1199,6 +1199,69 @@ impl<'m, 'h> Machine<'m, 'h> {
                 Ok(n) => Value::Int(n.into()),
                 Err(_) => return Ok(Err("InvalidNumber".into())),
             },
+            "contains" => Value::Bool(string(&values[0]).contains(string(&values[1]))),
+            "starts_with" => Value::Bool(string(&values[0]).starts_with(string(&values[1]))),
+            "ends_with" => Value::Bool(string(&values[0]).ends_with(string(&values[1]))),
+            "index_of" => {
+                let (s, part) = (string(&values[0]), string(&values[1]));
+                Value::Opt(
+                    s.find(part)
+                        .map(|at| Box::new(Value::Int(s[..at].chars().count() as i128))),
+                )
+            }
+            "replace" => {
+                let (s, from, to) = (string(&values[0]), string(&values[1]), string(&values[2]));
+                Value::Str(if from.is_empty() {
+                    s.to_owned()
+                } else {
+                    s.replace(from, to)
+                })
+            }
+            "trim" => Value::Str(string(&values[0]).trim().to_owned()),
+            "upper" => Value::Str(string(&values[0]).to_uppercase()),
+            "lower" => Value::Str(string(&values[0]).to_lowercase()),
+            "join" => {
+                let Value::List(items) = &values[0] else {
+                    unreachable!("checked: join takes list<str>")
+                };
+                let parts: Vec<&str> = items.iter().map(string).collect();
+                Value::Str(parts.join(string(&values[1])))
+            }
+            "sort" => {
+                let Value::List(mut items) = values[0].clone() else {
+                    unreachable!("checked: sort takes a list")
+                };
+                items.sort_by(order);
+                Value::List(items)
+            }
+            "reverse" => {
+                let Value::List(mut items) = values[0].clone() else {
+                    unreachable!("checked: reverse takes a list")
+                };
+                items.reverse();
+                Value::List(items)
+            }
+            "min" | "max" => {
+                let less = order(&values[0], &values[1]) == std::cmp::Ordering::Less;
+                let first = (name == "min") == less || order(&values[0], &values[1]).is_eq();
+                if first {
+                    values[0].clone()
+                } else {
+                    values[1].clone()
+                }
+            }
+            "abs" => {
+                let n = int(&values[0]);
+                let min = if ty == &Type::I32 {
+                    i128::from(i32::MIN)
+                } else {
+                    i128::from(i64::MIN)
+                };
+                if n == min {
+                    return Ok(Err("Overflow".into()));
+                }
+                Value::Int(n.abs())
+            }
             other => {
                 return Err(Trap::Unsupported(format!(
                     "`{other}` (the interpreter does no file IO)"
@@ -1222,5 +1285,15 @@ fn texts_of(v: &Value) -> Vec<String> {
     match v {
         Value::List(items) => items.iter().map(text_of).collect(),
         _ => Vec::new(),
+    }
+}
+
+/// The order of two integers, strings (by code point, as Rust orders them) or
+/// bools (`false` first): the same order compiled code uses.
+fn order(a: &Value, b: &Value) -> std::cmp::Ordering {
+    match (a, b) {
+        (Value::Str(x), Value::Str(y)) => x.cmp(y),
+        (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
+        _ => int(a).cmp(&int(b)),
     }
 }

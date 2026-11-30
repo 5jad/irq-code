@@ -7,7 +7,7 @@ pub struct Point
 
 pub fn manhattan(a: Point, b: Point) -> i64
   body:
-    return math.abs(a.x - b.x) + math.abs(a.y - b.y)
+    return math.magnitude(a.x - b.x) + math.magnitude(a.y - b.y)
 
 pub fn origin() -> Point
   body:

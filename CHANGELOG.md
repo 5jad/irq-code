@@ -5,6 +5,14 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **Text, order and numbers:** `contains`, `starts_with`, `ends_with`, `index_of` (a
+  character position, `opt<u64>`), `replace`, `trim`, `upper`, `lower` and `join`; `<`
+  `<=` `>` `>=` on strings (by character code); `sort` and `reverse` for lists; `min`,
+  `max`, and `abs` (`Overflow` only for the smallest value). A literal argument takes its
+  type from the context (`let xs: list<i64> = sort([3, 1])`, `min(4, n)`). The names are
+  now built-ins, so a function of the same name must be renamed (the project example's
+  `abs` became `magnitude`).
+
 - **Fix:** compiled code moved an `opt`, `map` or enum variable into a `match`, so using
   the variable after the `match` did not compile (`irq web build` of a site that matched
   on an optional form field). Such variables are now cloned like strings and lists.

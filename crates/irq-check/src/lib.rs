@@ -1749,6 +1749,9 @@ fn intrinsic(
         "element" => 3,
         "send_mail" => 4,
         "http_post" => 3,
+        "trim" | "upper" | "lower" | "sort" | "reverse" | "abs" => 1,
+        "contains" | "starts_with" | "ends_with" | "index_of" | "join" | "min" | "max" => 2,
+        "replace" => 3,
         "get" | "push" | "char_at" | "code_at" | "split" | "read_text" | "list_dir"
         | "path_exists" | "subdir" | "remove" | "lookup" | "has" => 2,
         _ => 3,
@@ -2074,6 +2077,68 @@ fn intrinsic(
             expect(0, "str")?;
             expect(1, "str")?;
             "list<str>".to_owned()
+        }
+        "contains" | "starts_with" | "ends_with" => {
+            expect(0, "str")?;
+            expect(1, "str")?;
+            "bool".to_owned()
+        }
+        "index_of" => {
+            expect(0, "str")?;
+            expect(1, "str")?;
+            "opt<u64>".to_owned()
+        }
+        "replace" => {
+            expect(0, "str")?;
+            expect(1, "str")?;
+            expect(2, "str")?;
+            "str".to_owned()
+        }
+        "trim" | "upper" | "lower" => {
+            expect(0, "str")?;
+            "str".to_owned()
+        }
+        "join" => {
+            expect(0, "list<str>")?;
+            expect(1, "str")?;
+            "str".to_owned()
+        }
+        "sort" | "reverse" => {
+            let ty = infer(&arguments[0], env, ctx)?;
+            let orderable =
+                list_element(&ty).is_some_and(|e| integer_type(e) || e == "str" || e == "bool");
+            if name == "sort" && !orderable {
+                return Err(format!(
+                    "`sort` orders a list of integers, `str` or `bool`, found `{ty}`; sort rows in SQL with ORDER BY"
+                ));
+            }
+            if list_element(&ty).is_none() {
+                return Err(format!("`reverse` needs a list, found `{ty}`"));
+            }
+            ty
+        }
+        "min" | "max" => {
+            let (a, b) = (&arguments[0], &arguments[1]);
+            let ty = if is_const_integer(a) && !is_const_integer(b) {
+                infer(b, env, ctx)?
+            } else {
+                infer(a, env, ctx)?
+            };
+            expect(0, &ty)?;
+            if !integer_type(&ty) && ty != "str" {
+                return Err(format!("`{name}` compares integers or `str`, found `{ty}`"));
+            }
+            expect(1, &ty)?;
+            ty
+        }
+        "abs" => {
+            let ty = infer(&arguments[0], env, ctx)?;
+            if ty != "i32" && ty != "i64" {
+                return Err(format!(
+                    "`abs` is for `i32` and `i64` (unsigned values are already positive), found `{ty}`"
+                ));
+            }
+            ty
         }
         "read_text" | "list_dir" | "path_exists" | "subdir" | "write_text" => {
             expect(0, "Dir")?;
@@ -2525,11 +2590,11 @@ fn infer(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, Strin
                 | BinaryOp::LessEqual
                 | BinaryOp::Greater
                 | BinaryOp::GreaterEqual => {
-                    if l == r && integer_type(&l) {
+                    if l == r && (integer_type(&l) || l == "str") {
                         Ok("bool".into())
                     } else {
                         Err(format!(
-                            "ordered comparison requires matching integer types, found `{l}` and `{r}`"
+                            "ordered comparison requires matching integer types or two `str`, found `{l}` and `{r}`"
                         ))
                     }
                 }
@@ -2808,6 +2873,21 @@ fn const_int(expr: &Expression) -> Option<i128> {
     }
 }
 
+/// A literal list or integer, or `sort`/`reverse`/`min`/`max`/`abs` of only
+/// such: its type comes from where it is used.
+fn takes_context(expr: &Expression) -> bool {
+    match expr {
+        Expression::List(_) => true,
+        Expression::Try(inner) => takes_context(inner),
+        Expression::Call { callee, arguments }
+            if matches!(callee.as_str(), "sort" | "reverse" | "min" | "max" | "abs") =>
+        {
+            arguments.iter().all(takes_context)
+        }
+        other => is_const_integer(other),
+    }
+}
+
 fn infer_expected(
     expr: &Expression,
     expected: &str,
@@ -2862,6 +2942,31 @@ fn infer_expected(
             }
             _ => {}
         }
+    }
+    // Built-ins whose result has their argument's type take it from the context:
+    // `let xs: list<i64> = sort([3, 1])`, `let m: u64 = max(1, 2)`.
+    let call = match expr {
+        Expression::Try(inner) => inner.as_ref(),
+        other => other,
+    };
+    if let Expression::Call { callee, arguments } = call
+        && matches!(callee.as_str(), "sort" | "reverse" | "min" | "max" | "abs")
+        && arguments.iter().all(takes_context)
+    {
+        for argument in arguments {
+            let found = infer_expected(argument, expected, env, signatures)?;
+            if found != expected {
+                return Err(format!("`{callee}` gives `{found}`, expected `{expected}`"));
+            }
+        }
+        if callee == "sort"
+            && !list_element(expected).is_some_and(|e| integer_type(e) || e == "str" || e == "bool")
+        {
+            return Err(format!(
+                "`sort` orders a list of integers, `str` or `bool`, found `{expected}`"
+            ));
+        }
+        return Ok(expected.to_owned());
     }
     if integer_type(expected) && is_const_integer(expr) {
         if has_const_zero_divisor(expr) {

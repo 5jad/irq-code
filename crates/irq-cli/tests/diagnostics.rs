@@ -1166,3 +1166,30 @@ fn a_matched_variable_can_be_used_again_when_compiled() {
         .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stdout)));
     assert_eq!(response["value"], "x2bx1", "{response}");
 }
+
+/// The text built-ins give the same answers compiled and interpreted.
+#[test]
+fn text_builtins_agree_compiled_and_interpreted() {
+    let example = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/text.irq");
+    for (function, arg) in [
+        ("search", "مرحبا عالم!"),
+        ("search", "nothing here"),
+        ("tidy", "  a b c "),
+        ("ordered", "pear,apple,fig,Apple"),
+        ("magnitude", "-9223372036854775808"),
+        ("magnitude", "-5"),
+    ] {
+        let answer = |command: &str| {
+            let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+                .arg(command)
+                .arg(&example)
+                .args([function, arg])
+                .output()
+                .unwrap();
+            serde_json::from_slice::<Value>(&output.stdout).unwrap()
+        };
+        let compiled = answer("run");
+        assert_eq!(compiled, answer("interpret"), "{function}({arg})");
+        assert_ne!(compiled["status"], "error", "{compiled}");
+    }
+}

@@ -62,6 +62,7 @@ fn emit_prelude(tags: BTreeSet<String>, db: bool, uploads: bool, out: &mut Strin
     out.push_str(JSON_RUNTIME);
     out.push_str(IO_RUNTIME);
     out.push_str(HTML_RUNTIME);
+    out.push_str(TEXT_RUNTIME);
     if db {
         out.push_str(DB_RUNTIME);
     }
@@ -102,6 +103,18 @@ fn __rt_irq_download(id: &str) -> Result<String, IrqError> {
 #[allow(dead_code)]
 fn __rt_irq_delete_upload(id: &str) -> Result<(), IrqError> {
     if __rt_upload_delete(id) { Ok(()) } else { Err(IrqError::NotFound) }
+}
+"#;
+
+/// Text built-ins: positions count characters, as `len` and `slice` do.
+const TEXT_RUNTIME: &str = r#"
+#[allow(dead_code)]
+fn __rt_index_of(s: &str, part: &str) -> Option<u64> {
+    s.find(part).map(|at| s[..at].chars().count() as u64)
+}
+#[allow(dead_code)]
+fn __rt_replace(s: &str, from: &str, to: &str) -> String {
+    if from.is_empty() { s.to_string() } else { s.replace(from, to) }
 }
 "#;
 
@@ -1970,6 +1983,50 @@ fn emit_intrinsic(name: &str, args: &[Expression], ty: &Type) -> Result<String, 
             emit_borrow(&args[0])?
         ),
         "to_str" => format!("({}).to_string()", emit_expr(&args[0])?),
+        "contains" | "starts_with" | "ends_with" => format!(
+            "({}).{name}(({}).as_str())",
+            emit_borrow(&args[0])?,
+            emit_borrow(&args[1])?
+        ),
+        "index_of" => format!(
+            "__rt_index_of({}, {})",
+            emit_borrow(&args[0])?,
+            emit_borrow(&args[1])?
+        ),
+        "replace" => format!(
+            "__rt_replace({}, {}, {})",
+            emit_borrow(&args[0])?,
+            emit_borrow(&args[1])?,
+            emit_borrow(&args[2])?
+        ),
+        "trim" => format!("({}).trim().to_string()", emit_borrow(&args[0])?),
+        "upper" => format!("({}).to_uppercase()", emit_borrow(&args[0])?),
+        "lower" => format!("({}).to_lowercase()", emit_borrow(&args[0])?),
+        "join" => format!(
+            "({}).join(({}).as_str())",
+            emit_borrow(&args[0])?,
+            emit_borrow(&args[1])?
+        ),
+        "sort" => format!(
+            "{{ let mut __tmp_list: {} = {}; __tmp_list.sort(); __tmp_list }}",
+            rust_type(ty),
+            emit_expr(&args[0])?
+        ),
+        "reverse" => format!(
+            "{{ let mut __tmp_list: {} = {}; __tmp_list.reverse(); __tmp_list }}",
+            rust_type(ty),
+            emit_expr(&args[0])?
+        ),
+        "min" | "max" => format!(
+            "::std::cmp::{name}::<{}>({}, {})",
+            rust_type(ty),
+            emit_expr(&args[0])?,
+            emit_expr(&args[1])?
+        ),
+        "abs" => format!(
+            "({}).checked_abs().ok_or(IrqError::Overflow)",
+            emit_expr(&args[0])?
+        ),
         "split" => format!(
             "{{ let __tmp_s: &String = {}; let __tmp_sep: String = {}; if __tmp_sep.is_empty() {{ __tmp_s.chars().map(|c| c.to_string()).collect::<Vec<String>>() }} else {{ __tmp_s.split(__tmp_sep.as_str()).map(String::from).collect::<Vec<String>>() }} }}",
             emit_borrow(&args[0])?,

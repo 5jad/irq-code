@@ -162,7 +162,7 @@ fn squares(n: u64) -> list<u64>
       i = i + 1
     return out
 
-fn sort(xs: list<i32>) -> list<i32> | err(OutOfBounds)
+fn insertion_sort(xs: list<i32>) -> list<i32> | err(OutOfBounds)
   body:
     let mut a: list<i32> = xs
     let mut i: u64 = 1
@@ -233,7 +233,7 @@ mod generated_tests {
     use super::*;
     #[test] fn sums() { assert_eq!(__irq_sum(vec![1, -2, 40]), Ok(Ok(39))); assert_eq!(__irq_sum(vec![]), Ok(Ok(0))); }
     #[test] fn push_builds() { assert_eq!(__irq_squares(4), Ok(vec![0, 1, 4, 9])); }
-    #[test] fn sorts_in_place() { assert_eq!(__irq_sort(vec![5, -1, 3, 3, 0]), Ok(Ok(vec![-1, 0, 3, 3, 5]))); }
+    #[test] fn sorts_in_place() { assert_eq!(__irq_insertion_sort(vec![5, -1, 3, 3, 0]), Ok(Ok(vec![-1, 0, 3, 3, 5]))); }
     #[test] fn splits_and_joins() { assert_eq!(__irq_reverse_words("a bb ccc".into()), Ok(Ok("ccc bb a".into()))); }
     #[test] fn code_points() { assert_eq!(__irq_digit_value("x7".into(), 1), Ok(Ok(7))); assert_eq!(__irq_digit_value("x".into(), 5), Ok(Err(IrqError::OutOfBounds))); }
     #[test] fn parses() { assert_eq!(__irq_parse_or_zero("-42".into()), Ok(-42)); assert_eq!(__irq_parse_or_zero("4x".into()), Ok(0)); }

@@ -892,13 +892,35 @@ fn lower_expr(
                 && !matches!(callee.as_str(), "get" | "set");
             let lower =
                 |e: &ast::Expression, h: Option<&Type>| lower_expr(e, h, locals, signatures);
+            // `min(4, n)`: a literal takes the type of the other side (or the context).
+            if matches!(callee.as_str(), "min" | "max") {
+                let (a, b) = (&arguments[0], &arguments[1]);
+                let (la, lb) = if is_const_expr(a) && !is_const_expr(b) {
+                    let lb = lower(b, hint)?;
+                    (lower(a, Some(&lb.ty))?, lb)
+                } else {
+                    let la = lower(a, hint)?;
+                    let lb = lower(b, Some(&la.ty))?;
+                    (la, lb)
+                };
+                return Ok(Expression {
+                    ty: la.ty.clone(),
+                    kind: ExpressionKind::Intrinsic {
+                        name: callee.clone(),
+                        args: vec![la, lb],
+                        fallible: false,
+                    },
+                });
+            }
             let first = match callee.as_str() {
                 "char_at" | "code_at" | "slice" | "parse_i64" | "split" | "decode_json"
-                | "hash_password" | "verify_password" | "text" | "trusted_html" | "page"
-                | "element" | "redirect" | "sign_in" | "sign_out" | "stylesheet" | "script" => {
-                    lower(&arguments[0], Some(&Type::Str))?
-                }
+                | "contains" | "starts_with" | "ends_with" | "index_of" | "replace" | "trim"
+                | "upper" | "lower" | "hash_password" | "verify_password" | "text"
+                | "trusted_html" | "page" | "element" | "redirect" | "sign_in" | "sign_out"
+                | "stylesheet" | "script" => lower(&arguments[0], Some(&Type::Str))?,
                 "fragment" => lower(&arguments[0], Some(&Type::List(Box::new(Type::Html))))?,
+                "join" => lower(&arguments[0], Some(&Type::List(Box::new(Type::Str))))?,
+                "sort" | "reverse" | "abs" => lower(&arguments[0], hint)?,
                 _ => lower(&arguments[0], None)?,
             };
             let elem = match &first.ty {
@@ -925,7 +947,12 @@ fn lower_expr(
                     ("element", 2) | ("page", 1) => Some(Type::List(Box::new(Type::Html))),
                     ("start_session", 2) => Some(Type::List(Box::new(Type::Str))),
                     ("put", 2) => map_value.clone(),
+                    ("min" | "max", 1) => Some(first.ty.clone()),
                     ("split", _)
+                    | (
+                        "contains" | "starts_with" | "ends_with" | "index_of" | "replace" | "join",
+                        _,
+                    )
                     | ("read_text", _)
                     | ("write_text", _)
                     | ("list_dir", _)
@@ -938,7 +965,9 @@ fn lower_expr(
             let ty = match callee.as_str() {
                 "len" => Type::U64,
                 "get" => elem.ok_or_else(|| LowerError("`get` needs a list".into()))?,
-                "push" | "set" | "put" | "remove" => first.ty.clone(),
+                "push" | "set" | "put" | "remove" | "sort" | "reverse" | "min" | "max" | "abs" => {
+                    first.ty.clone()
+                }
                 "decode_json" => hint
                     .cloned()
                     .ok_or_else(|| LowerError("`decode_json` without a target type".into()))?,
@@ -969,6 +998,9 @@ fn lower_expr(
                 "code_at" => Type::U32,
                 "parse_i64" => Type::I64,
                 "split" | "list_dir" => Type::List(Box::new(Type::Str)),
+                "contains" | "starts_with" | "ends_with" => Type::Bool,
+                "index_of" => Type::Opt(Box::new(Type::U64)),
+                "replace" | "trim" | "upper" | "lower" | "join" => Type::Str,
                 "write_text" => Type::Unit,
                 "path_exists" => Type::Bool,
                 "subdir" => Type::Dir,
@@ -1203,6 +1235,9 @@ fn expression_type(
                 "code_at" => Type::U32,
                 "parse_i64" => Type::I64,
                 "split" | "list_dir" => Type::List(Box::new(Type::Str)),
+                "contains" | "starts_with" | "ends_with" => Type::Bool,
+                "index_of" => Type::Opt(Box::new(Type::U64)),
+                "replace" | "trim" | "upper" | "lower" | "join" => Type::Str,
                 "write_text" => Type::Unit,
                 "path_exists" => Type::Bool,
                 "subdir" => Type::Dir,
@@ -1210,7 +1245,7 @@ fn expression_type(
                     Type::List(elem) => *elem,
                     _ => return Err(LowerError("`get` needs a list".into())),
                 },
-                "push" | "set" | "put" | "remove" => {
+                "push" | "set" | "put" | "remove" | "sort" | "reverse" | "min" | "max" | "abs" => {
                     expression_type(&arguments[0], locals, signatures)?
                 }
                 "has" => Type::Bool,

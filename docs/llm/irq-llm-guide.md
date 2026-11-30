@@ -270,6 +270,13 @@ see only parameters and `result`. `irq verify` can also prove them for loop-free
 bool code; a caller only knows what a callee's `ensures` promises, so state results exactly
 (`ensures: result == high - low`) when callers rely on them.
 
+## Text, order and numbers
+`contains(s, p)`, `starts_with(s, p)`, `ends_with(s, p)` -> bool; `index_of(s, p)` -> opt<u64>
+(character position); `replace(s, from, to)`, `trim(s)`, `upper(s)`, `lower(s)` -> str;
+`join(parts, sep)` -> str. Strings compare with `<` `<=` `>` `>=` (by character code).
+`sort(xs)` (integers, str or bool) and `reverse(xs)` return a new list; `min(a, b)`,
+`max(a, b)`; `abs(n)` for i32/i64 can fail with Overflow (use `try`).
+
 ## Tests
 `test "what it checks"` + `  body:` at top level, next to the code. Only tests may call
 `assert(bool)`. A test has no parameters, no other section and needs no final `return`.
