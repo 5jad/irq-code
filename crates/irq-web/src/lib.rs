@@ -1501,12 +1501,12 @@ fn build_feature(
                     ));
                 }
                 for f in &s.fields {
-                    if !matches!(f.ty.as_str(), "str" | "i32" | "i64" | "u32" | "u64") {
+                    if !matches!(f.ty.as_str(), "str" | "i32" | "i64" | "u32" | "u64" | "dec") {
                         problems.push(WebDiagnostic::web(
                             Some(relative.clone()),
                             Some(s.line),
                             format!(
-                                "`Path.{}`: a URL parameter is `str` or an integer type",
+                                "`Path.{}`: a URL parameter is `str`, an integer type or `dec`",
                                 f.name
                             ),
                         ));
@@ -1525,12 +1525,12 @@ fn build_feature(
         }
         if let Some(q) = &query_struct {
             for f in &q.fields {
-                if !type_is(&f.ty, &["str", "bool", "i32", "i64", "u32", "u64"]) {
+                if !type_is(&f.ty, &["str", "bool", "i32", "i64", "u32", "u64", "dec"]) {
                     problems.push(WebDiagnostic::web(
                         Some(relative.clone()),
                         Some(q.line),
                         format!(
-                            "`Query.{}`: a query field is str, bool, an integer or opt of one",
+                            "`Query.{}`: a query field is str, bool, an integer, dec or opt of one",
                             f.name
                         ),
                     ));

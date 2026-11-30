@@ -1223,6 +1223,38 @@ fn time_builtins_agree_compiled_and_interpreted() {
     }
 }
 
+/// `dec` arithmetic, rounding, parsing and traps give the same answers
+/// compiled and interpreted.
+#[test]
+fn decimals_agree_compiled_and_interpreted() {
+    let example = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/money.irq");
+    for args in [
+        vec!["exact", "0.1", "0.2"],
+        vec!["exact", "-2.5", "0.000001"],
+        vec!["exact", "100000000000000000000", "2"],
+        vec!["split_bill", "100", "3"],
+        vec!["split_bill", "1", "0"],
+        vec!["read_price", " 1250.50 "],
+        vec!["read_price", "-1"],
+        vec!["read_price", "1.1234567"],
+        vec!["whole", "-7.9"],
+        vec!["as_json", "19.99"],
+    ] {
+        let answer = |command: &str| {
+            let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+                .arg(command)
+                .arg(&example)
+                .args(&args)
+                .output()
+                .unwrap();
+            serde_json::from_slice::<Value>(&output.stdout).unwrap()
+        };
+        let compiled = answer("run");
+        assert_eq!(compiled, answer("interpret"), "{args:?}");
+        assert_ne!(compiled["status"], "error", "{compiled}");
+    }
+}
+
 /// `match e:` tells errors apart, compiled and interpreted alike, and must name
 /// every error in order.
 #[test]

@@ -35,6 +35,9 @@ fn rust_scalar(ty: &str) -> &'static str {
 fn parse_scalar(raw: &str, ty: &str, on_error: &str) -> String {
     match ty {
         "str" => format!("{raw}.to_string()"),
+        "dec" => {
+            format!("match __rt_dec_parse(&{raw}) {{ Some(v) => IrqDec(v), None => {on_error} }}")
+        }
         "bool" => format!(
             "match {raw}.as_str() {{ \"true\" => true, \"false\" => false, _ => {on_error} }}"
         ),

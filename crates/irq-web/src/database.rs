@@ -276,7 +276,7 @@ fn column_fits(decl: Option<&str>, ty: &Type) -> bool {
     let text = decl.contains("CHAR") || decl.contains("CLOB") || decl.contains("TEXT");
     match base {
         Type::I32 | Type::I64 | Type::U32 | Type::U64 | Type::Bool => !text,
-        Type::Str => !integer,
+        Type::Str | Type::Dec => !integer,
         _ => true,
     }
 }
@@ -425,6 +425,7 @@ fn irq_type_name(ty: &Type) -> String {
         Type::U64 => "u64".into(),
         Type::Bool => "bool".into(),
         Type::Str => "str".into(),
+        Type::Dec => "dec".into(),
         Type::Opt(inner) => format!("opt<{}>", irq_type_name(inner)),
         Type::List(inner) => format!("list<{}>", irq_type_name(inner)),
         Type::Struct(name) | Type::Enum(name) => crate::unmangle(name),

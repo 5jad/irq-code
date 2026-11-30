@@ -1000,7 +1000,10 @@ fn field_path_type(base: &str, path: &[String], ctx: &Ctx) -> Result<String, Str
 }
 
 fn scalar_type(ty: &str) -> bool {
-    matches!(ty, "i32" | "i64" | "u32" | "u64" | "bool" | "str" | "()")
+    matches!(
+        ty,
+        "i32" | "i64" | "u32" | "u64" | "dec" | "bool" | "str" | "()"
+    )
 }
 
 fn expect_bool(
@@ -1758,7 +1761,9 @@ fn intrinsic(
         "element" => 3,
         "send_mail" => 4,
         "http_post" => 3,
-        "trim" | "upper" | "lower" | "sort" | "reverse" | "abs" | "weekday" => 1,
+        "trim" | "upper" | "lower" | "sort" | "reverse" | "abs" | "weekday" | "to_dec"
+        | "int_part" | "parse_dec" => 1,
+        "round_dec" | "format_dec" => 2,
         "format_time" | "parse_time" => 2,
         "contains" | "starts_with" | "ends_with" | "index_of" | "join" | "min" | "max" => 2,
         "replace" => 3,
@@ -2072,9 +2077,9 @@ fn intrinsic(
         }
         "to_str" => {
             let ty = infer(&arguments[0], env, ctx)?;
-            if !integer_type(&ty) && ty != "bool" && ty != "str" {
+            if !integer_type(&ty) && ty != "bool" && ty != "str" && ty != "dec" {
                 return Err(format!(
-                    "`to_str` needs an integer, bool or str, found `{ty}`"
+                    "`to_str` needs an integer, `dec`, bool or str, found `{ty}`"
                 ));
             }
             "str".to_owned()
@@ -2087,6 +2092,33 @@ fn intrinsic(
             expect(0, "str")?;
             expect(1, "str")?;
             "list<str>".to_owned()
+        }
+        "to_dec" => {
+            let ty = infer(&arguments[0], env, ctx)?;
+            if !integer_type(&ty) && !is_const_integer(&arguments[0]) {
+                return Err(format!(
+                    "`to_dec` makes a `dec` of an integer, found `{ty}`"
+                ));
+            }
+            "dec".to_owned()
+        }
+        "int_part" => {
+            expect(0, "dec")?;
+            "i64".to_owned()
+        }
+        "parse_dec" => {
+            expect(0, "str")?;
+            "dec".to_owned()
+        }
+        "round_dec" | "format_dec" => {
+            expect(0, "dec")?;
+            expect(1, "u32")?;
+            if !matches!(&arguments[1], Expression::Integer(0..=6)) {
+                return Err(format!(
+                    "`{name}` takes the number of decimal places as a literal from 0 to 6"
+                ));
+            }
+            if name == "round_dec" { "dec" } else { "str" }.to_owned()
         }
         "format_time" => {
             expect(0, "i64")?;
@@ -2149,17 +2181,19 @@ fn intrinsic(
                 infer(a, env, ctx)?
             };
             expect(0, &ty)?;
-            if !integer_type(&ty) && ty != "str" {
-                return Err(format!("`{name}` compares integers or `str`, found `{ty}`"));
+            if !integer_type(&ty) && ty != "str" && ty != "dec" {
+                return Err(format!(
+                    "`{name}` compares integers, `dec` or `str`, found `{ty}`"
+                ));
             }
             expect(1, &ty)?;
             ty
         }
         "abs" => {
             let ty = infer(&arguments[0], env, ctx)?;
-            if ty != "i32" && ty != "i64" {
+            if ty != "i32" && ty != "i64" && ty != "dec" {
                 return Err(format!(
-                    "`abs` is for `i32` and `i64` (unsigned values are already positive), found `{ty}`"
+                    "`abs` is for `i32`, `i64` and `dec` (unsigned values are already positive), found `{ty}`"
                 ));
             }
             ty
@@ -2291,6 +2325,7 @@ fn infer(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, Strin
                 ))
             }
         }
+        Expression::Decimal(_) => Ok("dec".into()),
         Expression::Boolean(_) => Ok("bool".into()),
         Expression::String(_) => Ok("str".into()),
         Expression::Name(n) => match env.get(n) {
@@ -2530,10 +2565,12 @@ fn infer(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, Strin
                 return Err("compile-time integer overflow for default type `i32`".into());
             }
             let t = infer(value, env, signatures)?;
-            if matches!(t.as_str(), "i32" | "i64") {
+            if matches!(t.as_str(), "i32" | "i64" | "dec") {
                 Ok(t)
             } else {
-                Err(format!("unary `-` requires a signed integer, found `{t}`"))
+                Err(format!(
+                    "unary `-` requires a signed integer or `dec`, found `{t}`"
+                ))
             }
         }
         Expression::Unary {
@@ -2560,6 +2597,20 @@ fn infer(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, Strin
                 | BinaryOp::Remainder => {
                     if *op == BinaryOp::Add && l == "str" && r == "str" {
                         return Ok("str".into());
+                    }
+                    if l == "dec" && r == "dec" {
+                        if *op == BinaryOp::Remainder {
+                            return Err(
+                                "`%` is for integers; round a `dec` with `round_dec`".into()
+                            );
+                        }
+                        return Ok("dec".into());
+                    }
+                    if (l == "dec") != (r == "dec") && (integer_type(&l) || integer_type(&r)) {
+                        return Err(format!(
+                            "`dec` and `{}` do not mix: convert the integer with `to_dec(n)`, or write a literal as `2.0`",
+                            if l == "dec" { &r } else { &l }
+                        ));
                     }
                     if l == r && integer_type(&l) {
                         if is_const_integer(expr) {
@@ -2614,11 +2665,11 @@ fn infer(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, Strin
                 | BinaryOp::LessEqual
                 | BinaryOp::Greater
                 | BinaryOp::GreaterEqual => {
-                    if l == r && (integer_type(&l) || l == "str") {
+                    if l == r && (integer_type(&l) || l == "str" || l == "dec") {
                         Ok("bool".into())
                     } else {
                         Err(format!(
-                            "ordered comparison requires matching integer types or two `str`, found `{l}` and `{r}`"
+                            "ordered comparison requires two values of one integer type, `dec` or `str`, found `{l}` and `{r}`"
                         ))
                     }
                 }

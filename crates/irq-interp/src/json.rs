@@ -20,8 +20,9 @@ enum Json {
     Bool(bool),
     /// The number's text, validated as a JSON integer.
     Int(String),
-    /// A number with a fraction or exponent: never decodes into an IRQ type.
-    Real,
+    /// A number with a fraction or exponent, as written: only a `dec` reads
+    /// one (without an exponent).
+    Real(String),
     Str(String),
     Arr(Vec<Json>),
     Obj(Vec<(String, Json)>),
@@ -38,6 +39,7 @@ pub fn encode(value: &Value) -> String {
 fn write(value: &Value, out: &mut String) {
     match value {
         Value::Int(n) => out.push_str(&n.to_string()),
+        Value::Dec(v) => out.push_str(&crate::dec::__rt_dec_to_str(*v)),
         Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
         Value::Str(s) => write_str(s, out),
         Value::Unit => out.push_str("null"),
@@ -265,7 +267,7 @@ impl Parser {
             }
         }
         Some(if real {
-            Json::Real
+            Json::Real(self.chars[start..self.pos].iter().collect())
         } else {
             Json::Int(self.chars[start..self.pos].iter().collect())
         })
@@ -408,6 +410,9 @@ fn fields_of(name: &str, module: &Module) -> Option<Vec<(String, Type)>> {
 fn from_json(json: &Json, ty: &Type, scope: &Scope, crumbs: &mut Vec<String>) -> Option<Value> {
     match (ty, json) {
         (Type::I32 | Type::I64 | Type::U32 | Type::U64, Json::Int(text)) => integer(text, ty),
+        (Type::Dec, Json::Int(text) | Json::Real(text)) => {
+            crate::dec::__rt_dec_parse(text).map(Value::Dec)
+        }
         (Type::Bool, Json::Bool(b)) => Some(Value::Bool(*b)),
         (Type::Str, Json::Str(s)) => Some(Value::Str(s.clone())),
         (Type::List(elem), Json::Arr(items)) => {

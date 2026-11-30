@@ -238,6 +238,7 @@ fn sort(ty: &Type) -> Result<&'static str, Unsupported> {
     match ty {
         Type::I32 | Type::I64 | Type::U32 | Type::U64 => Ok("Int"),
         Type::Bool => Ok("Bool"),
+        Type::Dec => unsupported("uses `dec`; only integer and bool code is verified"),
         Type::Str | Type::Html | Type::Redirect | Type::Upload | Type::Download => {
             unsupported("uses `str`; only integer and bool code is verified")
         }
@@ -422,6 +423,9 @@ impl Cx<'_> {
     fn expr(&mut self, expr: &Expression, state: &mut State) -> Result<String, Unsupported> {
         match &expr.kind {
             ExpressionKind::Integer(n) => Ok(int(*n)),
+            ExpressionKind::Decimal(_) => Err(Unsupported(
+                "uses `dec`; only integer and bool code is verified".into(),
+            )),
             ExpressionKind::Boolean(b) => Ok(b.to_string()),
             ExpressionKind::Local(name) => state
                 .env

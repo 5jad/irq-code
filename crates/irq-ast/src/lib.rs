@@ -123,6 +123,7 @@ pub fn calls_in(body: &[Stmt]) -> Vec<(String, usize)> {
             }
             Expression::Unit
             | Expression::Integer(_)
+            | Expression::Decimal(_)
             | Expression::Boolean(_)
             | Expression::String(_)
             | Expression::Name(_)
@@ -469,6 +470,8 @@ pub struct EnumArm {
 pub enum Expression {
     Unit,
     Integer(i128),
+    /// A `dec` literal, in millionths (`12.5` is 12_500_000).
+    Decimal(i128),
     Boolean(bool),
     String(String),
     Name(String),
@@ -593,6 +596,11 @@ pub const INTRINSICS: &[(&str, &[&str])] = &[
     ("max", &[]),
     ("abs", &["Overflow"]),
     ("format_time", &[]),
+    ("to_dec", &[]),
+    ("int_part", &["Overflow"]),
+    ("parse_dec", &["InvalidNumber"]),
+    ("round_dec", &[]),
+    ("format_dec", &[]),
     ("parse_time", &["InvalidTime"]),
     ("weekday", &[]),
     ("get", &["OutOfBounds"]),

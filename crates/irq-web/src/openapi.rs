@@ -43,6 +43,7 @@ impl<'m> Schemas<'m> {
             Type::U64 => "{\"type\":\"integer\",\"minimum\":0}".into(),
             Type::Bool => "{\"type\":\"boolean\"}".into(),
             Type::Str => "{\"type\":\"string\"}".into(),
+            Type::Dec => "{\"type\":\"number\"}".into(),
             Type::Upload => "{\"type\":\"string\",\"format\":\"binary\"}".into(),
             Type::List(inner) => format!(
                 "{{\"type\":\"array\",\"items\":{}}}",

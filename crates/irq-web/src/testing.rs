@@ -170,10 +170,31 @@ impl Reader {
         while matches!(self.peek(), Some('0'..='9')) {
             self.pos += 1;
         }
-        if self.pos == digits || matches!(self.peek(), Some('.' | 'e' | 'E')) {
+        if self.pos == digits {
             return None;
         }
-        let text: String = self.chars[start..self.pos].iter().collect();
+        let whole: String = self.chars[start..self.pos].iter().collect();
+        // A decimal (`2.75`, for `dec` fields) is kept in its shortest form, the
+        // way the server writes it, so `12.50` and `12.5` compare equal.
+        let mut fraction = String::new();
+        if self.eat('.') {
+            while let Some(c @ '0'..='9') = self.peek() {
+                fraction.push(c);
+                self.pos += 1;
+            }
+            if fraction.is_empty() {
+                return None;
+            }
+        }
+        if matches!(self.peek(), Some('.' | 'e' | 'E')) {
+            return None;
+        }
+        let fraction = fraction.trim_end_matches('0');
+        let text = if fraction.is_empty() {
+            whole
+        } else {
+            format!("{whole}.{fraction}")
+        };
         Some(text.trim_start_matches('+').to_owned())
     }
     fn json(&mut self, depth: usize) -> Option<Json> {

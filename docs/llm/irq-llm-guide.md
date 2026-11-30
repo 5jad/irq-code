@@ -278,6 +278,10 @@ bool code; a caller only knows what a callee's `ensures` promises, so state resu
 `max(a, b)`; `abs(n)` for i32/i64 can fail with Overflow (use `try`).
 Times are i64 ms since 1970 UTC: `format_time(ms, "YYYY-MM-DD hh:mm:ss")` -> str,
 `parse_time(text, pattern)` -> i64 | err(InvalidTime), `weekday(ms)` -> u32 (1 = Monday).
+Money is `dec` (exact, 6 decimals; `*` `/` round half to even): literals `19.99`, `0.0`
+(never `0`); `dec` never mixes with integers, so write `price * to_dec(qty)`.
+`int_part(d)` -> i64 | err(Overflow), `parse_dec(s)` -> dec | err(InvalidNumber),
+`round_dec(d, 2)` -> dec, `format_dec(d, 2)` -> str ("12.50"), `to_str(d)` ("12.5").
 
 ## Tests
 `test "what it checks"` + `  body:` at top level, next to the code. Only tests may call

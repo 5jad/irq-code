@@ -40,6 +40,8 @@ fn to_value(json: &Json, ty: &Type) -> Value {
 fn to_json(value: &Value) -> Json {
     match value {
         Value::Int(n) => serde_json::from_str(&n.to_string()).unwrap(),
+        // As text, so large values are compared exactly, not as floats.
+        Value::Dec(v) => json!(irq_interp::dec::__rt_dec_to_str(*v)),
         Value::Bool(b) => json!(b),
         Value::Str(s) => json!(s),
         Value::Unit => Json::Null,
@@ -151,7 +153,24 @@ fn random_value(ty: &Type, rng: &mut Rng) -> Option<Value> {
                     .collect(),
             ));
         }
+        Type::Dec => {
+            let max = irq_interp::dec::__RT_DEC_MAX;
+            let edges = [
+                max, -max, 0, 1, -1, 500_000, -1_500_000, 2_500_000, 1_000_000,
+            ];
+            let v = match rng.below(3) {
+                0 => edges[rng.below(edges.len() as u64) as usize],
+                1 => (rng.below(20_000_001) as i128) - 10_000_000,
+                _ => {
+                    (i128::from(rng.next()) * i128::from(rng.next() >> 1)) % (max + 1)
+                        * if rng.below(2) == 0 { 1 } else { -1 }
+                }
+            };
+            return Some(Value::Dec(v));
+        }
         Type::List(elem) => {
+            // Only lists of values this test can write (also when empty).
+            random_value(elem, rng)?;
             let n = rng.below(6);
             return (0..n)
                 .map(|_| random_value(elem, rng))
@@ -188,6 +207,7 @@ fn rust_literal(value: &Value, ty: &Type) -> String {
             }
         }
         (Value::Int(n), t) => format!("({n}{})", rust_type(t)),
+        (Value::Dec(v), _) => format!("IrqDec({v}i128)"),
         _ => unreachable!(),
     }
 }
@@ -200,6 +220,7 @@ fn rust_type(ty: &Type) -> String {
         Type::U64 => "u64".into(),
         Type::Bool => "bool".into(),
         Type::Str => "String".into(),
+        Type::Dec => "IrqDec".into(),
         Type::Unit => "()".into(),
         Type::List(e) => format!("Vec<{}>", rust_type(e)),
         _ => unreachable!(),
@@ -222,6 +243,7 @@ impl Out for i64 { fn out(&self) -> String { self.to_string() } }
 impl Out for u32 { fn out(&self) -> String { self.to_string() } }
 impl Out for u64 { fn out(&self) -> String { self.to_string() } }
 impl Out for bool { fn out(&self) -> String { self.to_string() } }
+impl Out for IrqDec { fn out(&self) -> String { format!("\"{}\"", self) } }
 impl Out for () { fn out(&self) -> String { "null".into() } }
 impl Out for String {
     fn out(&self) -> String {

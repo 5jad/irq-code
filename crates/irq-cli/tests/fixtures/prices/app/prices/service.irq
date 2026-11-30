@@ -1,0 +1,15 @@
+pub fn add(db: Db, name: str, price: dec) -> Item | err(DbError)
+  writes: db
+  body:
+    let id: i64 = try insert(db, "INSERT INTO prices (name, price) VALUES (?, ?)", [name, price])
+    return ok(Item(id: id, name: name, price: price))
+
+pub fn cheaper(db: Db, limit: dec) -> list<Item> | err(DbError)
+  reads: db
+  body:
+    let all: list<Item> = try query(db, "SELECT id, name, price FROM prices ORDER BY id", [])
+    let mut out: list<Item> = []
+    for item in all:
+      if item.price <= limit:
+        out = push(out, item)
+    return ok(out)

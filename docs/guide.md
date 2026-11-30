@@ -186,6 +186,7 @@ use <other_module>             # zero or more, right after `mod`
 | `i64` | −9,223,372,036,854,775,808 … 9,223,372,036,854,775,807 | signed 64-bit |
 | `u32` | 0 … 4,294,967,295 | unsigned 32-bit |
 | `u64` | 0 … 18,446,744,073,709,551,615 | unsigned 64-bit; also the type of lengths and positions |
+| `dec` | ±100,000,000,000,000,000,000 with 6 decimals | exact decimals for money and rates ([below](#exact-decimals-dec)) |
 | `bool` | `true`, `false` | |
 | `str` | Unicode text | length and positions count characters (code points), not bytes |
 | `()` | the single value `()` | "nothing"; the result of an action |
@@ -196,7 +197,7 @@ use <other_module>             # zero or more, right after `mod`
 | `opt<T>` | `some(value)`, `none` | a value that may be missing; read it with `match` ([below](#optional-values-optt)) |
 | `Dir` | — | a directory capability; only the host can create one ([§16](#16-files-and-capabilities)) |
 
-There are **no** floats, chars, tuples, generics, references or `null`. Use the patterns in [§22](#22-cookbook) instead.
+There are **no** floats (use `dec`), chars, tuples, generics, references or `null`. Use the patterns in [§22](#22-cookbook) instead.
 
 ### Value semantics
 
@@ -222,6 +223,7 @@ into in-place updates, so value semantics does not mean slow loops.
 | Kind | Examples | Notes |
 | --- | --- | --- |
 | integer | `0`, `42`, `-7`, `18446744073709551615` | decimal only: no `0x`, no `_` separators, no suffixes |
+| decimal | `0.5`, `19.99`, `-0.000001` | a `dec`; digits on both sides of `.`, at most 6 after it |
 | bool | `true`, `false` | |
 | string | `"hello"`, `"line\n"`, `"say \"hi\""` | escapes: `\n` `\t` `\r` `\"` `\\` only |
 | unit | `()` | |
@@ -257,7 +259,48 @@ return to_i64(n)     # n: u64 → error E0204: `to_i64` can lose data here and f
                      # Overflow; handle it with `try to_i64(...)` or `match`
 ```
 
-`to_str(x)` turns an integer, `bool` or `str` into text.
+`to_str(x)` turns an integer, `bool`, `dec` or `str` into text.
+
+### Exact decimals: `dec`
+
+`dec` is for money, prices and rates: `0.1 + 0.2 == 0.3` holds. A `dec` keeps exactly 6
+decimal places, up to 10^20 either way. `+`, `-` and comparisons are exact; `*` and `/`
+round the 7th decimal half to even (banker's rounding). A result out of range traps with
+`Overflow`, and `/` by zero with `DivisionByZero`, like integers. There is no `%`.
+
+`dec` and the integer types never mix: write `price * to_dec(quantity)`. A decimal
+literal is always a `dec` (`let rate: dec = 0.15`); an integer literal is not
+(`let total: dec = 0.0`, not `0`).
+
+| Function | Result | |
+| --- | --- | --- |
+| `to_dec(n)` | `dec` | any integer |
+| `int_part(d)` | `i64` | the whole part, toward zero; fails with `Overflow` |
+| `parse_dec(s)` | `dec` | `"12"`, `"-0.5"`: digits, at most 6 decimals; fails with `InvalidNumber` |
+| `round_dec(d, places)` | `dec` | rounded half to even; `places` a literal 0 to 6 |
+| `format_dec(d, places)` | `str` | rounded, with exactly that many decimals: `"12.50"` |
+| `to_str(d)` | `str` | the shortest exact text: `"12.5"` |
+| `abs(d)`, `min(a, b)`, `max(a, b)` | `dec` | |
+
+```irq
+mod money
+
+pub struct Line
+  price: dec
+  quantity: i64
+
+pub fn total(lines: list<Line>, tax_rate: dec) -> str
+  body:
+    let mut sum: dec = 0.0
+    for line in lines:
+      sum = sum + line.price * to_dec(line.quantity)
+    let tax: dec = round_dec(sum * tax_rate, 2)
+    return format_dec(sum + tax, 2)
+```
+
+In JSON a `dec` is a number (`19.99`), read exactly from its text. In an irq-web app a
+`dec` can be a form, query or path value and a database column; it is stored as text
+(`"19.99"`), so declare such columns `TEXT` and compare them in IRQ, not in SQL.
 
 ### Optional values: `opt<T>`
 
@@ -1300,14 +1343,17 @@ fallible and needs `try` or `match`.
 | `char_at(s, i)` | `str`, `u64` | `str` | `OutOfBounds` |
 | `code_at(s, i)` | `str`, `u64` | `u32` | `OutOfBounds` |
 | `slice(s, a, b)` | `str`, `u64`, `u64` | `str` | `OutOfBounds` |
-| `to_str(x)` | integer, `bool` or `str` | `str` | |
+| `to_str(x)` | integer, `bool`, `dec` or `str` | `str` | |
 | `parse_i64(s)` | `str` | `i64` | `InvalidNumber` |
 | `encode_json(v)` | any storable value | `str` | |
 | `let x: T = try decode_json(s)` | `str` | `T` from context | `InvalidData` |
 | `to_i32(x)` `to_i64(x)` `to_u32(x)` `to_u64(x)` | any integer | that type | `Overflow` when lossy (§4) |
 | `checked_add/sub/mul(a, b)` | two of the same integer type | that type | `Overflow` |
-| `min(a, b)` / `max(a, b)` | two integers of one type, or two `str` | that type | |
-| `abs(n)` | `i32` or `i64` | that type | `Overflow` (only for the smallest value) |
+| `min(a, b)` / `max(a, b)` | two integers of one type, two `dec` or two `str` | that type | |
+| `abs(n)` | `i32`, `i64` or `dec` | that type | `Overflow` (only for the smallest value) |
+| `to_dec(n)` / `int_part(d)` | integer / `dec` | `dec` / `i64` | — / `Overflow` |
+| `parse_dec(s)` | `str` | `dec` | `InvalidNumber` |
+| `round_dec(d, p)` / `format_dec(d, p)` | `dec`, literal 0-6 | `dec` / `str` | |
 | `sort(xs)` / `reverse(xs)` | a list (`sort`: of integers, `str` or `bool`) | that list type | |
 | `contains`, `starts_with`, `ends_with` | two `str` | `bool` | |
 | `index_of(s, part)` | two `str` | `opt<u64>` | |
@@ -1686,9 +1732,9 @@ syntax that is not in this guide: anything not described here does not exist.
 
 ## 24. Limits and what does not exist
 
-**Not in the language (yet):** floating point, `char`, tuples,
+**Not in the language (yet):** floating point (`dec` covers money), `char`, tuples,
 generics, closures, traits/interfaces, references, `null`, exceptions, global
-variables, constants, string ordering, hexadecimal literals, multi-line strings, network,
+variables, constants, hexadecimal literals, multi-line strings, network,
 randomness, processes, files other than through `Dir`, and binary data (`bytes`).
 
 **Tooling limits:**

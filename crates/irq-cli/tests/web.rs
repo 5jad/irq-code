@@ -2765,3 +2765,64 @@ fn the_irq_company_site_passes_its_tests() {
     assert!(report["passed"].as_u64().unwrap() >= 27, "{report}");
     assert!(!site.join("data").exists());
 }
+
+/// `dec` fields from JSON, forms and queries, stored as text: the dev server
+/// (tests.http.toml) and the built server answer alike.
+#[test]
+fn decimals_travel_through_forms_queries_and_the_database() {
+    let app = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/prices");
+    let dir = temp_dir("prices");
+    let copy = dir.join("app");
+    copy_tree(&app, &copy);
+    let (ok, report) = json_of(&["web", "test", copy.to_str().unwrap()]);
+    assert!(ok, "{report}");
+    assert_eq!(report["passed"], 5, "{report}");
+    let binary = dir.join(format!("prices{}", std::env::consts::EXE_SUFFIX));
+    let built = irq()
+        .args(["web", "build"])
+        .arg(&copy)
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&built.stdout),
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let mut command = Command::new(&binary);
+    command
+        .args(["--port", "0", "--db"])
+        .arg(dir.join("built.db"));
+    let server = launch(command);
+    let p = server.port;
+    let (status, body) = request(p, "POST", "/prices", Some(r#"{"name":"tea","price":2.75}"#));
+    assert_eq!(
+        (status, body),
+        (
+            200,
+            serde_json::json!({"id": 1, "name": "tea", "price": 2.75})
+        )
+    );
+    let form = "name=cake&price=12.50";
+    let text = format!(
+        "POST /prices HTTP/1.1\r\nHost: x\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{form}",
+        form.len()
+    );
+    let (status, _, body) = raw(p, text.as_bytes());
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("\"price\":12.5}"), "{body}");
+    let (status, body) = request(p, "GET", "/prices?under=2.75", None);
+    assert_eq!(status, 200);
+    assert_eq!(
+        body,
+        serde_json::json!([{"id": 1, "name": "tea", "price": 2.75}])
+    );
+    let (status, body) = request(p, "GET", "/prices?under=1e3", None);
+    assert_eq!(
+        (status, body["field"].clone()),
+        (400, serde_json::json!("under"))
+    );
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}

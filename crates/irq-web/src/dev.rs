@@ -551,7 +551,7 @@ pub(crate) fn form_fields(fields: &[(String, String)]) -> bool {
         let base = irq_ast::opt_element(ty).unwrap_or(ty);
         matches!(
             base,
-            "str" | "bool" | "i32" | "i64" | "u32" | "u64" | "Upload"
+            "str" | "bool" | "i32" | "i64" | "u32" | "u64" | "dec" | "Upload"
         )
     })
 }
@@ -625,6 +625,7 @@ fn scalar(raw: &str, ty: &str) -> Option<Value> {
         "i64" => Value::Int(raw.parse::<i64>().ok()?.into()),
         "u32" => Value::Int(raw.parse::<u32>().ok()?.into()),
         "u64" => Value::Int(raw.parse::<u64>().ok()?.into()),
+        "dec" => Value::Dec(irq_interp::dec::__rt_dec_parse(raw)?),
         _ => return None,
     })
 }

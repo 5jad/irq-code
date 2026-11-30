@@ -282,7 +282,8 @@ pub fn find(db: Db, id: TaskId) -> Task | err(NotFound, DbError)
 - **A row `R`** is either a struct whose field names are the result's column names (use
   `AS name`), or a single column.
 - **A column** holds a scalar, an `opt` of one (NULL is `none`), or a typed ID: a struct
-  with one field, such as `TaskId(value: i64)`. `bool` is stored as 0 or 1.
+  with one field, such as `TaskId(value: i64)`. `bool` is stored as 0 or 1, and `dec` as
+  its exact text (`"19.99"`) in a `TEXT` column.
 
 ### Checked before the app runs
 

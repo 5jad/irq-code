@@ -23,6 +23,8 @@ pub struct Span {
 pub enum TokenKind {
     Ident(String),
     Number(String),
+    /// `12.50`: digits, a point, digits (a `dec` literal).
+    Decimal(String),
     String(String),
     Newline,
     Colon,
@@ -192,7 +194,17 @@ pub fn lex(source: &str) -> Result<Vec<Token>, LexError> {
                 i += 1;
                 col += 1;
             }
-            TokenKind::Number(chars[start..i].iter().collect())
+            if i + 1 < chars.len() && chars[i] == '.' && chars[i + 1].is_ascii_digit() {
+                i += 1;
+                col += 1;
+                while i < chars.len() && chars[i].is_ascii_digit() {
+                    i += 1;
+                    col += 1;
+                }
+                TokenKind::Decimal(chars[start..i].iter().collect())
+            } else {
+                TokenKind::Number(chars[start..i].iter().collect())
+            }
         } else if c == '"' {
             i += 1;
             col += 1;

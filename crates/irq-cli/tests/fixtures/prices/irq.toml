@@ -1,0 +1,5 @@
+[package]
+name = "prices"
+
+[database]
+path = "data/prices.db"

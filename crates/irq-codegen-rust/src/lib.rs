@@ -64,6 +64,8 @@ fn emit_prelude(tags: BTreeSet<String>, db: bool, uploads: bool, out: &mut Strin
     out.push_str(HTML_RUNTIME);
     out.push_str(TEXT_RUNTIME);
     out.push_str(TIME_RUNTIME);
+    out.push_str(DEC_RUNTIME);
+    out.push_str(DEC_TYPE);
     if db {
         out.push_str(DB_RUNTIME);
     }
@@ -116,6 +118,26 @@ fn __rt_index_of(s: &str, part: &str) -> Option<u64> {
 #[allow(dead_code)]
 fn __rt_replace(s: &str, from: &str, to: &str) -> String {
     if from.is_empty() { s.to_string() } else { s.replace(from, to) }
+}
+"#;
+
+/// Exact decimals (`dec`), shared with the reference interpreter.
+const DEC_RUNTIME: &str = include_str!("dec_runtime.rs");
+
+/// `dec` as a Rust type: millionths in an i128, ordered like numbers.
+const DEC_TYPE: &str = r#"
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct IrqDec(pub i128);
+impl ::std::fmt::Display for IrqDec {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        f.write_str(&__rt_dec_to_str(self.0))
+    }
+}
+impl IrqJson for IrqDec {
+    fn irq_json(&self, out: &mut String) { out.push_str(&__rt_dec_to_str(self.0)); }
+    fn irq_from_json(v: &IrqJsonValue) -> Option<Self> {
+        match v { IrqJsonValue::Int(t) | IrqJsonValue::Real(t) => __rt_dec_parse(t).map(IrqDec), _ => None }
+    }
 }
 "#;
 
@@ -204,6 +226,11 @@ impl IrqDbColumn for String {
     fn irq_to_db(&self) -> Option<IrqDbValue> { Some(IrqDbValue::Text(self.clone())) }
 }
 impl IrqDbRow for String { fn irq_from_row(_c: &[String], v: &[IrqDbValue]) -> Option<Self> { if v.len() != 1 { return None; } <String as IrqDbColumn>::irq_from_db(&v[0]) } }
+impl IrqDbColumn for IrqDec {
+    fn irq_from_db(v: &IrqDbValue) -> Option<Self> { match v { IrqDbValue::Text(s) => __rt_dec_parse(s).map(IrqDec), IrqDbValue::Int(n) => Some(IrqDec(__rt_dec_from_int(i128::from(*n)))), _ => None } }
+    fn irq_to_db(&self) -> Option<IrqDbValue> { Some(IrqDbValue::Text(__rt_dec_to_str(self.0))) }
+}
+impl IrqDbRow for IrqDec { fn irq_from_row(_c: &[String], v: &[IrqDbValue]) -> Option<Self> { if v.len() != 1 { return None; } <IrqDec as IrqDbColumn>::irq_from_db(&v[0]) } }
 impl<T: IrqDbColumn> IrqDbColumn for Option<T> {
     fn irq_from_db(v: &IrqDbValue) -> Option<Self> { match v { IrqDbValue::Null => Some(None), other => T::irq_from_db(other).map(Some) } }
     fn irq_to_db(&self) -> Option<IrqDbValue> { match self { None => Some(IrqDbValue::Null), Some(v) => v.irq_to_db() } }
@@ -318,7 +345,7 @@ const JSON_RUNTIME: &str = r#"/// JSON runtime behind `encode_json`/`decode_json
 /// interpreter (crates/irq-interp/src/json.rs); differential tests compare them.
 #[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq)]
-pub enum IrqJsonValue { Null, Bool(bool), Int(String), Real, Str(String), Arr(Vec<IrqJsonValue>), Obj(Vec<(String, IrqJsonValue)>) }
+pub enum IrqJsonValue { Null, Bool(bool), Int(String), Real(String), Str(String), Arr(Vec<IrqJsonValue>), Obj(Vec<(String, IrqJsonValue)>) }
 
 #[allow(dead_code)]
 pub trait IrqJson: Sized {
@@ -548,7 +575,8 @@ impl __RtJsonParser {
             if !matches!(self.peek(), Some('0'..='9')) { return None; }
             self.digits();
         }
-        Some(if real { IrqJsonValue::Real } else { IrqJsonValue::Int(self.chars[start..self.pos].iter().collect()) })
+        let text: String = self.chars[start..self.pos].iter().collect();
+        Some(if real { IrqJsonValue::Real(text) } else { IrqJsonValue::Int(text) })
     }
     fn hex4(&mut self) -> Option<u32> {
         let digits: String = self.chars.get(self.pos..self.pos + 4)?.iter().collect();
@@ -842,7 +870,7 @@ fn uses_db(modules: &[&Module]) -> DbIds {
 fn db_scalar(ty: &Type) -> bool {
     matches!(
         ty,
-        Type::I32 | Type::I64 | Type::U32 | Type::U64 | Type::Bool | Type::Str
+        Type::I32 | Type::I64 | Type::U32 | Type::U64 | Type::Bool | Type::Str | Type::Dec
     )
 }
 
@@ -1194,6 +1222,9 @@ fn runner(
                 "match args[{at}].as_str() {{ \"true\" => true, \"false\" => false, _ => __rt_usage(\"argument `{name}` must be true or false\") }}"
             ),
             Type::Str => format!("args[{at}].clone()"),
+            Type::Dec => format!(
+                "IrqDec(__rt_dec_parse(&args[{at}]).unwrap_or_else(|| __rt_usage(\"argument `{name}` must be a decimal such as 12.5\")))"
+            ),
             Type::Unit => format!(
                 "if args[{at}] == \"()\" {{ () }} else {{ __rt_usage(\"argument `{name}` must be ()\") }}"
             ),
@@ -1289,6 +1320,7 @@ impl __RtJson for i64 { fn json(&self) -> String { self.to_string() } }
 impl __RtJson for u32 { fn json(&self) -> String { self.to_string() } }
 impl __RtJson for u64 { fn json(&self) -> String { self.to_string() } }
 impl __RtJson for bool { fn json(&self) -> String { self.to_string() } }
+impl __RtJson for IrqDec { fn json(&self) -> String { self.to_string() } }
 impl __RtJson for () { fn json(&self) -> String { "null".to_string() } }
 /// JSON object keys are strings: a str key as itself, an integer key as its digits.
 trait __RtKey { fn key(&self) -> String; }
@@ -1621,6 +1653,7 @@ fn emit_expr(expr: &Expression) -> Result<String, CodegenError> {
     match &expr.kind {
         ExpressionKind::Unit => Ok("()".into()),
         ExpressionKind::Integer(n) => Ok(format!("{n}{}", rust_type(&expr.ty))),
+        ExpressionKind::Decimal(n) => Ok(format!("IrqDec({n}i128)")),
         ExpressionKind::Boolean(v) => Ok(v.to_string()),
         ExpressionKind::String(v) => Ok(format!("String::from({v:?})")),
         ExpressionKind::Map(entries) => {
@@ -1750,6 +1783,9 @@ fn emit_expr(expr: &Expression) -> Result<String, CodegenError> {
             op: UnaryOp::Negate,
             value,
         } => {
+            if expr.ty == Type::Dec {
+                return Ok(format!("IrqDec(-({}).0)", emit_expr(value)?));
+            }
             if let ExpressionKind::Integer(magnitude) = value.kind {
                 if expr.ty == Type::I32 && magnitude == 2_147_483_648 {
                     return Ok("i32::MIN".into());
@@ -1777,6 +1813,26 @@ fn emit_binary(
     let r = emit_expr(right)?;
     if left.ty == Type::Str && op == BinaryOp::Add {
         return Ok(format!("format!(\"{{}}{{}}\", {l}, {r})"));
+    }
+    // `dec` arithmetic: exact, rounded half to even, trapping on overflow.
+    if left.ty == Type::Dec {
+        let call = match op {
+            BinaryOp::Add => Some("__rt_dec_add"),
+            BinaryOp::Subtract => Some("__rt_dec_sub"),
+            BinaryOp::Multiply => Some("__rt_dec_mul"),
+            BinaryOp::Divide => Some("__rt_dec_div"),
+            _ => None,
+        };
+        if let Some(call) = call {
+            let zero = if op == BinaryOp::Divide {
+                "if __tmp_r.0 == 0 { return Err(IrqTrap::DivisionByZero); } "
+            } else {
+                ""
+            };
+            return Ok(format!(
+                "{{ let __tmp_l: IrqDec = {l}; let __tmp_r: IrqDec = {r}; {zero}IrqDec({call}(__tmp_l.0, __tmp_r.0).ok_or(IrqTrap::Overflow)?) }}"
+            ));
+        }
     }
     let method = match op {
         BinaryOp::Add => Some("checked_add"),
@@ -1838,6 +1894,7 @@ fn rust_type(ty: &Type) -> String {
         Type::I64 => "i64".into(),
         Type::U32 => "u32".into(),
         Type::U64 => "u64".into(),
+        Type::Dec => "IrqDec".into(),
         Type::Bool => "bool".into(),
         Type::Str | Type::Html | Type::Redirect | Type::Upload | Type::Download => "String".into(),
         Type::Error => "IrqError".into(),
@@ -2054,9 +2111,35 @@ fn emit_intrinsic(name: &str, args: &[Expression], ty: &Type) -> Result<String, 
             emit_expr(&args[0])?,
             emit_expr(&args[1])?
         ),
+        "abs" if args[0].ty == Type::Dec => format!(
+            "Ok::<IrqDec, IrqError>(IrqDec(({}).0.abs()))",
+            emit_expr(&args[0])?
+        ),
         "abs" => format!(
             "({}).checked_abs().ok_or(IrqError::Overflow)",
             emit_expr(&args[0])?
+        ),
+        "to_dec" => format!(
+            "IrqDec(__rt_dec_from_int(({}) as i128))",
+            emit_expr(&args[0])?
+        ),
+        "int_part" => format!(
+            "<i64 as ::std::convert::TryFrom<i128>>::try_from(__rt_dec_int_part(({}).0)).map_err(|_| IrqError::Overflow)",
+            emit_expr(&args[0])?
+        ),
+        "parse_dec" => format!(
+            "__rt_dec_parse(({}).as_str()).map(IrqDec).ok_or(IrqError::InvalidNumber)",
+            emit_borrow(&args[0])?
+        ),
+        "round_dec" => format!(
+            "IrqDec(__rt_dec_round(({}).0, {}))",
+            emit_expr(&args[0])?,
+            emit_expr(&args[1])?
+        ),
+        "format_dec" => format!(
+            "__rt_dec_format(({}).0, {})",
+            emit_expr(&args[0])?,
+            emit_expr(&args[1])?
         ),
         "split" => format!(
             "{{ let __tmp_s: &String = {}; let __tmp_sep: String = {}; if __tmp_sep.is_empty() {{ __tmp_s.chars().map(|c| c.to_string()).collect::<Vec<String>>() }} else {{ __tmp_s.split(__tmp_sep.as_str()).map(String::from).collect::<Vec<String>>() }} }}",

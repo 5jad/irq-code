@@ -1,0 +1,61 @@
+mod money
+
+# `dec`: exact decimals for money and rates (6 places, rounded half to even).
+
+pub struct Line
+  price: dec
+  quantity: i64
+
+# The total of the lines, with a rate of tax, written with 2 decimals.
+pub fn invoice(lines: list<Line>, tax_rate: dec) -> str
+  body:
+    let mut total: dec = 0.0
+    for line in lines:
+      total = total + line.price * to_dec(line.quantity)
+    let tax: dec = round_dec(total * tax_rate, 2)
+    return format_dec(total, 2) + " + " + format_dec(tax, 2) + " = " + format_dec(total + tax, 2)
+
+# A price as text, in dinars: "15000" or "1250.50".
+pub fn read_price(text: str) -> dec | err(InvalidNumber)
+  body:
+    let price: dec = try parse_dec(trim(text))
+    if price < 0.0:
+      return err(InvalidNumber)
+    return ok(price)
+
+pub fn split_bill(amount: dec, people: i64) -> str
+  body:
+    let share: dec = amount / to_dec(people)
+    return to_str(share) + " each, rounded " + format_dec(share, 2)
+
+pub fn exact(a: dec, b: dec) -> str | err(Overflow)
+  body:
+    let size: dec = try abs(b)
+    return ok(to_str(a + b) + " " + to_str(a - b) + " " + to_str(a * b) + " " + to_str(-a) + " " + to_str(max(a, b)) + " " + to_str(size))
+
+pub fn whole(d: dec) -> i64 | err(Overflow)
+  body:
+    let n: i64 = try int_part(d)
+    return ok(n)
+
+pub fn as_json(price: dec) -> str
+  body:
+    return encode_json(Line(price: price, quantity: 3))
+
+test "money adds up exactly"
+  body:
+    assert(0.1 + 0.2 == 0.3)
+    assert(invoice([Line(price: 19.99, quantity: 3), Line(price: 0.01, quantity: 1)], 0.15) == "59.98 + 9.00 = 68.98")
+    assert(format_dec(2.675, 2) == "2.68")
+    assert(format_dec(2.665, 2) == "2.66")
+    assert(split_bill(100.0, 3) == "33.333333 each, rounded 33.33")
+    match read_price(" 1250.50 "):
+      ok(p):
+        assert(to_str(p) == "1250.5")
+      err(e):
+        assert(false)
+    match read_price("1e3"):
+      ok(p):
+        assert(false)
+      err(e):
+        assert(true)

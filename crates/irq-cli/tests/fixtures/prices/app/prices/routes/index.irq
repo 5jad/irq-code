@@ -1,0 +1,27 @@
+pub struct Payload
+  name: str
+  price: dec
+
+pub struct Query
+  under: opt<dec>
+
+# GET /prices
+pub fn get(query: Query, db: Db) -> list<Item> | err(DbError)
+  auth: none
+  reads: db
+  body:
+    match query.under:
+      some(limit):
+        let items: list<Item> = try cheaper(db, limit)
+        return ok(items)
+      none:
+        let items: list<Item> = try cheaper(db, 100000000.0)
+        return ok(items)
+
+# POST /prices
+pub fn post(payload: Payload, db: Db) -> Item | err(DbError)
+  auth: none
+  writes: db
+  body:
+    let item: Item = try add(db, payload.name, payload.price)
+    return ok(item)

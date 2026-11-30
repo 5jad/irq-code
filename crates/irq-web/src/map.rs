@@ -256,6 +256,7 @@ fn parses(raw: &str, ty: &str) -> bool {
         "i64" => raw.parse::<i64>().is_ok(),
         "u32" => raw.parse::<u32>().is_ok(),
         "u64" => raw.parse::<u64>().is_ok(),
+        "dec" => irq_interp::dec::__rt_dec_parse(raw).is_some(),
         _ => false,
     }
 }

@@ -721,9 +721,13 @@ fn interpret(module: &irq_hir::Module, function: &str, args: &[String]) -> ExitC
                 _ => return usage(format!("argument `{name}` must be true or false")),
             },
             irq_hir::Type::Str => Value::Str(raw.clone()),
+            irq_hir::Type::Dec => match irq_interp::dec::__rt_dec_parse(raw) {
+                Some(v) => Value::Dec(v),
+                None => return usage(format!("argument `{name}` must be a decimal such as 12.5")),
+            },
             _ => {
                 return usage(format!(
-                    "argument `{name}`: only integers, bool and str can be passed"
+                    "argument `{name}`: only integers, dec, bool and str can be passed"
                 ));
             }
         };
@@ -737,6 +741,7 @@ fn interpret(module: &irq_hir::Module, function: &str, args: &[String]) -> ExitC
     fn json(value: &Value) -> String {
         match value {
             Value::Int(n) => n.to_string(),
+            Value::Dec(v) => irq_interp::dec::__rt_dec_to_str(*v),
             Value::Bool(b) => b.to_string(),
             Value::Str(s) => format!("{s:?}"),
             Value::Unit => "null".into(),

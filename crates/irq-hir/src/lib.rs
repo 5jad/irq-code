@@ -37,6 +37,8 @@ pub enum Type {
     Html,
     /// A route's answer that sends the browser to another page.
     Redirect,
+    /// An exact decimal, in millionths (`dec`).
+    Dec,
     /// A file sent with a form, for this request only (stored as a handle).
     Upload,
     /// A route's answer that sends a stored upload (stored as its id).
@@ -56,6 +58,7 @@ impl Type {
             "Html" => Ok(Self::Html),
             "Redirect" => Ok(Self::Redirect),
             "Upload" => Ok(Self::Upload),
+            "dec" => Ok(Self::Dec),
             "Download" => Ok(Self::Download),
             "Dir" => Ok(Self::Dir),
             "Stdout" | "Stderr" | "Stdin" | "Env" | "Clock" | "Db" | "CurrentUser" | "Secrets"
@@ -242,6 +245,8 @@ pub struct Expression {
 pub enum ExpressionKind {
     Unit,
     Integer(i128),
+    /// A `dec` literal, in millionths.
+    Decimal(i128),
     Boolean(bool),
     String(String),
     Local(String),
@@ -747,6 +752,7 @@ fn lower_expr(
             hint.cloned().unwrap_or(Type::I32),
             ExpressionKind::Integer(*value),
         ),
+        E::Decimal(value) => (Type::Dec, ExpressionKind::Decimal(*value)),
         E::Boolean(value) => (Type::Bool, ExpressionKind::Boolean(*value)),
         E::String(value) => (Type::Str, ExpressionKind::String(value.clone())),
         E::Name(name) => (
@@ -922,6 +928,8 @@ fn lower_expr(
                 "join" => lower(&arguments[0], Some(&Type::List(Box::new(Type::Str))))?,
                 "sort" | "reverse" | "abs" => lower(&arguments[0], hint)?,
                 "format_time" | "weekday" => lower(&arguments[0], Some(&Type::I64))?,
+                "int_part" | "round_dec" | "format_dec" => lower(&arguments[0], Some(&Type::Dec))?,
+                "parse_dec" => lower(&arguments[0], Some(&Type::Str))?,
                 _ => lower(&arguments[0], None)?,
             };
             let elem = match &first.ty {
@@ -949,6 +957,7 @@ fn lower_expr(
                     ("start_session", 2) => Some(Type::List(Box::new(Type::Str))),
                     ("put", 2) => map_value.clone(),
                     ("min" | "max", 1) => Some(first.ty.clone()),
+                    ("round_dec" | "format_dec", 1) => Some(Type::U32),
                     ("split", _)
                     | (
                         "contains" | "starts_with" | "ends_with" | "index_of" | "replace" | "join",
@@ -1003,8 +1012,10 @@ fn lower_expr(
                 "contains" | "starts_with" | "ends_with" => Type::Bool,
                 "index_of" => Type::Opt(Box::new(Type::U64)),
                 "replace" | "trim" | "upper" | "lower" | "join" | "format_time" => Type::Str,
-                "parse_time" => Type::I64,
+                "parse_time" | "int_part" => Type::I64,
                 "weekday" => Type::U32,
+                "to_dec" | "parse_dec" | "round_dec" => Type::Dec,
+                "format_dec" => Type::Str,
                 "write_text" => Type::Unit,
                 "path_exists" => Type::Bool,
                 "subdir" => Type::Dir,
@@ -1165,6 +1176,7 @@ fn type_name(ty: &Type) -> &'static str {
         Type::Html => "Html",
         Type::Redirect => "Redirect",
         Type::Upload => "Upload",
+        Type::Dec => "dec",
         Type::Download => "Download",
         Type::Error => "error",
         Type::List(_) => "list",
@@ -1179,7 +1191,7 @@ fn type_name(ty: &Type) -> &'static str {
 
 fn is_const_expr(expr: &ast::Expression) -> bool {
     match expr {
-        ast::Expression::Integer(_) => true,
+        ast::Expression::Integer(_) | ast::Expression::Decimal(_) => true,
         ast::Expression::Unary {
             op: UnaryOp::Negate,
             value,
@@ -1210,6 +1222,7 @@ fn expression_type(
     match expr {
         ast::Expression::Unit => Ok(Type::Unit),
         ast::Expression::Integer(_) => Ok(Type::I32),
+        ast::Expression::Decimal(_) => Ok(Type::Dec),
         ast::Expression::Boolean(_) => Ok(Type::Bool),
         ast::Expression::String(_) => Ok(Type::Str),
         ast::Expression::Name(name) => locals
@@ -1242,8 +1255,10 @@ fn expression_type(
                 "contains" | "starts_with" | "ends_with" => Type::Bool,
                 "index_of" => Type::Opt(Box::new(Type::U64)),
                 "replace" | "trim" | "upper" | "lower" | "join" | "format_time" => Type::Str,
-                "parse_time" => Type::I64,
+                "parse_time" | "int_part" => Type::I64,
                 "weekday" => Type::U32,
+                "to_dec" | "parse_dec" | "round_dec" => Type::Dec,
+                "format_dec" => Type::Str,
                 "write_text" => Type::Unit,
                 "path_exists" => Type::Bool,
                 "subdir" => Type::Dir,
@@ -1346,6 +1361,7 @@ pub fn visit_expressions<'f>(function: &'f Function, visit: &mut dyn FnMut(&'f E
         match &e.kind {
             ExpressionKind::Unit
             | ExpressionKind::Integer(_)
+            | ExpressionKind::Decimal(_)
             | ExpressionKind::Boolean(_)
             | ExpressionKind::String(_)
             | ExpressionKind::Local(_)
@@ -1442,6 +1458,7 @@ pub fn callees(function: &Function) -> Vec<String> {
         match &e.kind {
             ExpressionKind::Unit
             | ExpressionKind::Integer(_)
+            | ExpressionKind::Decimal(_)
             | ExpressionKind::Boolean(_)
             | ExpressionKind::String(_)
             | ExpressionKind::Local(_)

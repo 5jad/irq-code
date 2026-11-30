@@ -16,6 +16,11 @@
 mod db;
 mod json;
 
+/// Exact decimals, shared with the Rust backend (one file, both sides).
+#[allow(dead_code, clippy::all)]
+pub mod dec {
+    include!("../../irq-codegen-rust/src/dec_runtime.rs");
+}
 /// Times, shared with the Rust backend (one file, both sides).
 #[allow(dead_code, clippy::all)]
 mod time {
@@ -36,6 +41,8 @@ use std::collections::HashMap;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
     Int(i128),
+    /// A `dec`, in millionths.
+    Dec(i128),
     Bool(bool),
     Str(String),
     Unit,
@@ -628,6 +635,7 @@ impl<'m, 'h> Machine<'m, 'h> {
         Ok(match &expr.kind {
             ExpressionKind::Unit => Value::Unit,
             ExpressionKind::Integer(n) => Value::Int(*n),
+            ExpressionKind::Decimal(n) => Value::Dec(*n),
             ExpressionKind::Boolean(b) => Value::Bool(*b),
             ExpressionKind::String(s) => Value::Str(s.clone()),
             ExpressionKind::Local(name) => env.get(name).cloned().expect("checked local"),
@@ -748,6 +756,9 @@ impl<'m, 'h> Machine<'m, 'h> {
                 op: UnaryOp::Negate,
                 value,
             } => {
+                if let Value::Dec(v) = self.expr(value, env)? {
+                    return Ok(Value::Dec(-v));
+                }
                 let v = -int(&self.expr(value, env)?);
                 if !fits(v, &expr.ty) {
                     return Err(Trap::Overflow.into());
@@ -785,6 +796,20 @@ impl<'m, 'h> Machine<'m, 'h> {
             BinaryOp::GreaterEqual => Value::Bool(order(&l, &r).is_ge()),
             BinaryOp::Add if expr.ty == Type::Str => {
                 Value::Str(format!("{}{}", string(&l), string(&r)))
+            }
+            _ if expr.ty == Type::Dec => {
+                let (Value::Dec(a), Value::Dec(b)) = (&l, &r) else {
+                    unreachable!("checked: dec arithmetic on dec values")
+                };
+                let v = match op {
+                    BinaryOp::Add => dec::__rt_dec_add(*a, *b),
+                    BinaryOp::Subtract => dec::__rt_dec_sub(*a, *b),
+                    BinaryOp::Multiply => dec::__rt_dec_mul(*a, *b),
+                    BinaryOp::Divide if *b == 0 => return Err(Trap::DivisionByZero.into()),
+                    BinaryOp::Divide => dec::__rt_dec_div(*a, *b),
+                    _ => unreachable!("checked: no % on dec"),
+                };
+                Value::Dec(v.ok_or(Trap::Overflow)?)
             }
             _ => {
                 let (a, b) = (int(&l), int(&r));
@@ -1152,6 +1177,7 @@ impl<'m, 'h> Machine<'m, 'h> {
             }
             "to_str" => Value::Str(match &values[0] {
                 Value::Int(n) => n.to_string(),
+                Value::Dec(v) => dec::__rt_dec_to_str(*v),
                 Value::Bool(b) => b.to_string(),
                 Value::Str(s) => s.clone(),
                 other => unreachable!("to_str of {other:?}"),
@@ -1224,6 +1250,33 @@ impl<'m, 'h> Machine<'m, 'h> {
                 })
             }
             "trim" => Value::Str(string(&values[0]).trim().to_owned()),
+            "to_dec" => Value::Dec(dec::__rt_dec_from_int(int(&values[0]))),
+            "int_part" => {
+                let Value::Dec(v) = values[0] else {
+                    unreachable!("checked: dec")
+                };
+                let whole = dec::__rt_dec_int_part(v);
+                if i64::try_from(whole).is_err() {
+                    return Ok(Err("Overflow".into()));
+                }
+                Value::Int(whole)
+            }
+            "parse_dec" => match dec::__rt_dec_parse(string(&values[0])) {
+                Some(v) => Value::Dec(v),
+                None => return Ok(Err("InvalidNumber".into())),
+            },
+            "round_dec" => {
+                let Value::Dec(v) = values[0] else {
+                    unreachable!("checked: dec")
+                };
+                Value::Dec(dec::__rt_dec_round(v, int(&values[1]) as u32))
+            }
+            "format_dec" => {
+                let Value::Dec(v) = values[0] else {
+                    unreachable!("checked: dec")
+                };
+                Value::Str(dec::__rt_dec_format(v, int(&values[1]) as u32))
+            }
             "format_time" => Value::Str(time::__rt_format_time(
                 int(&values[0]) as i64,
                 string(&values[1]),
@@ -1264,6 +1317,12 @@ impl<'m, 'h> Machine<'m, 'h> {
                 } else {
                     values[1].clone()
                 }
+            }
+            "abs" if matches!(values[0], Value::Dec(_)) => {
+                let Value::Dec(v) = values[0] else {
+                    unreachable!()
+                };
+                Value::Dec(v.abs())
             }
             "abs" => {
                 let n = int(&values[0]);
@@ -1308,6 +1367,7 @@ fn texts_of(v: &Value) -> Vec<String> {
 fn order(a: &Value, b: &Value) -> std::cmp::Ordering {
     match (a, b) {
         (Value::Str(x), Value::Str(y)) => x.cmp(y),
+        (Value::Dec(x), Value::Dec(y)) => x.cmp(y),
         (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
         _ => int(a).cmp(&int(b)),
     }
@@ -1352,5 +1412,90 @@ mod time_tests {
         assert!(__rt_parse_time("2024-02-29", "YYYY-MM-DD").is_some());
         assert!(__rt_parse_time("2000-02-29", "YYYY-MM-DD").is_some());
         assert!(__rt_parse_time("1900-02-29", "YYYY-MM-DD").is_none());
+    }
+}
+
+#[cfg(test)]
+mod dec_tests {
+    use super::dec::*;
+
+    /// A small deterministic generator: the same values on every run.
+    fn values() -> Vec<i128> {
+        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut out = vec![
+            0, 1, -1, 500_000, -500_000, 1_500_000, 2_500_000, -2_500_000,
+        ];
+        for _ in 0..4000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let magnitude = (x % 1_000_000_000_000) as i128;
+            out.push(if x & 1 == 0 { magnitude } else { -magnitude });
+        }
+        out
+    }
+
+    /// Exact `n / d` rounded half to even, for a reference that cannot overflow.
+    fn reference_round(n: i128, d: i128) -> i128 {
+        let (q, r) = (n.div_euclid(d), n.rem_euclid(d));
+        if 2 * r > d || (2 * r == d && q % 2 != 0) {
+            q + 1
+        } else {
+            q
+        }
+    }
+
+    #[test]
+    fn multiplication_and_division_round_half_to_even() {
+        let vs = values();
+        for pair in vs.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            assert_eq!(
+                __rt_dec_mul(a, b),
+                Some(reference_round(a * b, __RT_DEC_SCALE)),
+                "{a} * {b}"
+            );
+            if b != 0 {
+                let (n, d) = if b < 0 { (-a, -b) } else { (a, b) };
+                assert_eq!(
+                    __rt_dec_div(a, b),
+                    Some(reference_round(n * __RT_DEC_SCALE, d)),
+                    "{a} / {b}"
+                );
+            }
+            assert_eq!(__rt_dec_parse(&__rt_dec_to_str(a)), Some(a));
+        }
+    }
+
+    #[test]
+    fn known_values() {
+        let d = |s: &str| __rt_dec_parse(s).unwrap();
+        assert_eq!(__rt_dec_add(d("0.1"), d("0.2")), Some(d("0.3")));
+        assert_eq!(__rt_dec_to_str(d("-0.000001")), "-0.000001");
+        assert_eq!(__rt_dec_format(d("2.675"), 2), "2.68");
+        assert_eq!(__rt_dec_format(d("2.665"), 2), "2.66");
+        assert_eq!(__rt_dec_format(d("-2.5"), 0), "-2");
+        assert_eq!(__rt_dec_format(d("-3.5"), 0), "-4");
+        assert_eq!(__rt_dec_div(d("1"), d("3")), Some(d("0.333333")));
+        assert_eq!(__rt_dec_div(d("2"), d("3")), Some(d("0.666667")));
+        assert_eq!(__rt_dec_mul(d("100000000000000000000"), d("2")), None);
+        assert_eq!(
+            __rt_dec_mul(d("100000000000000000000"), d("1")),
+            Some(d("100000000000000000000"))
+        );
+        for bad in [
+            "",
+            "-",
+            ".5",
+            "5.",
+            "1e3",
+            "+1",
+            "1.1234567",
+            " 1",
+            "1,5",
+            "--1",
+        ] {
+            assert_eq!(__rt_dec_parse(bad), None, "{bad:?}");
+        }
     }
 }

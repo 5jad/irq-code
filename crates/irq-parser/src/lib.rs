@@ -3,6 +3,12 @@
 
 #![forbid(unsafe_code)]
 
+/// `dec` literals are read with the runtime's own parser.
+#[allow(dead_code, clippy::all)]
+mod dec {
+    include!("../../irq-codegen-rust/src/dec_runtime.rs");
+}
+
 use irq_ast::{BinaryOp, Expression, Module, UnaryOp};
 #[cfg(test)]
 use irq_ast::{Statement, Stmt};
@@ -102,6 +108,16 @@ impl ExprParser<'_> {
                 n.parse()
                     .map_err(|_| self.err("integer literal is out of range"))?,
             ),
+            TokenKind::Decimal(text) => {
+                let digits = text.split_once('.').map_or(0, |(_, p)| p.len());
+                if digits > 6 {
+                    return Err(self.err("a `dec` literal has at most 6 digits after the point"));
+                }
+                Expression::Decimal(
+                    dec::__rt_dec_parse(&text)
+                        .ok_or_else(|| self.err("`dec` literal is out of range (at most 10^20)"))?,
+                )
+            }
             TokenKind::Ident(ref n) if n == "true" => Expression::Boolean(true),
             TokenKind::Ident(ref n) if n == "false" => Expression::Boolean(false),
             TokenKind::String(value) => Expression::String(value),

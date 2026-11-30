@@ -5,6 +5,13 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **Exact decimals:** the `dec` type for money and rates: literals like `19.99`, exact
+  `+` `-` and comparisons, `*` `/` rounded half to even at 6 places, `Overflow` and
+  `DivisionByZero` traps. `to_dec`, `int_part`, `parse_dec`, `round_dec`, `format_dec`,
+  `to_str`, `abs`, `min`, `max`. One runtime file serves the interpreter and compiled
+  code. In JSON a `dec` is a number read exactly; in irq-web it can be a form, query or
+  path value and a `TEXT` column. `tests.http.toml` accepts decimal numbers.
+
 - **Matching an error:** the `e` of `err(e)` can be matched by name (`match e:` with one
   arm per error, in the callee's order), compiled and interpreted alike.
 
