@@ -63,6 +63,7 @@ fn emit_prelude(tags: BTreeSet<String>, db: bool, uploads: bool, out: &mut Strin
     out.push_str(IO_RUNTIME);
     out.push_str(HTML_RUNTIME);
     out.push_str(TEXT_RUNTIME);
+    out.push_str(TIME_RUNTIME);
     if db {
         out.push_str(DB_RUNTIME);
     }
@@ -117,6 +118,9 @@ fn __rt_replace(s: &str, from: &str, to: &str) -> String {
     if from.is_empty() { s.to_string() } else { s.replace(from, to) }
 }
 "#;
+
+/// Times: formatting and parsing, shared with the reference interpreter.
+const TIME_RUNTIME: &str = include_str!("time_runtime.rs");
 
 /// The HTML builder, shared with the reference interpreter.
 const HTML_RUNTIME: &str = include_str!("html_runtime.rs");
@@ -2000,6 +2004,17 @@ fn emit_intrinsic(name: &str, args: &[Expression], ty: &Type) -> Result<String, 
             emit_borrow(&args[2])?
         ),
         "trim" => format!("({}).trim().to_string()", emit_borrow(&args[0])?),
+        "format_time" => format!(
+            "__rt_format_time({}, ({}).as_str())",
+            emit_expr(&args[0])?,
+            emit_borrow(&args[1])?
+        ),
+        "parse_time" => format!(
+            "__rt_parse_time(({}).as_str(), ({}).as_str()).ok_or(IrqError::InvalidTime)",
+            emit_borrow(&args[0])?,
+            emit_borrow(&args[1])?
+        ),
+        "weekday" => format!("__rt_weekday({})", emit_expr(&args[0])?),
         "upper" => format!("({}).to_uppercase()", emit_borrow(&args[0])?),
         "lower" => format!("({}).to_lowercase()", emit_borrow(&args[0])?),
         "join" => format!(

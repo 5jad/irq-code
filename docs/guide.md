@@ -912,6 +912,32 @@ as above.
 
 Unexpected input is never ignored.
 
+
+### Times
+
+A time is an `i64`: milliseconds since 1970-01-01 00:00 UTC, as `now_ms(clock)` gives.
+`format_time(ms, pattern)` writes it and `parse_time(text, pattern)` reads it back; in a
+pattern `YYYY` is the year, `MM` the month, `DD` the day, `hh` the hour (00-23), `mm` the
+minute, `ss` the second and `SSS` the millisecond, and any other character stands for
+itself. `parse_time` fails with `InvalidTime` unless the text matches the pattern exactly
+and names a real date (`2026-02-30` does not).
+
+```irq
+mod times
+
+pub fn days_between(a: str, b: str) -> i64 | err(InvalidTime)
+  body:
+    let from: i64 = try parse_time(a, "YYYY-MM-DD")
+    let to: i64 = try parse_time(b, "YYYY-MM-DD")
+    return ok((to - from) / 86400000)
+
+pub fn in_baghdad(ms: i64) -> str
+  body:
+    return format_time(ms + 3 * 3600000, "DD/MM/YYYY hh:mm")
+```
+
+Times are UTC; add an offset for local time (Baghdad is UTC+3). `weekday(ms)` is 1 for
+Monday to 7 for Sunday.
 ---
 
 ## 14. Structs and enums
@@ -1254,6 +1280,9 @@ fallible and needs `try` or `match`.
 | `index_of(s, part)` | two `str` | `opt<u64>` | |
 | `replace(s, from, to)`, `trim(s)`, `upper(s)`, `lower(s)` | `str` | `str` | |
 | `join(parts, sep)` | `list<str>`, `str` | `str` | |
+| `format_time(ms, pattern)` | `i64`, `str` | `str` | |
+| `parse_time(text, pattern)` | `str`, `str` | `i64` | `InvalidTime` |
+| `weekday(ms)` | `i64` | `u32`: 1 Monday ... 7 Sunday | |
 | `checked_div/rem(a, b)` | two of the same integer type | that type | `DivisionByZero`, `Overflow` |
 | `read_text(d, p)` | `Dir`, `str` | `str` | `NotFound`, `Denied`, `InvalidPath`, `InvalidData` |
 | `write_text(d, p, t)` | `Dir`, `str`, `str` | `()` | `NotFound`, `Denied`, `InvalidPath`, `IoError` |

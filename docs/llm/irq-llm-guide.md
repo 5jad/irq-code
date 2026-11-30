@@ -276,6 +276,8 @@ bool code; a caller only knows what a callee's `ensures` promises, so state resu
 `join(parts, sep)` -> str. Strings compare with `<` `<=` `>` `>=` (by character code).
 `sort(xs)` (integers, str or bool) and `reverse(xs)` return a new list; `min(a, b)`,
 `max(a, b)`; `abs(n)` for i32/i64 can fail with Overflow (use `try`).
+Times are i64 ms since 1970 UTC: `format_time(ms, "YYYY-MM-DD hh:mm:ss")` -> str,
+`parse_time(text, pattern)` -> i64 | err(InvalidTime), `weekday(ms)` -> u32 (1 = Monday).
 
 ## Tests
 `test "what it checks"` + `  body:` at top level, next to the code. Only tests may call

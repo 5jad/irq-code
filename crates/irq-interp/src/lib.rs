@@ -18,6 +18,9 @@ mod json;
 
 /// The HTML builder, shared with the Rust backend (one file, both sides).
 #[allow(dead_code, clippy::all)]
+mod time {
+    include!("../../irq-codegen-rust/src/time_runtime.rs");
+}
 mod html {
     include!("../../irq-codegen-rust/src/html_runtime.rs");
 }
@@ -1218,6 +1221,15 @@ impl<'m, 'h> Machine<'m, 'h> {
                 })
             }
             "trim" => Value::Str(string(&values[0]).trim().to_owned()),
+            "format_time" => Value::Str(time::__rt_format_time(
+                int(&values[0]) as i64,
+                string(&values[1]),
+            )),
+            "parse_time" => match time::__rt_parse_time(string(&values[0]), string(&values[1])) {
+                Some(ms) => Value::Int(ms.into()),
+                None => return Ok(Err("InvalidTime".into())),
+            },
+            "weekday" => Value::Int(time::__rt_weekday(int(&values[0]) as i64).into()),
             "upper" => Value::Str(string(&values[0]).to_uppercase()),
             "lower" => Value::Str(string(&values[0]).to_lowercase()),
             "join" => {
@@ -1295,5 +1307,47 @@ fn order(a: &Value, b: &Value) -> std::cmp::Ordering {
         (Value::Str(x), Value::Str(y)) => x.cmp(y),
         (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
         _ => int(a).cmp(&int(b)),
+    }
+}
+
+#[cfg(test)]
+mod time_tests {
+    use super::time::{__rt_format_time, __rt_parse_time, __rt_weekday};
+
+    /// Writing a time and reading it back gives the same time, for every day
+    /// from year 1 to 9999 (one in 7, at varied hours).
+    #[test]
+    fn format_and_parse_round_trip() {
+        let pattern = "YYYY-MM-DD hh:mm:ss.SSS";
+        let first = __rt_parse_time("0001-01-01 00:00:00.000", pattern).unwrap();
+        let last = __rt_parse_time("9999-12-31 23:59:59.999", pattern).unwrap();
+        let mut ms = first;
+        let mut previous = String::new();
+        while ms <= last {
+            let text = __rt_format_time(ms, pattern);
+            assert_eq!(__rt_parse_time(&text, pattern), Some(ms), "{text}");
+            assert!(text > previous, "{text} after {previous}");
+            previous = text;
+            ms += 7 * 86_400_000 + 3_723_004;
+        }
+        assert_eq!(__rt_weekday(first), 1);
+    }
+
+    #[test]
+    fn impossible_dates_and_extra_text_are_refused() {
+        for (text, pattern) in [
+            ("2023-02-29", "YYYY-MM-DD"),
+            ("2026-13-01", "YYYY-MM-DD"),
+            ("2026-04-31", "YYYY-MM-DD"),
+            ("2026-01-01x", "YYYY-MM-DD"),
+            ("2026-1-01", "YYYY-MM-DD"),
+            ("24:00", "hh:mm"),
+            ("+026-01-01", "YYYY-MM-DD"),
+        ] {
+            assert_eq!(__rt_parse_time(text, pattern), None, "{text}");
+        }
+        assert!(__rt_parse_time("2024-02-29", "YYYY-MM-DD").is_some());
+        assert!(__rt_parse_time("2000-02-29", "YYYY-MM-DD").is_some());
+        assert!(__rt_parse_time("1900-02-29", "YYYY-MM-DD").is_none());
     }
 }

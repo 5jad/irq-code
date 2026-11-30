@@ -1,0 +1,46 @@
+mod time
+
+# Times are i64 milliseconds since 1970-01-01 00:00 UTC (what `now_ms` gives).
+# Patterns: YYYY MM DD hh mm ss SSS; other characters stand for themselves.
+
+pub fn show(ms: i64) -> str
+  body:
+    return format_time(ms, "YYYY-MM-DD hh:mm:ss.SSS") + " day " + to_str(weekday(ms))
+
+# In Baghdad (UTC+3): add the offset before formatting.
+pub fn baghdad(ms: i64) -> str
+  body:
+    return format_time(ms + 3 * 3600000, "DD/MM/YYYY hh:mm")
+
+pub fn read(text: str) -> i64 | err(InvalidTime)
+  body:
+    let ms: i64 = try parse_time(text, "YYYY-MM-DD hh:mm")
+    return ok(ms)
+
+# The days from one date to another.
+pub fn days_between(a: str, b: str) -> i64 | err(InvalidTime)
+  body:
+    let from: i64 = try parse_time(a, "YYYY-MM-DD")
+    let to: i64 = try parse_time(b, "YYYY-MM-DD")
+    return ok((to - from) / 86400000)
+
+test "times read and write alike"
+  body:
+    assert(show(0) == "1970-01-01 00:00:00.000 day 4")
+    assert(baghdad(0) == "01/01/1970 03:00")
+    match read("2026-11-30 05:40"):
+      ok(ms):
+        assert(format_time(ms, "YYYY-MM-DD hh:mm") == "2026-11-30 05:40")
+        assert(weekday(ms) == 1)
+      err(e):
+        assert(false)
+    match read("2026-02-30 10:00"):
+      ok(ms):
+        assert(false)
+      err(e):
+        assert(true)
+    match days_between("2024-02-28", "2024-03-01"):
+      ok(n):
+        assert(n == 2)
+      err(e):
+        assert(false)

@@ -1749,7 +1749,8 @@ fn intrinsic(
         "element" => 3,
         "send_mail" => 4,
         "http_post" => 3,
-        "trim" | "upper" | "lower" | "sort" | "reverse" | "abs" => 1,
+        "trim" | "upper" | "lower" | "sort" | "reverse" | "abs" | "weekday" => 1,
+        "format_time" | "parse_time" => 2,
         "contains" | "starts_with" | "ends_with" | "index_of" | "join" | "min" | "max" => 2,
         "replace" => 3,
         "get" | "push" | "char_at" | "code_at" | "split" | "read_text" | "list_dir"
@@ -2077,6 +2078,20 @@ fn intrinsic(
             expect(0, "str")?;
             expect(1, "str")?;
             "list<str>".to_owned()
+        }
+        "format_time" => {
+            expect(0, "i64")?;
+            expect(1, "str")?;
+            "str".to_owned()
+        }
+        "parse_time" => {
+            expect(0, "str")?;
+            expect(1, "str")?;
+            "i64".to_owned()
+        }
+        "weekday" => {
+            expect(0, "i64")?;
+            "u32".to_owned()
         }
         "contains" | "starts_with" | "ends_with" => {
             expect(0, "str")?;

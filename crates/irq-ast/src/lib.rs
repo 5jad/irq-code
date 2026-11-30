@@ -592,6 +592,9 @@ pub const INTRINSICS: &[(&str, &[&str])] = &[
     ("min", &[]),
     ("max", &[]),
     ("abs", &["Overflow"]),
+    ("format_time", &[]),
+    ("parse_time", &["InvalidTime"]),
+    ("weekday", &[]),
     ("get", &["OutOfBounds"]),
     ("set", &["OutOfBounds"]),
     ("char_at", &["OutOfBounds"]),
@@ -877,6 +880,7 @@ pub const BUILTIN_ERROR_TAGS: &[&str] = &[
     "DbError",
     "HttpError",
     "InvalidMail",
+    "InvalidTime",
 ];
 
 /// Resources a function may declare in `reads:`.

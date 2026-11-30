@@ -5,6 +5,11 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **Times:** `format_time(ms, pattern)`, `parse_time(text, pattern)` (fails with
+  `InvalidTime` unless the text matches and names a real date) and `weekday(ms)`, on
+  `i64` milliseconds since 1970 UTC. One file serves the interpreter and compiled code;
+  every day from year 1 to 9999 is checked to read back as written.
+
 - **Text, order and numbers:** `contains`, `starts_with`, `ends_with`, `index_of` (a
   character position, `opt<u64>`), `replace`, `trim`, `upper`, `lower` and `join`; `<`
   `<=` `>` `>=` on strings (by character code); `sort` and `reverse` for lists; `min`,

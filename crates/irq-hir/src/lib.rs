@@ -915,12 +915,13 @@ fn lower_expr(
             let first = match callee.as_str() {
                 "char_at" | "code_at" | "slice" | "parse_i64" | "split" | "decode_json"
                 | "contains" | "starts_with" | "ends_with" | "index_of" | "replace" | "trim"
-                | "upper" | "lower" | "hash_password" | "verify_password" | "text"
-                | "trusted_html" | "page" | "element" | "redirect" | "sign_in" | "sign_out"
-                | "stylesheet" | "script" => lower(&arguments[0], Some(&Type::Str))?,
+                | "upper" | "lower" | "parse_time" | "hash_password" | "verify_password"
+                | "text" | "trusted_html" | "page" | "element" | "redirect" | "sign_in"
+                | "sign_out" | "stylesheet" | "script" => lower(&arguments[0], Some(&Type::Str))?,
                 "fragment" => lower(&arguments[0], Some(&Type::List(Box::new(Type::Html))))?,
                 "join" => lower(&arguments[0], Some(&Type::List(Box::new(Type::Str))))?,
                 "sort" | "reverse" | "abs" => lower(&arguments[0], hint)?,
+                "format_time" | "weekday" => lower(&arguments[0], Some(&Type::I64))?,
                 _ => lower(&arguments[0], None)?,
             };
             let elem = match &first.ty {
@@ -953,6 +954,7 @@ fn lower_expr(
                         "contains" | "starts_with" | "ends_with" | "index_of" | "replace" | "join",
                         _,
                     )
+                    | ("format_time" | "parse_time", _)
                     | ("read_text", _)
                     | ("write_text", _)
                     | ("list_dir", _)
@@ -1000,7 +1002,9 @@ fn lower_expr(
                 "split" | "list_dir" => Type::List(Box::new(Type::Str)),
                 "contains" | "starts_with" | "ends_with" => Type::Bool,
                 "index_of" => Type::Opt(Box::new(Type::U64)),
-                "replace" | "trim" | "upper" | "lower" | "join" => Type::Str,
+                "replace" | "trim" | "upper" | "lower" | "join" | "format_time" => Type::Str,
+                "parse_time" => Type::I64,
+                "weekday" => Type::U32,
                 "write_text" => Type::Unit,
                 "path_exists" => Type::Bool,
                 "subdir" => Type::Dir,
@@ -1237,7 +1241,9 @@ fn expression_type(
                 "split" | "list_dir" => Type::List(Box::new(Type::Str)),
                 "contains" | "starts_with" | "ends_with" => Type::Bool,
                 "index_of" => Type::Opt(Box::new(Type::U64)),
-                "replace" | "trim" | "upper" | "lower" | "join" => Type::Str,
+                "replace" | "trim" | "upper" | "lower" | "join" | "format_time" => Type::Str,
+                "parse_time" => Type::I64,
+                "weekday" => Type::U32,
                 "write_text" => Type::Unit,
                 "path_exists" => Type::Bool,
                 "subdir" => Type::Dir,

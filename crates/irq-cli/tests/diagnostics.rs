@@ -1193,3 +1193,32 @@ fn text_builtins_agree_compiled_and_interpreted() {
         assert_ne!(compiled["status"], "error", "{compiled}");
     }
 }
+
+/// Times give the same answers compiled and interpreted.
+#[test]
+fn time_builtins_agree_compiled_and_interpreted() {
+    let example = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/time.irq");
+    for args in [
+        vec!["show", "0"],
+        vec!["show", "-1"],
+        vec!["show", "1796017345561"],
+        vec!["show", "-62135596800000"],
+        vec!["baghdad", "1796017345561"],
+        vec!["read", "2026-11-30 05:40"],
+        vec!["read", "2026-02-30 05:40"],
+        vec!["days_between", "1999-12-31", "2000-03-01"],
+    ] {
+        let answer = |command: &str| {
+            let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+                .arg(command)
+                .arg(&example)
+                .args(&args)
+                .output()
+                .unwrap();
+            serde_json::from_slice::<Value>(&output.stdout).unwrap()
+        };
+        let compiled = answer("run");
+        assert_eq!(compiled, answer("interpret"), "{args:?}");
+        assert_ne!(compiled["status"], "error", "{compiled}");
+    }
+}
