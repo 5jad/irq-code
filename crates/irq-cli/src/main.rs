@@ -766,8 +766,14 @@ fn interpret(module: &irq_hir::Module, function: &str, args: &[String]) -> ExitC
             println!("{{\"status\":\"ok\",\"value\":{}}}", json(&value));
             ExitCode::SUCCESS
         }
-        Outcome::Err(tag) => {
-            println!("{{\"status\":\"err\",\"error\":{tag:?}}}");
+        Outcome::Err(failure) => {
+            let message = failure.message.map_or_else(String::new, |m| {
+                format!(",\"message\":{}", irq_interp::encode_json(&Value::Str(m)))
+            });
+            println!(
+                "{{\"status\":\"err\",\"error\":{:?}{message}}}",
+                failure.tag
+            );
             ExitCode::from(1)
         }
         Outcome::Trap(Trap::Unsupported(what)) => {

@@ -202,6 +202,20 @@ impl __RtResponse {
             bytes: None,
         }
     }
+    /// A declared error of a route: `{"error": name}`, with `"message"` when the
+    /// route gave one (`err(Name, "...")`).
+    #[allow(dead_code)]
+    pub(crate) fn failure(status: u16, name: &str, message: Option<&str>) -> Self {
+        let mut response = Self::error(status, name, None);
+        if let Some(message) = message {
+            response.body.pop();
+            response.body.push_str(",\"message\":");
+            __rt_http_str(message, &mut response.body);
+            response.body.push('}');
+        }
+        response
+    }
+
     pub(crate) fn error(status: u16, name: &str, field: Option<&str>) -> Self {
         let mut body = String::from("{\"error\":");
         __rt_http_str(name, &mut body);

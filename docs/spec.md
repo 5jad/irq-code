@@ -83,7 +83,7 @@ use other            # صفر أو أكثر، مباشرة بعد mod
 
 ## 6. الأخطاء والـtraps
 
-- **خطأ معلن:** `-> T | err(A, B)`. كل `return` في هذه الدالة `ok(v)` أو `err(A)`. استدعاء دالة قابلة للفشل لا يُستخدم كقيمة إلا عبر `try` (يتطلب أن تعلن الدالة الحالية كل أخطاء المستدعى) أو `match`. في فرع `err(e)`، `return err(e)` يعيد رفع الخطأ.
+- **خطأ معلن:** `-> T | err(A, B)`. كل `return` في هذه الدالة `ok(v)` أو `err(A)`. استدعاء دالة قابلة للفشل لا يُستخدم كقيمة إلا عبر `try` (يتطلب أن تعلن الدالة الحالية كل أخطاء المستدعى) أو `match`. في فرع `err(e)`، `return err(e)` يعيد رفع الخطأ. ويمكن أن يحمل الخطأ رسالة: `err(A, msg)` حيث `msg` من نوع `str`، وتقرؤها `error_message(e)` في فرع `err(e)` (`""` إن لم توجد). تبقى الرسالة مع `try` ومع إعادة الرفع، والمطابقة بالاسم فقط.
 - **trap:** `Overflow`، `DivisionByZero`، `ContractViolation`، `OutOfBounds`. يوقف البرنامج ولا يُلتقط. `ContractViolation` لا يُعلن كخطأ.
 - **أسماء أخطاء المكتبة:** `Overflow`، `DivisionByZero`، `OutOfBounds`، `InvalidNumber`، `NotFound`، `Denied`، `InvalidPath`، `InvalidData`، `IoError`.
 

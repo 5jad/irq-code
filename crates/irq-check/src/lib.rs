@@ -1530,7 +1530,34 @@ fn check_return(
     let value = if f.is_fallible() {
         match value {
             Expression::Ok(inner) => inner.as_ref(),
-            Expression::Err(tag) => {
+            Expression::Err(tag, message) => {
+                if let Some(message) = message {
+                    if env.contains_key(tag) {
+                        errors.push(err(
+                            codes::TYPE_MISMATCH,
+                            f,
+                            format!("`err({tag})` re-raises an error with its own message; a message goes with a new error, `err(Name, \"...\")`"),
+                        ));
+                        return;
+                    }
+                    match infer_expected(message, "str", env, ctx) {
+                        Ok(ty) if ty == "str" => {}
+                        Ok(ty) => {
+                            errors.push(err(
+                                codes::TYPE_MISMATCH,
+                                f,
+                                format!(
+                                    "the message of `err({tag}, ...)` is a `str`, found `{ty}`"
+                                ),
+                            ));
+                            return;
+                        }
+                        Err(message) => {
+                            errors.push(err(codes::TYPE_MISMATCH, f, message));
+                            return;
+                        }
+                    }
+                }
                 let produced = match env.get(tag) {
                     Some((ty, _)) => match error_type_members(ty) {
                         Some(members) => members,
@@ -1572,7 +1599,7 @@ fn check_return(
             }
         }
     } else {
-        if matches!(value, Expression::Ok(_) | Expression::Err(_)) {
+        if matches!(value, Expression::Ok(_) | Expression::Err(..)) {
             errors.push(err(
                 codes::TYPE_MISMATCH,
                 f,
@@ -1776,7 +1803,7 @@ fn intrinsic(
         "send_mail" => 4,
         "http_post" => 3,
         "trim" | "upper" | "lower" | "sort" | "reverse" | "abs" | "weekday" | "to_dec"
-        | "int_part" | "parse_dec" => 1,
+        | "int_part" | "parse_dec" | "error_message" => 1,
         "round_dec" | "format_dec" => 2,
         "format_time" | "parse_time" => 2,
         "contains" | "starts_with" | "ends_with" | "index_of" | "join" | "min" | "max" => 2,
@@ -2148,6 +2175,15 @@ fn intrinsic(
             expect(0, "i64")?;
             "u32".to_owned()
         }
+        "error_message" => {
+            let ty = infer(&arguments[0], env, ctx)?;
+            if error_type_members(&ty).is_none() {
+                return Err(format!(
+                    "`error_message` reads the error of an `err(e)` arm, found `{ty}`"
+                ));
+            }
+            "str".to_owned()
+        }
         "contains" | "starts_with" | "ends_with" => {
             expect(0, "str")?;
             expect(1, "str")?;
@@ -2475,7 +2511,7 @@ fn infer(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, Strin
         Expression::None => {
             Err("`none` needs its type from context, e.g. `let x: opt<i64> = none`".into())
         }
-        Expression::Ok(_) | Expression::Err(_) => Err(
+        Expression::Ok(_) | Expression::Err(..) => Err(
             "`ok(...)`/`err(...)` may only appear directly after `return` in a fallible function"
                 .into(),
         ),

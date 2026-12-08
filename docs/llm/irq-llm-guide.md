@@ -263,6 +263,8 @@ fn parse_digit(code: u32) -> u32 | err(NotADigit)
   - `try f(x)`: gives the value, or returns the same error from the current function.
     Allowed only if the current function declares all of the callee's errors.
   - `match f(x):` with `ok(v):` and `err(e):` arms. In the `err` arm, `return err(e)` re-raises.
+- An error may carry a message for people: `return err(InvalidTitle, "a title cannot be empty")`.
+  `error_message(e)` reads it in an `err(e)` arm (`""` if none); matching still goes by name.
 - Checked built-ins (generic over one integer type, both operands the same type):
   `checked_add`, `checked_sub`, `checked_mul` fail with `Overflow`;
   `checked_div`, `checked_rem` fail with `DivisionByZero` or `Overflow`.

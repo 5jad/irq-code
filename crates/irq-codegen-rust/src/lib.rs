@@ -51,13 +51,24 @@ fn emit_prelude(tags: BTreeSet<String>, db: bool, uploads: bool, out: &mut Strin
     out.push_str(
         "pub enum IrqTrap { Overflow, DivisionByZero, ContractViolation, OutOfBounds }\n\n",
     );
+    // A declared error: its name, and the message of `err(Name, message)`.
+    // `IrqError::Name` is a constant without a message, so runtime code and
+    // patterns name errors as if `IrqError` were a plain enum.
+    let tags: Vec<String> = tags.into_iter().collect();
     out.push_str("#[derive(Debug, Clone, Copy, PartialEq, Eq)]\n");
-    writeln!(
-        out,
-        "pub enum IrqError {{ {} }}\n",
-        tags.into_iter().collect::<Vec<_>>().join(", ")
-    )
-    .unwrap();
+    writeln!(out, "pub enum IrqErrorKind {{ {} }}\n", tags.join(", ")).unwrap();
+    out.push_str("#[derive(Clone, PartialEq, Eq)]\npub struct IrqError { pub kind: IrqErrorKind, pub message: Option<String> }\n");
+    out.push_str("impl ::std::fmt::Debug for IrqError {\n    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result { ::std::fmt::Debug::fmt(&self.kind, f) }\n}\n");
+    out.push_str("#[allow(non_upper_case_globals, dead_code)]\nimpl IrqError {\n");
+    for tag in &tags {
+        writeln!(
+            out,
+            "    pub const {tag}: IrqError = IrqError {{ kind: IrqErrorKind::{tag}, message: None }};"
+        )
+        .unwrap();
+    }
+    out.push_str("    /// `\"message\":\"...\"` after a comma, or nothing.\n    fn message_json(&self) -> String { match &self.message { Some(m) => { let mut s = String::from(\",\\\"message\\\":\"); __rt_json_str(m, &mut s); s } None => String::new() } }\n");
+    out.push_str("}\n\n");
     out.push_str(FS_RUNTIME);
     out.push_str(JSON_RUNTIME);
     out.push_str(IO_RUNTIME);
@@ -818,7 +829,7 @@ fn __rt_list_dir(dir: &IrqDir, path: &str) -> Result<Vec<String>, IrqError> {
 fn __rt_path_exists(dir: &IrqDir, path: &str) -> Result<bool, IrqError> {
     match __rt_resolve(dir, path, true) {
         Ok(target) => Ok(std::fs::symlink_metadata(&target).is_ok()),
-        Err(IrqError::NotFound) => Ok(false),
+        Err(e) if e.kind == IrqErrorKind::NotFound => Ok(false),
         Err(e) => Err(e),
     }
 }
@@ -1262,13 +1273,13 @@ fn runner(
     if binary {
         // A command-line program: its own output only; status on stderr and exit code.
         if function.is_fallible() {
-            out.push_str("    match outcome {\n        Ok(Ok(_)) => {}\n        Ok(Err(error)) => { eprintln!(\"error: {:?}\", error); std::process::exit(1); }\n        Err(trap) => { eprintln!(\"trap: {:?}\", trap); std::process::exit(3); }\n    }\n");
+            out.push_str("    match outcome {\n        Ok(Ok(_)) => {}\n        Ok(Err(error)) => { match &error.message { Some(m) => eprintln!(\"error: {:?}: {}\", error, m), None => eprintln!(\"error: {:?}\", error) } std::process::exit(1); }\n        Err(trap) => { eprintln!(\"trap: {:?}\", trap); std::process::exit(3); }\n    }\n");
         } else {
             out.push_str("    match outcome {\n        Ok(_) => {}\n        Err(trap) => { eprintln!(\"trap: {:?}\", trap); std::process::exit(3); }\n    }\n");
         }
     } else if function.is_fallible() {
         out.push_str(
-            "    match outcome {\n        Ok(Ok(value)) => { println!(\"{{\\\"status\\\":\\\"ok\\\",\\\"value\\\":{}}}\", __RtJson::json(&value)); }\n        Ok(Err(error)) => { println!(\"{{\\\"status\\\":\\\"err\\\",\\\"error\\\":\\\"{:?}\\\"}}\", error); std::process::exit(1); }\n        Err(trap) => { println!(\"{{\\\"status\\\":\\\"trap\\\",\\\"trap\\\":\\\"{:?}\\\"}}\", trap); std::process::exit(3); }\n    }\n",
+            "    match outcome {\n        Ok(Ok(value)) => { println!(\"{{\\\"status\\\":\\\"ok\\\",\\\"value\\\":{}}}\", __RtJson::json(&value)); }\n        Ok(Err(error)) => { println!(\"{{\\\"status\\\":\\\"err\\\",\\\"error\\\":\\\"{:?}\\\"{}}}\", error, error.message_json()); std::process::exit(1); }\n        Err(trap) => { println!(\"{{\\\"status\\\":\\\"trap\\\",\\\"trap\\\":\\\"{:?}\\\"}}\", trap); std::process::exit(3); }\n    }\n",
         );
     } else {
         out.push_str(
@@ -1475,8 +1486,16 @@ fn emit_block(body: &[Statement], depth: usize, out: &mut String) -> Result<(), 
             Statement::ReturnOk(value) => {
                 writeln!(out, "{pad}return Ok(Ok({}));", emit_expr(value)?).unwrap();
             }
-            Statement::ReturnErr(ErrorValue::Tag(tag)) => {
+            Statement::ReturnErr(ErrorValue::Tag(tag, None)) => {
                 writeln!(out, "{pad}return Ok(Err(IrqError::{tag}));").unwrap();
+            }
+            Statement::ReturnErr(ErrorValue::Tag(tag, Some(message))) => {
+                writeln!(
+                    out,
+                    "{pad}return Ok(Err(IrqError {{ kind: IrqErrorKind::{tag}, message: Some({}) }}));",
+                    emit_expr(message)?
+                )
+                .unwrap();
             }
             Statement::ReturnErr(ErrorValue::Binding(name)) => {
                 writeln!(out, "{pad}return Ok(Err(__irq_{name}));").unwrap();
@@ -1535,9 +1554,9 @@ fn emit_block(body: &[Statement], depth: usize, out: &mut String) -> Result<(), 
                 writeln!(out, "{pad}}}").unwrap();
             }
             Statement::MatchEnum { scrutinee, arms } if scrutinee.ty == Type::Error => {
-                writeln!(out, "{pad}match {} {{", emit_expr(scrutinee)?).unwrap();
+                writeln!(out, "{pad}match ({}).kind {{", emit_expr(scrutinee)?).unwrap();
                 for arm in arms {
-                    writeln!(out, "{pad}    IrqError::{} => {{", arm.variant).unwrap();
+                    writeln!(out, "{pad}    IrqErrorKind::{} => {{", arm.variant).unwrap();
                     emit_block(&arm.body, depth + 2, out)?;
                     writeln!(out, "{pad}    }}").unwrap();
                 }
@@ -1743,6 +1762,7 @@ fn emit_expr(expr: &Expression) -> Result<String, CodegenError> {
                         | Type::Opt(_)
                         | Type::Map(..)
                         | Type::Enum(_)
+                        | Type::Error
                         | Type::Dir
                 )
             {
@@ -2088,6 +2108,10 @@ fn emit_intrinsic(name: &str, args: &[Expression], ty: &Type) -> Result<String, 
             emit_borrow(&args[1])?
         ),
         "weekday" => format!("__rt_weekday({})", emit_expr(&args[0])?),
+        "error_message" => format!(
+            "({}).message.clone().unwrap_or_default()",
+            emit_borrow(&args[0])?
+        ),
         "upper" => format!("({}).to_uppercase()", emit_borrow(&args[0])?),
         "lower" => format!("({}).to_lowercase()", emit_borrow(&args[0])?),
         "join" => format!(

@@ -249,7 +249,7 @@ fn emit_handler(index: usize, route: &Route, out: &mut String) {
     } else {
         writeln!(
             out,
-            "    match {call} {{\n        Ok(Ok(v)) => {{ let _ = &v; {ok} }}\n        Ok(Err(e)) => __RtResponse::error(__status_{f}(e), &format!(\"{{:?}}\", e), None),\n        Err(t) => __rt_trap(&format!(\"{{:?}}\", t), \"{label}\"),\n    }}\n}}\n"
+            "    match {call} {{\n        Ok(Ok(v)) => {{ let _ = &v; {ok} }}\n        Ok(Err(e)) => __RtResponse::failure(__status_{f}(&e), &format!(\"{{:?}}\", e), e.message.as_deref()),\n        Err(t) => __rt_trap(&format!(\"{{:?}}\", t), \"{label}\"),\n    }}\n}}\n"
         )
         .unwrap();
     }
@@ -277,14 +277,14 @@ pub fn emit_server(app: &WebApp, modules: &[irq_hir::Module]) -> Result<String, 
             .iter()
             .map(|n| {
                 format!(
-                    "IrqError::{n} => __irqm_{0}::__irqe_Error::__irqv_{n}",
+                    "IrqErrorKind::{n} => __irqm_{0}::__irqe_Error::__irqv_{n}",
                     feature.name
                 )
             })
             .collect();
         writeln!(
             out,
-            "#[allow(unreachable_patterns)]\nfn __status_{0}(e: IrqError) -> u16 {{\n    let v = match e {{ {1}, _ => return 500 }};\n    match __irqm_{0}::__irq_status(v) {{ Ok(code) if (400..=599).contains(&code) => code as u16, _ => 500 }}\n}}\n",
+            "#[allow(unreachable_patterns)]\nfn __status_{0}(e: &IrqError) -> u16 {{\n    let v = match e.kind {{ {1}, _ => return 500 }};\n    match __irqm_{0}::__irq_status(v) {{ Ok(code) if (400..=599).contains(&code) => code as u16, _ => 500 }}\n}}\n",
             feature.name,
             arms.join(", ")
         )
@@ -400,7 +400,7 @@ pub fn emit_server(app: &WebApp, modules: &[irq_hir::Module]) -> Result<String, 
         let outcome = if function.errors.is_empty() {
             "match __result { Ok(_) => Ok(()), Err(t) => Err(format!(\"{:?}\", t)) }"
         } else {
-            "match __result { Ok(Ok(_)) => Ok(()), Ok(Err(e)) => Err(format!(\"{:?}\", e)), Err(t) => Err(format!(\"{:?}\", t)) }"
+            "match __result { Ok(Ok(_)) => Ok(()), Ok(Err(e)) => Err(match &e.message { Some(m) => format!(\"{:?}: {}\", e, m), None => format!(\"{:?}\", e) }), Err(t) => Err(format!(\"{:?}\", t)) }"
         };
         writeln!(
             out,

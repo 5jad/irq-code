@@ -699,8 +699,35 @@ pub fn describe(n: i64) -> str
             return "above ten"
 ```
 
-An error is a name only. When a failure must carry details (which field, how far off),
-return an enum whose variants hold them instead (see [§14](#14-structs-and-enums)).
+### Error messages
+
+An error can carry a message for people, written after its name. `error_message(e)` reads
+it in an `err(e)` arm (`""` when the error has none). The match still goes by name, and a
+re-raised `err(e)` or a `try` keeps the message:
+
+```irq
+mod signup
+
+fn check_name(name: str) -> str | err(InvalidName)
+  body:
+    if len(name) == 0:
+      return err(InvalidName, "a name cannot be empty")
+    return ok(name)
+
+pub fn explain(name: str) -> str
+  body:
+    match check_name(name):
+      ok(v):
+        return v
+      err(e):
+        return error_message(e)
+```
+
+The message is any `str` expression. `irq run` prints it next to the name
+(`{"status":"err","error":"InvalidName","message":"a name cannot be empty"}`), and a web
+error response includes it. When a failure must carry details for code to read (which
+field, how far off), return an enum whose variants hold them instead (see
+[§14](#14-structs-and-enums)).
 
 ### Built-in error names
 
@@ -1366,6 +1393,7 @@ fallible and needs `try` or `match`.
 | `to_str(x)` | integer, `bool`, `dec` or `str` | `str` | |
 | `parse_i64(s)` | `str` | `i64` | `InvalidNumber` |
 | `encode_json(v)` | any storable value | `str` | |
+| `error_message(e)` | the `e` of an `err(e)` arm | `str` (`""` without a message) | |
 | `let x: T = try decode_json(s)` | `str` | `T` from context | `InvalidData` |
 | `to_i32(x)` `to_i64(x)` `to_u32(x)` `to_u64(x)` | any integer | that type | `Overflow` when lossy (§4) |
 | `checked_add/sub/mul(a, b)` | two of the same integer type | that type | `Overflow` |

@@ -173,8 +173,9 @@ impl Function {
 /// The value carried by `return err(...)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ErrorValue {
-    /// A declared tag such as `NotFound`.
-    Tag(String),
+    /// A declared tag such as `NotFound`, with the `str` message of
+    /// `err(NotFound, message)` if one is given.
+    Tag(String, Option<Expression>),
     /// A local bound by an `err(name)` match arm, re-raised as-is.
     Binding(String),
 }
@@ -626,10 +627,16 @@ fn lower_block(
             ast::Statement::Return(ast::Expression::Ok(value)) => Ok(Statement::ReturnOk(
                 lower_expr(value, Some(return_type), locals, signatures)?,
             )),
-            ast::Statement::Return(ast::Expression::Err(name)) => {
+            ast::Statement::Return(ast::Expression::Err(name, message)) => {
                 Ok(Statement::ReturnErr(match locals.get(name) {
                     Some((Type::Error, _)) => ErrorValue::Binding(name.clone()),
-                    _ => ErrorValue::Tag(name.clone()),
+                    _ => ErrorValue::Tag(
+                        name.clone(),
+                        message
+                            .as_ref()
+                            .map(|m| lower_expr(m, Some(&Type::Str), locals, signatures))
+                            .transpose()?,
+                    ),
                 }))
             }
             ast::Statement::Return(value) => Ok(Statement::Return(lower_expr(
@@ -803,7 +810,7 @@ fn lower_expr(
             Some(ty @ Type::Opt(_)) => (ty.clone(), ExpressionKind::None),
             _ => return Err(LowerError("`none` without an optional type".into())),
         },
-        E::Ok(_) | E::Err(_) => {
+        E::Ok(_) | E::Err(..) => {
             return Err(LowerError(
                 "`ok`/`err` are only valid directly after `return`".into(),
             ));
@@ -1015,7 +1022,7 @@ fn lower_expr(
                 "parse_time" | "int_part" => Type::I64,
                 "weekday" => Type::U32,
                 "to_dec" | "parse_dec" | "round_dec" => Type::Dec,
-                "format_dec" => Type::Str,
+                "format_dec" | "error_message" => Type::Str,
                 "write_text" => Type::Unit,
                 "path_exists" => Type::Bool,
                 "subdir" => Type::Dir,
@@ -1258,7 +1265,7 @@ fn expression_type(
                 "parse_time" | "int_part" => Type::I64,
                 "weekday" => Type::U32,
                 "to_dec" | "parse_dec" | "round_dec" => Type::Dec,
-                "format_dec" => Type::Str,
+                "format_dec" | "error_message" => Type::Str,
                 "write_text" => Type::Unit,
                 "path_exists" => Type::Bool,
                 "subdir" => Type::Dir,
@@ -1325,7 +1332,7 @@ fn expression_type(
             None => Err(LowerError("untyped empty map".into())),
         },
         ast::Expression::Ok(inner) => expression_type(inner, locals, signatures),
-        ast::Expression::Err(_) => Ok(Type::Error),
+        ast::Expression::Err(..) => Ok(Type::Error),
         ast::Expression::Unary { op, value } => {
             if *op == UnaryOp::Not {
                 Ok(Type::Bool)
@@ -1406,7 +1413,8 @@ pub fn visit_expressions<'f>(function: &'f Function, visit: &mut dyn FnMut(&'f E
                 | Statement::SetField { value, .. }
                 | Statement::Return(value)
                 | Statement::ReturnOk(value)
-                | Statement::Expr(value) => expr(value, visit),
+                | Statement::Expr(value)
+                | Statement::ReturnErr(ErrorValue::Tag(_, Some(value))) => expr(value, visit),
                 Statement::ReturnErr(_) | Statement::Break | Statement::Continue => {}
                 Statement::Match {
                     scrutinee,
@@ -1508,7 +1516,8 @@ pub fn callees(function: &Function) -> Vec<String> {
                 | Statement::SetField { value, .. }
                 | Statement::Return(value)
                 | Statement::ReturnOk(value)
-                | Statement::Expr(value) => expr(value, out),
+                | Statement::Expr(value)
+                | Statement::ReturnErr(ErrorValue::Tag(_, Some(value))) => expr(value, out),
                 Statement::ReturnErr(_) | Statement::Break | Statement::Continue => {}
                 Statement::Match {
                     scrutinee,

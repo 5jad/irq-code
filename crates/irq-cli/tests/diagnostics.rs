@@ -1457,6 +1457,51 @@ fn constants_agree_compiled_and_interpreted() {
     }
 }
 
+/// `err(Name, message)`: the message travels through `try` and a re-raised
+/// `err(e)`, `error_message(e)` reads it, and `irq run` prints it, compiled and
+/// interpreted alike.
+#[test]
+fn error_messages_agree_compiled_and_interpreted() {
+    let example =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/error_messages.irq");
+    for (args, want) in [
+        (
+            vec!["register", "Ali"],
+            r#"{"status":"ok","value":"welcome Ali"}"#,
+        ),
+        (
+            vec!["register", ""],
+            r#"{"status":"err","error":"EmptyName"}"#,
+        ),
+        (
+            vec!["register", "abcdefghijklmn"],
+            r#"{"status":"err","error":"LongName","message":"the name has 14 characters; at most 10"}"#,
+        ),
+        (
+            vec!["explain", ""],
+            r#"{"status":"ok","value":"empty: []"}"#,
+        ),
+        (
+            vec!["rethrow", "abcdefghijklmn"],
+            r#"{"status":"err","error":"LongName","message":"the name has 14 characters; at most 10"}"#,
+        ),
+    ] {
+        for command in ["run", "interpret"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+                .arg(command)
+                .arg(&example)
+                .args(&args)
+                .output()
+                .unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout).trim(),
+                want,
+                "{command} {args:?}"
+            );
+        }
+    }
+}
+
 /// `match e:` tells errors apart, compiled and interpreted alike, and must name
 /// every error in order.
 #[test]

@@ -371,7 +371,7 @@ impl Cx<'_> {
                 }
                 Ok(Vec::new())
             }
-            Statement::ReturnErr(ErrorValue::Tag(_) | ErrorValue::Binding(_)) => Ok(Vec::new()),
+            Statement::ReturnErr(ErrorValue::Tag(..) | ErrorValue::Binding(_)) => Ok(Vec::new()),
             Statement::If {
                 condition,
                 then_body,

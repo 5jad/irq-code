@@ -62,7 +62,39 @@ pub enum Value {
         payload: Option<Box<Value>>,
     },
     /// The value bound by an `err(name)` match arm.
-    Error(String),
+    Error(Failure),
+}
+
+/// A declared error: its name and the message of `err(Name, message)`, if any.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    pub tag: String,
+    pub message: Option<String>,
+}
+
+impl From<&str> for Failure {
+    fn from(tag: &str) -> Self {
+        Failure {
+            tag: tag.to_owned(),
+            message: None,
+        }
+    }
+}
+
+/// As written in IRQ: `NotFound` or `NotFound, "no task 7"` (inside `err(...)`).
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.message {
+            Some(message) => write!(f, "{}, {message:?}", self.tag),
+            None => f.write_str(&self.tag),
+        }
+    }
+}
+
+impl From<String> for Failure {
+    fn from(tag: String) -> Self {
+        Failure { tag, message: None }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,7 +115,7 @@ pub enum Trap {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     Ok(Value),
-    Err(String),
+    Err(Failure),
     Trap(Trap),
 }
 
@@ -165,7 +197,7 @@ pub fn decode_json_at(
 enum Exit {
     Trap(Trap),
     /// `try` propagating a declared error out of the current function.
-    Error(String),
+    Error(Failure),
 }
 
 impl From<Trap> for Exit {
@@ -178,7 +210,7 @@ enum Flow {
     Normal,
     Break,
     Continue,
-    Return(Result<Value, String>),
+    Return(Result<Value, Failure>),
 }
 
 type Env = HashMap<String, Value>;
@@ -322,7 +354,7 @@ impl<'m, 'h> Machine<'m, 'h> {
 
     /// Runs a function with contract checks; `Ok(Err(tag))` is a declared error.
     /// A qualified name (`products.find_product`) runs in that module.
-    fn call(&mut self, name: &str, args: Vec<Value>) -> Result<Result<Value, String>, Trap> {
+    fn call(&mut self, name: &str, args: Vec<Value>) -> Result<Result<Value, Failure>, Trap> {
         let (module, local) = resolve(self.modules, self.module, name)
             .ok_or_else(|| Trap::Unsupported(format!("call to `{name}`: module not loaded")))?;
         if !std::ptr::eq(module, self.module) {
@@ -438,8 +470,18 @@ impl<'m, 'h> Machine<'m, 'h> {
             Statement::Return(value) | Statement::ReturnOk(value) => {
                 return Ok(Flow::Return(Ok(eval!(value))));
             }
-            Statement::ReturnErr(ErrorValue::Tag(tag)) => {
-                return Ok(Flow::Return(Err(tag.clone())));
+            Statement::ReturnErr(ErrorValue::Tag(tag, message)) => {
+                let message = match message {
+                    Some(m) => match eval!(m) {
+                        Value::Str(s) => Some(s),
+                        other => unreachable!("checked: message {other:?}"),
+                    },
+                    None => None,
+                };
+                return Ok(Flow::Return(Err(Failure {
+                    tag: tag.clone(),
+                    message,
+                })));
             }
             Statement::ReturnErr(ErrorValue::Binding(name)) => {
                 let Some(Value::Error(tag)) = env.get(name) else {
@@ -516,7 +558,7 @@ impl<'m, 'h> Machine<'m, 'h> {
                     Value::Enum { variant, payload } => (variant, payload),
                     Value::Opt(Some(value)) => ("some".to_owned(), Some(value)),
                     Value::Opt(None) => ("none".to_owned(), None),
-                    Value::Error(tag) => (tag, None),
+                    Value::Error(failure) => (failure.tag, None),
                     other => unreachable!("checked: match on {other:?}"),
                 };
                 let arm = arms
@@ -585,7 +627,7 @@ impl<'m, 'h> Machine<'m, 'h> {
         &mut self,
         expr: &Expression,
         env: &mut Env,
-    ) -> Result<Result<Value, String>, Exit> {
+    ) -> Result<Result<Value, Failure>, Exit> {
         match &expr.kind {
             ExpressionKind::Call {
                 callee, arguments, ..
@@ -835,7 +877,7 @@ impl<'m, 'h> Machine<'m, 'h> {
         &mut self,
         name: &str,
         values: &[Value],
-    ) -> Option<Result<Result<Value, String>, Trap>> {
+    ) -> Option<Result<Result<Value, Failure>, Trap>> {
         let field = |v: &Value, f: &str| match v {
             Value::Struct(fields) => fields.iter().find(|(n, _)| n == f).map(|(_, v)| v.clone()),
             _ => None,
@@ -917,7 +959,7 @@ impl<'m, 'h> Machine<'m, 'h> {
         name: &str,
         values: &[Value],
         ty: &Type,
-    ) -> Result<Result<Value, String>, Trap> {
+    ) -> Result<Result<Value, Failure>, Trap> {
         let (module, modules) = (self.module, self.modules);
         let Some(host) = self.db.as_deref_mut() else {
             return Err(Trap::Unsupported(format!(
@@ -934,7 +976,7 @@ impl<'m, 'h> Machine<'m, 'h> {
         else {
             return Ok(Err("DbError".into()));
         };
-        let db_error = || Ok(Err("DbError".to_owned()));
+        let db_error = || Ok(Err(Failure::from("DbError")));
         let output = match host.run(name, sql, &params) {
             Ok(output) => output,
             Err(_) => return db_error(),
@@ -980,7 +1022,7 @@ impl<'m, 'h> Machine<'m, 'h> {
         args: &[Expression],
         ty: &Type,
         env: &mut Env,
-    ) -> Result<Result<Value, String>, Exit> {
+    ) -> Result<Result<Value, Failure>, Exit> {
         // `get(xs, i)` and `len(xs)` read a local list without copying it.
         if let Some(ExpressionKind::Local(list)) = args.first().map(|a| &a.kind)
             && matches!(name, "get" | "len")
@@ -1009,7 +1051,7 @@ impl<'m, 'h> Machine<'m, 'h> {
             return result.map_err(Exit::from);
         }
         let index = |v: &Value| usize::try_from(int(v)).ok();
-        let oob = || Ok(Err("OutOfBounds".to_owned()));
+        let oob = || Ok(Err(Failure::from("OutOfBounds")));
         Ok(Ok(match name {
             "len" => Value::Int(match &values[0] {
                 Value::Str(s) => s.chars().count() as i128,
@@ -1286,6 +1328,10 @@ impl<'m, 'h> Machine<'m, 'h> {
                 None => return Ok(Err("InvalidTime".into())),
             },
             "weekday" => Value::Int(time::__rt_weekday(int(&values[0]) as i64).into()),
+            "error_message" => match &values[0] {
+                Value::Error(failure) => Value::Str(failure.message.clone().unwrap_or_default()),
+                other => unreachable!("checked: error_message of {other:?}"),
+            },
             "upper" => Value::Str(string(&values[0]).to_uppercase()),
             "lower" => Value::Str(string(&values[0]).to_lowercase()),
             "join" => {

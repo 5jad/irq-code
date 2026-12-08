@@ -52,7 +52,7 @@ fn to_json(value: &Value) -> Json {
                 .map(|(n, v)| (n.clone(), to_json(v)))
                 .collect(),
         ),
-        Value::Error(tag) => json!(tag),
+        Value::Error(failure) => json!(failure.tag),
         Value::Map(entries) => Json::Object(
             entries
                 .iter()
@@ -82,7 +82,10 @@ fn to_json(value: &Value) -> Json {
 fn outcome_json(outcome: &Outcome) -> Json {
     match outcome {
         Outcome::Ok(v) => json!({ "ok": to_json(v) }),
-        Outcome::Err(tag) => json!({ "err": tag }),
+        Outcome::Err(failure) => match &failure.message {
+            Some(message) => json!({ "err": failure.tag, "message": message }),
+            None => json!({ "err": failure.tag }),
+        },
         Outcome::Trap(trap) => json!({ "trap": format!("{trap:?}") }),
     }
 }
@@ -272,7 +275,7 @@ impl<K: Key, V: Out> Out for ::std::collections::BTreeMap<K, V> { fn out(&self) 
 impl<T: Out> Out for Option<T> { fn out(&self) -> String { match self { Some(v) => v.out(), None => "null".into() } } }
 impl<T: Out> Out for Vec<T> { fn out(&self) -> String { format!("[{}]", self.iter().map(|v| v.out()).collect::<Vec<_>>().join(",")) } }
 fn ok<T: Out>(v: T) { println!("{{\"ok\":{}}}", v.out()); }
-fn err(e: IrqError) { println!("{{\"err\":\"{:?}\"}}", e); }
+fn err(e: IrqError) { println!("{{\"err\":\"{:?}\"{}}}", e, match &e.message { Some(m) => { let mut s = String::from(",\"message\":"); __rt_json_str(m, &mut s); s } None => String::new() }); }
 fn trap(t: IrqTrap) { println!("{{\"trap\":\"{:?}\"}}", t); }
 "#;
 

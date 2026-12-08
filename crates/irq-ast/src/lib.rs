@@ -106,6 +106,7 @@ pub fn calls_in(body: &[Stmt]) -> Vec<(String, usize)> {
             | Expression::Ok(value)
             | Expression::Try(value)
             | Expression::Some(value)
+            | Expression::Err(_, Some(value))
             | Expression::Field { value, .. } => expr(value, line, out),
             Expression::Binary { left, right, .. } => {
                 expr(left, line, out);
@@ -127,7 +128,7 @@ pub fn calls_in(body: &[Stmt]) -> Vec<(String, usize)> {
             | Expression::Boolean(_)
             | Expression::String(_)
             | Expression::Name(_)
-            | Expression::Err(_)
+            | Expression::Err(_, None)
             | Expression::None => {}
         }
     }
@@ -490,8 +491,9 @@ pub enum Expression {
     },
     /// `ok(value)`: only valid as the value of `return` in a fallible function.
     Ok(Box<Expression>),
-    /// `err(Tag)` or `err(binding)`: only valid as the value of `return` in a fallible function.
-    Err(String),
+    /// `err(Tag)`, `err(Tag, message)` or `err(binding)`: only valid as the
+    /// value of `return` in a fallible function. The message is a `str`.
+    Err(String, Option<Box<Expression>>),
     /// `try call(...)`: unwraps a fallible call or propagates its error.
     Try(Box<Expression>),
     /// `some(value)`: an `opt<T>` that holds a value.
@@ -603,6 +605,7 @@ pub const INTRINSICS: &[(&str, &[&str])] = &[
     ("format_dec", &[]),
     ("parse_time", &["InvalidTime"]),
     ("weekday", &[]),
+    ("error_message", &[]),
     ("get", &["OutOfBounds"]),
     ("set", &["OutOfBounds"]),
     ("char_at", &["OutOfBounds"]),

@@ -155,6 +155,7 @@ A route's parameters must use these names and types, in this order:
 | returns a value | `200` with the value as JSON |
 | returns `()` | `204`, no body |
 | returns `err(Name)` | the status from the feature's `status`, body `{"error":"Name"}` |
+| returns `err(Name, msg)` | the same status, body `{"error":"Name","message":"msg"}` |
 | traps (overflow, contract, ...) | `500` `{"error":"InternalError","trace_id":N}`; the details go only to the log |
 
 `errors.irq` matches on `Error`, an enum generated from every error that the feature's

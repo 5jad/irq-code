@@ -151,10 +151,20 @@ impl ExprParser<'_> {
                     TokenKind::Ident(tag) if valid_ident(&tag) => tag,
                     _ => return Err(self.err("expected an error name inside `err(...)`")),
                 };
+                // `err(Name, message)`: a `str` that says what went wrong.
+                let message = if matches!(self.peek(), TokenKind::Comma) {
+                    let comma = self.tokens[self.pos].span;
+                    self.take();
+                    let next = self.tokens[self.pos].span;
+                    self.require_spaces(comma.end, next.start, "expected a space after `,`")?;
+                    Some(Box::new(self.expression(0)?))
+                } else {
+                    None
+                };
                 if !matches!(self.take(), TokenKind::RParen) {
-                    return Err(self.err("expected `)` after `err(Name`"));
+                    return Err(self.err("expected `)` after `err(Name` or `err(Name, message`"));
                 }
-                Expression::Err(tag)
+                Expression::Err(tag, message)
             }
             TokenKind::Ident(ref n) if is_reserved(n) => {
                 return Err(self.err(&format!("reserved word `{n}` cannot be used as a name")));

@@ -458,7 +458,10 @@ pub(crate) fn run_job(loaded: &Loaded, name: &str) -> Result<(), String> {
     crate::http_runtime::__rt_request_done(ok);
     match outcome {
         Outcome::Ok(_) => Ok(()),
-        Outcome::Err(tag) => Err(tag),
+        Outcome::Err(failure) => Err(match failure.message {
+            Some(message) => format!("{}: {message}", failure.tag),
+            None => failure.tag,
+        }),
         Outcome::Trap(trap) => Err(format!("{trap:?}")),
     }
 }
@@ -783,9 +786,9 @@ fn handle(
             crate::http_runtime::__rt_upload_response(&id)
         }
         Outcome::Ok(v) => __RtResponse::json(200, irq_interp::encode_json(&v)),
-        Outcome::Err(name) => {
+        Outcome::Err(failure) => {
             let error = Value::Enum {
-                variant: name.clone(),
+                variant: failure.tag.clone(),
                 payload: None,
             };
             let status = match irq_interp::call_in(
@@ -798,7 +801,7 @@ fn handle(
                 Outcome::Ok(Value::Int(code)) if (400..=599).contains(&code) => code as u16,
                 _ => 500,
             };
-            __RtResponse::error(status, &name, None)
+            __RtResponse::failure(status, &failure.tag, failure.message.as_deref())
         }
         Outcome::Trap(trap) => __rt_trap(&format!("{trap:?}"), &label),
     }

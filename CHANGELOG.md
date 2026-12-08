@@ -5,6 +5,10 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **Error messages:** `return err(Name, "message")` attaches a message (any `str`) to an
+  error, and `error_message(e)` reads it in an `err(e)` arm. `try` and a re-raised
+  `err(e)` keep it, `irq run` prints `"message"` next to `"error"`, and web error
+  responses include it.
 - **Constants:** `const NAME: Type = literal` and `pub const` at the top level, used by
   name or as `module.NAME` from a module that `use`s it. A constant is a function of
   the module, so the checker, both backends and project interfaces handle it unchanged.

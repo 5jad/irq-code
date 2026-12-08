@@ -83,7 +83,7 @@ def generate() -> str:
     add('prod-expr ::= unary (ws ("*" | "/" | "%") ws unary)*')
     add('unary ::= ("not" | "try") (sp unary | ws paren) | "-" ws unary | postfix')
     add('postfix ::= primary (ws "." ws ident)*')
-    add('primary ::= decimal | integer | string | "()" | call | ident | "ok" ws "(" ws expr ws ")" | "err" ws "(" ws ident ws ")" | paren | list | map')
+    add('primary ::= decimal | integer | string | "()" | call | ident | "ok" ws "(" ws expr ws ")" | "err" ws "(" ws ident ("," sp expr)? ws ")" | paren | list | map')
     add('paren ::= "(" ws expr ws ")"')
     add('call ::= ident (ws "." ws ident)? ws "(" ws (arg ws ("," sp arg ws)*)? ")"')
     add('arg ::= ident ws ":" sp expr | expr')

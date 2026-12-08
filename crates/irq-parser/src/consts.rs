@@ -191,7 +191,7 @@ impl Resolver<'_> {
             | Expression::Boolean(_)
             | Expression::String(_)
             | Expression::Name(_)
-            | Expression::Err(_)
+            | Expression::Err(_, None)
             | Expression::None => {}
             Expression::Call { arguments, .. } => {
                 arguments.iter_mut().for_each(|a| self.expression(a));
@@ -200,6 +200,7 @@ impl Resolver<'_> {
             | Expression::Ok(value)
             | Expression::Try(value)
             | Expression::Some(value)
+            | Expression::Err(_, Some(value))
             | Expression::Field { value, .. } => self.expression(value),
             Expression::Binary { left, right, .. } => {
                 self.expression(left);
