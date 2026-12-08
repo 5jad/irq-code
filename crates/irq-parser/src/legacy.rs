@@ -543,6 +543,7 @@ pub(crate) fn parse_block(
         statements.push(Stmt {
             line,
             span: (0, 0),
+            expressions: Vec::new(),
             kind,
         });
     }
@@ -594,6 +595,7 @@ pub(crate) fn parse_if(
             else_body.push(Stmt {
                 line: else_line,
                 span: (0, 0),
+                expressions: Vec::new(),
                 kind: nested,
             });
         }

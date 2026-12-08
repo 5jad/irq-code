@@ -21,6 +21,9 @@ pub struct CheckError {
     pub span: Option<(usize, usize)>,
     /// A safe, mechanical edit that resolves this error, when one is obvious.
     pub fix: Option<CheckFix>,
+    /// The expression node the error is about (its address), until the error is
+    /// labeled with the statement and this becomes `span`.
+    focus: Option<usize>,
 }
 
 /// On 1-based `line`, replace the single occurrence of `find` with `replace`.
@@ -91,6 +94,7 @@ fn module_error(module: &Module, line: usize, code: &'static str, message: Strin
         line: Some(line),
         span: None,
         fix: None,
+        focus: None,
     }
 }
 
@@ -132,6 +136,7 @@ fn check_module(module: &Module, imports: &[Interface]) -> Result<(), Vec<CheckE
             calls.extend(irq_ast::calls_in(&[irq_ast::Stmt {
                 line: f.line,
                 span: (0, 0),
+                expressions: Vec::new(),
                 kind: irq_ast::Statement::Expr(contract.clone()),
             }]));
         }
@@ -143,6 +148,7 @@ fn check_module(module: &Module, imports: &[Interface]) -> Result<(), Vec<CheckE
                 line: Some(*line),
                 span: None,
                 fix: None,
+                focus: None,
             });
         }
     }
@@ -753,6 +759,7 @@ fn struct_error(name: &str, line: usize, code: &'static str, message: String) ->
         line: Some(line),
         span: None,
         fix: None,
+        focus: None,
     }
 }
 
@@ -1035,7 +1042,7 @@ fn expect_bool(
             f,
             format!("{what} condition must be bool, found `{t}`"),
         )),
-        Err(e) => errors.push(err(codes::TYPE_EXPRESSION, f, e)),
+        Err(e) => errors.push(expr_err(f, e)),
     }
 }
 
@@ -1066,10 +1073,14 @@ fn check_block(
         for error in &mut errors[first_new_error..] {
             if error.line.is_none() {
                 error.line = Some(stmt.line);
-                if stmt.span != (0, 0) {
+                let focus = error.focus.and_then(|focus| focus_span(stmt, focus));
+                if let Some(span) = focus {
+                    error.span = Some(span);
+                } else if stmt.span != (0, 0) {
                     error.span = Some(stmt.span);
                 }
             }
+            error.focus = None;
         }
         if returns {
             return true;
@@ -1127,7 +1138,7 @@ fn check_statement(
                         f,
                         format!("type mismatch for `{name}`: expected `{ty}`, found `{actual}`"),
                     )),
-                    Err(e) => errors.push(err(codes::TYPE_EXPRESSION, f, e)),
+                    Err(e) => errors.push(expr_err(f, e)),
                 }
                 // Keep the declared binding after an initializer error to avoid
                 // cascading `unknown name` diagnostics.
@@ -1147,7 +1158,7 @@ fn check_statement(
                     ),
                 )),
                 Some((base, true)) => match field_path_type(base, path, ctx) {
-                    Err(e) => errors.push(err(codes::TYPE_EXPRESSION, f, e)),
+                    Err(e) => errors.push(expr_err(f, e)),
                     Ok(expected) => match infer_expected(value, &expected, env, ctx) {
                         Ok(actual) if actual == expected => {}
                         Ok(actual) => errors.push(err(
@@ -1158,7 +1169,7 @@ fn check_statement(
                                 path.join(".")
                             ),
                         )),
-                        Err(e) => errors.push(err(codes::TYPE_EXPRESSION, f, e)),
+                        Err(e) => errors.push(expr_err(f, e)),
                     },
                 },
             },
@@ -1182,7 +1193,7 @@ fn check_statement(
                         f,
                         format!("assignment to `{name}` expects `{expected}`, found `{actual}`"),
                     )),
-                    Err(e) => errors.push(err(codes::TYPE_EXPRESSION, f, e)),
+                    Err(e) => errors.push(expr_err(f, e)),
                 },
             },
             Statement::If {
@@ -1232,7 +1243,7 @@ fn check_statement(
                         }
                     },
                     Err(e) => {
-                        errors.push(err(codes::TYPE_EXPRESSION, f, e));
+                        errors.push(expr_err(f, e));
                         "()".to_owned()
                     }
                 };
@@ -1255,7 +1266,7 @@ fn check_statement(
                     f,
                     format!("the `{t}` result of this call is unused; keep it with `let name: {t} = ...`"),
                 )),
-                Err(e) => errors.push(err(codes::TYPE_EXPRESSION, f, e)),
+                Err(e) => errors.push(expr_err(f, e)),
             },
             Statement::Break | Statement::Continue => {
                 let word = if matches!(stmt.kind, Statement::Break) {
@@ -1287,7 +1298,7 @@ fn check_statement(
                 let (ok_type, callee_errors) = match fallible_call(scrutinee, env, ctx) {
                     Ok(found) => found,
                     Err(e) => {
-                        errors.push(err(codes::TYPE_EXPRESSION, f, e));
+                        errors.push(expr_err(f, e));
                         (String::from("()"), Vec::new())
                     }
                 };
@@ -1359,7 +1370,7 @@ fn check_match_enum(
     let ty = match infer(scrutinee, env, ctx) {
         Ok(ty) => ty,
         Err(e) => {
-            errors.push(err(codes::TYPE_EXPRESSION, f, e));
+            errors.push(expr_err(f, e));
             return false;
         }
     };
@@ -1619,7 +1630,7 @@ fn check_return(
             f,
             format!("return expects `{}`, found `{actual}`", f.return_type),
         )),
-        Err(e) => errors.push(err(codes::TYPE_EXPRESSION, f, e)),
+        Err(e) => errors.push(expr_err(f, e)),
     }
 }
 
@@ -1823,9 +1834,12 @@ fn intrinsic(
         if found == ty {
             Ok(())
         } else {
-            Err(format!(
-                "argument {} of `{name}` expects `{ty}`, found `{found}`",
-                index + 1
+            Err(at(
+                &arguments[index],
+                format!(
+                    "argument {} of `{name}` expects `{ty}`, found `{found}`",
+                    index + 1
+                ),
             ))
         }
     };
@@ -2339,9 +2353,12 @@ fn check_arguments(
     for (index, (argument, expected)) in arguments.iter().zip(params).enumerate() {
         let actual = infer_expected(argument, expected, env, ctx)?;
         if actual != *expected {
-            return Err(format!(
-                "argument {} of `{callee}` expects `{expected}`, found `{actual}`",
-                index + 1
+            return Err(at(
+                argument,
+                format!(
+                    "argument {} of `{callee}` expects `{expected}`, found `{actual}`",
+                    index + 1
+                ),
             ));
         }
     }
@@ -2351,6 +2368,57 @@ fn check_arguments(
 fn integer_type(ty: &str) -> bool {
     matches!(ty, "i32" | "i64" | "u32" | "u64")
 }
+thread_local! {
+    /// The innermost expression whose inference failed (its address); see `infer`.
+    static FOCUS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// An error that `infer` returned: it points at the expression that failed.
+fn expr_err(f: &Function, message: String) -> CheckError {
+    CheckError {
+        focus: FOCUS.with(|c| c.take()),
+        ..err(codes::TYPE_EXPRESSION, f, message)
+    }
+}
+
+/// Runs one inference step and, when it fails, remembers the innermost expression
+/// that failed, so the error can point at it rather than at the whole statement.
+fn focused(
+    expr: &Expression,
+    step: impl FnOnce() -> Result<String, String>,
+) -> Result<String, String> {
+    let outer = FOCUS.with(|c| c.take());
+    let result = step();
+    FOCUS.with(|c| match result {
+        Ok(_) => c.set(outer),
+        Err(_) => {
+            if c.get().is_none() {
+                c.set(Some(expr as *const Expression as usize));
+            }
+        }
+    });
+    result
+}
+
+/// Points an inference error at `expr`, a part of the expression being inferred.
+fn at(expr: &Expression, message: String) -> String {
+    FOCUS.with(|c| c.set(Some(expr as *const Expression as usize)));
+    message
+}
+
+/// The byte range of the expression an error is about, when the parser recorded it.
+fn focus_span(stmt: &Stmt, focus: usize) -> Option<(usize, usize)> {
+    let mut nodes = Vec::new();
+    irq_ast::post_order(stmt.kind.expression()?, &mut nodes);
+    if nodes.len() != stmt.expressions.len() {
+        return None;
+    }
+    let index = nodes
+        .iter()
+        .position(|n| std::ptr::eq(*n, focus as *const Expression))?;
+    Some(stmt.expressions[index])
+}
+
 fn err(code: &'static str, f: &Function, message: String) -> CheckError {
     CheckError {
         code,
@@ -2359,10 +2427,15 @@ fn err(code: &'static str, f: &Function, message: String) -> CheckError {
         line: None,
         span: None,
         fix: None,
+        focus: None,
     }
 }
 
 fn infer(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, String> {
+    focused(expr, || infer_node(expr, env, signatures))
+}
+
+fn infer_node(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, String> {
     let ctx = signatures;
     match expr {
         Expression::Unit => Ok("()".into()),
@@ -3014,6 +3087,17 @@ fn takes_context(expr: &Expression) -> bool {
 }
 
 fn infer_expected(
+    expr: &Expression,
+    expected: &str,
+    env: &Env,
+    signatures: &Ctx,
+) -> Result<String, String> {
+    focused(expr, || {
+        infer_expected_node(expr, expected, env, signatures)
+    })
+}
+
+fn infer_expected_node(
     expr: &Expression,
     expected: &str,
     env: &Env,

@@ -62,6 +62,7 @@ fn parse_named(source: &str, unit_name: Option<&str>) -> Result<Module, Vec<Pars
         pos: 0,
         errors: Vec::new(),
         unit_name,
+        expression_spans: Default::default(),
     };
     let module = parser.module();
     let mut errors = parser.errors;
@@ -159,6 +160,8 @@ struct Parser<'s, 't> {
     errors: Vec<ParseError>,
     /// Set for a web feature file: the module is named by its folder.
     unit_name: Option<&'s str>,
+    /// Expression node spans of the statements being parsed (see `Stmt::expressions`).
+    expression_spans: std::cell::RefCell<Vec<(usize, usize)>>,
 }
 
 impl<'t> Parser<'_, 't> {
@@ -237,11 +240,13 @@ impl<'t> Parser<'_, 't> {
             tokens: owned,
             pos: 0,
             depth: 0,
+            spans: Vec::new(),
         };
         let expr = parser.expression(0)?;
         if !matches!(parser.peek(), TokenKind::Eof) {
             return Err(parser.err(crate::trailing_token_message(parser.peek())));
         }
+        self.expression_spans.borrow_mut().extend(parser.spans);
         Ok(expr)
     }
 
@@ -1384,6 +1389,7 @@ impl<'t> Parser<'_, 't> {
             _ => "",
         };
         let ends_with_colon = matches!(toks[toks.len() - 1].kind, TokenKind::Colon);
+        let first_span = self.expression_spans.borrow().len();
         let header = |k: &str| head == k && toks.len() > 1 && self.spaced(&toks[0], &toks[1]);
         let kind = if head == "else" {
             return Err(at(
@@ -1410,11 +1416,20 @@ impl<'t> Parser<'_, 't> {
             self.pos += 1;
             self.simple(toks, span)?
         };
+        let expressions = self.take_spans(first_span);
         Ok(Stmt {
             line: number,
             span: (span.start, span.end),
+            expressions,
             kind,
         })
+    }
+
+    /// The expression spans recorded since `first`, which belong to one statement.
+    fn take_spans(&self, first: usize) -> Vec<(usize, usize)> {
+        let mut spans = self.expression_spans.borrow_mut();
+        let first = first.min(spans.len());
+        spans.drain(first..).collect()
     }
 
     fn if_statement(&mut self, indent: usize) -> Result<Statement, ParseError> {
@@ -1451,10 +1466,13 @@ impl<'t> Parser<'_, 't> {
                 && self.spaced(&nt[1], &nt[2])
                 && matches!(nt[nt.len() - 1].kind, TokenKind::Colon)
             {
+                let first_span = self.expression_spans.borrow().len();
                 let nested = self.if_statement(indent)?;
+                let expressions = self.take_spans(first_span);
                 else_body.push(Stmt {
                     line: else_line,
                     span: (else_span.start, else_span.end),
+                    expressions,
                     kind: nested,
                 });
             }

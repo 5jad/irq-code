@@ -95,6 +95,33 @@ fn parser_expression_error_reports_absolute_span_after_unicode() {
 }
 
 #[test]
+fn type_errors_point_at_the_expression_not_the_statement() {
+    let path = std::env::temp_dir().join(format!("irq_expr_span_{}.irq", std::process::id()));
+    let source = "mod spans\n\nfn add(a: i64, b: i64) -> i64\n  body:\n    return a + b\n\npub fn f(x: i64) -> i64\n  body:\n    let t: i64 = add(x, 2) + add(x, \"two\")\n    if x > 0 and unknown_name:\n      return t\n    return add(x, len([1, 2]) * 2 + nope(3))\n";
+    std::fs::write(&path, source).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .arg("check")
+        .arg(&path)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_file(path);
+    assert!(!output.status.success());
+    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let spans: Vec<&str> = response["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| {
+            let label = &d["labels"][0];
+            let start = label["start"].as_u64().unwrap() as usize;
+            let end = label["end"].as_u64().unwrap() as usize;
+            &source[start..end]
+        })
+        .collect();
+    assert_eq!(spans, ["\"two\"", "unknown_name", "nope(3)"]);
+}
+
+#[test]
 fn cli_rejects_oversized_files_before_reading_them() {
     let path = std::env::temp_dir().join(format!("irq_large_fixture_{}.irq", std::process::id()));
     std::fs::write(&path, vec![b' '; irq_lexer::MAX_SOURCE_BYTES + 1]).unwrap();

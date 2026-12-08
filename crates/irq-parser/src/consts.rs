@@ -61,6 +61,7 @@ pub(crate) fn function(
         body: vec![Stmt {
             line,
             span,
+            expressions: Vec::new(),
             kind: Statement::Return(value),
         }],
     }
@@ -108,9 +109,29 @@ impl Resolver<'_> {
         }
     }
 
+    /// `module.NAME`, a constant of a used module: it becomes one call node.
+    fn qualified(&self, e: &Expression) -> bool {
+        matches!(e, Expression::Field { value, field }
+            if valid_name(field)
+                && matches!(&**value, Expression::Name(m) if self.uses.contains(m)))
+    }
+
     fn block(&self, body: &mut [Stmt], problems: &mut Vec<(usize, String)>) {
         for stmt in body {
             let line = stmt.line;
+            // A rewritten `module.NAME` loses its `module` node: drop that node's span so
+            // the spans still line up with `post_order`.
+            if let Some(e) = stmt.kind.expression() {
+                let mut nodes = Vec::new();
+                irq_ast::post_order(e, &mut nodes);
+                if nodes.len() == stmt.expressions.len() {
+                    for index in (1..nodes.len()).rev() {
+                        if self.qualified(nodes[index]) {
+                            stmt.expressions.remove(index - 1);
+                        }
+                    }
+                }
+            }
             match &mut stmt.kind {
                 Statement::Let { name, value, .. } => {
                     self.bind(name, line, problems);
@@ -174,17 +195,15 @@ impl Resolver<'_> {
             callee,
             arguments: Vec::new(),
         };
+        if self.qualified(e)
+            && let Expression::Field { value, field } = &*e
+            && let Expression::Name(m) = &**value
+        {
+            *e = call(format!("{m}.{}", function_name(field)));
+            return;
+        }
         match e {
             Expression::Name(n) if self.names.contains(n) => *e = call(function_name(n)),
-            Expression::Field { value, field }
-                if valid_name(field)
-                    && matches!(&**value, Expression::Name(m) if self.uses.contains(m)) =>
-            {
-                let Expression::Name(m) = &**value else {
-                    unreachable!("matched above")
-                };
-                *e = call(format!("{m}.{}", function_name(field)));
-            }
             Expression::Unit
             | Expression::Integer(_)
             | Expression::Decimal(_)

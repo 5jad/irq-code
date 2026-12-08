@@ -39,6 +39,7 @@ pub fn parse_expression(source: &str) -> Result<Expression, ParseError> {
         tokens,
         pos: 0,
         depth: 0,
+        spans: Vec::new(),
     };
     let expr = p.expression(0)?;
     if !matches!(p.peek(), TokenKind::Eof | TokenKind::Newline) {
@@ -65,8 +66,16 @@ pub(crate) struct ExprParser<'a> {
     pub(crate) tokens: Vec<Token>,
     pub(crate) pos: usize,
     pub(crate) depth: usize,
+    /// Byte ranges of the expression nodes built so far, in post-order (children
+    /// before their parent, left to right), matching `irq_ast::post_order`.
+    pub(crate) spans: Vec<(usize, usize)>,
 }
 impl ExprParser<'_> {
+    /// Records a node that starts at byte `start` and ends at the last taken token.
+    fn mark(&mut self, start: usize) {
+        let end = self.tokens[self.pos.saturating_sub(1)].span.end;
+        self.spans.push((start, end));
+    }
     fn peek(&self) -> &TokenKind {
         &self.tokens[self.pos].kind
     }
@@ -103,6 +112,9 @@ impl ExprParser<'_> {
     }
 
     fn expression_inner(&mut self, min_bp: u8) -> Result<Expression, ParseError> {
+        let start = self.tokens[self.pos].span.start;
+        // A parenthesized expression is its inner node, already recorded.
+        let mut parenthesized = false;
         let mut lhs = match self.take() {
             TokenKind::Number(n) => Expression::Integer(
                 n.parse()
@@ -243,16 +255,21 @@ impl ExprParser<'_> {
                         return Err(self.err("the unit value is written `()`, without a space"));
                     }
                     self.take();
+                    self.mark(start);
                     return Ok(Expression::Unit);
                 }
                 let e = self.expression(0)?;
                 if !matches!(self.take(), TokenKind::RParen) {
                     return Err(self.err("expected `)`"));
                 }
+                parenthesized = true;
                 e
             }
             _ => return Err(self.err("expected expression")),
         };
+        if !parenthesized {
+            self.mark(start);
+        }
         let mut comparison_seen = false;
         loop {
             if matches!(self.peek(), TokenKind::Dot) {
@@ -264,10 +281,19 @@ impl ExprParser<'_> {
                     value: Box::new(lhs),
                     field,
                 };
+                self.mark(start);
                 continue;
             }
             if matches!(self.peek(), TokenKind::LParen) {
                 // `f(...)` or a qualified `module.f(...)`.
+                // The callee's `Name` (and `Field`) nodes become part of the call.
+                let consumed = if matches!(lhs, Expression::Field { .. }) {
+                    2
+                } else {
+                    1
+                };
+                let kept = self.spans.len().saturating_sub(consumed);
+                self.spans.truncate(kept);
                 let callee = match lhs {
                     Expression::Name(callee) => callee,
                     Expression::Field { value, field } => match *value {
@@ -339,6 +365,7 @@ impl ExprParser<'_> {
                         fields: named,
                     }
                 };
+                self.mark(start);
                 continue;
             }
             let (op, l, r) = match self.peek() {
@@ -396,6 +423,7 @@ impl ExprParser<'_> {
                 op,
                 right: Box::new(rhs),
             };
+            self.mark(start);
         }
         Ok(lhs)
     }
@@ -1287,6 +1315,7 @@ mod formatting {
             .map(|s| Stmt {
                 line: 0,
                 span: (0, 0),
+                expressions: Vec::new(),
                 kind: match &s.kind {
                     Statement::If {
                         condition,

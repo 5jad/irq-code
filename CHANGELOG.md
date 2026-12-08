@@ -5,6 +5,9 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **Diagnostics:** a type error points at the expression that caused it (the wrong
+  argument, the unknown name or call) instead of the whole statement, in `irq check`
+  JSON spans and in editors. The parser records a span for every expression node.
 - **Error messages:** `return err(Name, "message")` attaches a message (any `str`) to an
   error, and `error_message(e)` reads it in an `err(e)` arm. `try` and a re-raised
   `err(e)` keep it, `irq run` prints `"message"` next to `"error"`, and web error

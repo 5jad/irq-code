@@ -57,6 +57,7 @@ pub fn with_tests(module: &Module) -> Module {
             body.push(Stmt {
                 line,
                 span: (0, 0),
+                expressions: Vec::new(),
                 kind: Statement::Return(Expression::Unit),
             });
         }
@@ -393,7 +394,70 @@ pub struct Stmt {
     /// UTF-8 byte range of the statement's first line (its header for compound
     /// statements); `(0, 0)` when unknown.
     pub span: (usize, usize),
+    /// UTF-8 byte ranges of every node of the statement's own expression (not those of
+    /// nested blocks), in the order of [`post_order`]; empty when unknown.
+    pub expressions: Vec<(usize, usize)>,
     pub kind: Statement,
+}
+
+impl Statement {
+    /// The statement's own expression (a header's, for compound statements).
+    pub fn expression(&self) -> Option<&Expression> {
+        match self {
+            Statement::Let { value, .. }
+            | Statement::Assign { value, .. }
+            | Statement::SetField { value, .. }
+            | Statement::Return(value)
+            | Statement::Expr(value) => Some(value),
+            Statement::If { condition, .. } | Statement::While { condition, .. } => Some(condition),
+            Statement::For { iterable, .. } => Some(iterable),
+            Statement::Match { scrutinee, .. } | Statement::MatchEnum { scrutinee, .. } => {
+                Some(scrutinee)
+            }
+            Statement::Break | Statement::Continue => None,
+        }
+    }
+}
+
+/// Every node of an expression, children before their parent, left to right: the order
+/// in which the parser records `Stmt::expressions`.
+pub fn post_order<'a>(e: &'a Expression, out: &mut Vec<&'a Expression>) {
+    match e {
+        Expression::Call {
+            arguments: items, ..
+        }
+        | Expression::List(items) => {
+            items.iter().for_each(|i| post_order(i, out));
+        }
+        Expression::Unary { value, .. }
+        | Expression::Ok(value)
+        | Expression::Try(value)
+        | Expression::Some(value)
+        | Expression::Err(_, Some(value))
+        | Expression::Field { value, .. } => post_order(value, out),
+        Expression::Binary { left, right, .. } => {
+            post_order(left, out);
+            post_order(right, out);
+        }
+        Expression::Map(entries) => {
+            for (k, v) in entries {
+                post_order(k, out);
+                post_order(v, out);
+            }
+        }
+        Expression::Construct { fields, .. } => {
+            fields.iter().for_each(|(_, v)| post_order(v, out));
+        }
+        Expression::Unit
+        | Expression::Integer(_)
+        | Expression::Decimal(_)
+        | Expression::Boolean(_)
+        | Expression::String(_)
+        | Expression::Name(_)
+        | Expression::Err(_, None)
+        | Expression::None => {}
+    }
+    out.push(e);
 }
 
 /// Statements compare by meaning and line; the byte span is position metadata.
