@@ -8,7 +8,7 @@
 الخطأ الصامت.**
 
 [![CI](https://github.com/5jad/irq-code/actions/workflows/ci.yml/badge.svg)](https://github.com/5jad/irq-code/actions/workflows/ci.yml)
-![version](https://img.shields.io/badge/version-0.8.0-blue)
+![version](https://img.shields.io/badge/version-0.9.0-blue)
 ![rust](https://img.shields.io/badge/rust-1.88%2B-orange)
 ![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-lightgrey)
 
@@ -71,7 +71,9 @@ $ irq verify bank.irq
 
 ## البدء السريع
 
-تحتاج [Rust 1.88 أو أحدث](https://rustup.rs). وZ3 اختياري (لـ`irq verify` فقط).
+نزّل `irq` لـLinux أو macOS أو Windows من صفحة [الإصدارات](https://github.com/5jad/irq-code/releases)،
+أو ابنه بـ[Rust 1.88 أو أحدث](https://rustup.rs). تشغيل البرامج وبناؤها يحتاج `rustc`، أما
+`irq interpret` فلا. وZ3 اختياري (لـ`irq verify` فقط).
 
 </div>
 
@@ -135,8 +137,8 @@ irq interpret hello.irq greet IRQ   # نفس النتيجة بالمفسّر ا�
 
 ## الحالة
 
-IRQ في الإصدار **0.8، قبل 1.0**. قد تتغير اللغة، وكل تغيير مسجل في
-[`CHANGELOG.md`](CHANGELOG.md).
+IRQ في الإصدار **0.9**، وهو نسخة تجريبية عامة قبل 1.0. قد تتغير اللغة، وكل تغيير مسجل في
+[`CHANGELOG.md`](CHANGELOG.md). ينتظر 1.0 تشغيل الـbenchmark على نماذج حقيقية.
 
 - **يعمل الآن:**
   - الأعداد الصحيحة و`bool` و`str` والقوائم والـmaps المرتبة والـstructs والـenums مع `match` شامل، و`opt<T>` بدل `null`؛
@@ -174,6 +176,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 ## الترخيص
 
-MIT أو Apache-2.0 حسب اختيارك، كما هو معلن في [`Cargo.toml`](Cargo.toml).
+[Apache-2.0](LICENSE-APACHE) أو [MIT](LICENSE-MIT) حسب اختيارك. أي مساهمة تقدمها تُرخَّص
+بالطريقة نفسها، ما لم تذكر غير ذلك.
 
 </div>

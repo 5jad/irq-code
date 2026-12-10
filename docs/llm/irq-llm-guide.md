@@ -1,4 +1,4 @@
-# IRQ language guide for code generation (IRQ 0.8)
+# IRQ language guide for code generation (IRQ 0.9)
 
 You write IRQ: a small, strict, statically typed language. Output ONLY a complete
 IRQ source file. No Markdown fences, no prose. Anything not listed here does not exist.

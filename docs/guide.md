@@ -1,6 +1,6 @@
 # The IRQ Language Guide
 
-> **Version:** IRQ 0.8 · **Audience:** programmers learning IRQ, and AI models that write it.
+> **Version:** IRQ 0.9 · **Audience:** programmers learning IRQ, and AI models that write it.
 > **Status:** complete description of the language as implemented today. The normative,
 > condensed reference is [`spec.md`](spec.md); the reference interpreter
 > (`crates/irq-interp`) defines exact behaviour. Every complete program in this guide is

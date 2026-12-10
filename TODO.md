@@ -129,7 +129,8 @@
 
 - [x] formatter كامل (`irq fmt`، `irq_parser::format_source`) يعيد تنسيق المسافات داخل كل سطر ويحفظ التعليقات. اختبارات تثبت أن المعنى لا يتغير وأن التنسيق idempotent، على كل البرامج و4,000 mutant (80,000 في تشغيلات عميقة).
 - [x] LSP (`irq lsp`) بلا تبعيات: تشخيصات أثناء الكتابة بمواقع UTF-16 صحيحة، وتنسيق، وتعريف، وhover. مختبر بجلسة بروتوكول كاملة. إعداد المحررات في [`docs/editors.md`](docs/editors.md).
-- [x] workflow لبناء binaries للأنظمة الثلاثة عند tag (`.github/workflows/release.yml`). **لم يُشغَّل بعد**، لأن runners المستودع لم يثبت عملها.
+- [x] workflow للإصدار عند tag (`.github/workflows/release.yml`): يبني `irq` للأنظمة الثلاثة، ويتحقق أن كل binary يعمل ويطابق رقم الـtag، وينشر GitHub release (pre-release لـ0.x) مع SHA256SUMS وملاحظات من CHANGELOG. **لم يُشغَّل بعد على tag.**
+- [x] ملفات الترخيص (MIT OR Apache-2.0)، و`irq --version`، والإصدار 0.9.0 (أول نسخة تجريبية عامة).
 - [ ] امتداد VS Code مخصص.
 - [x] LSP على مستوى المشروع: ملف المشروع يُفحص مع وحداته الأخرى فيُحل `use`، والتعريف وhover يصلان للملفات الأخرى.
 - [ ] backend أصلي (Cranelift). مؤجل: الـbackend الحالي عبر Rust مثبت بالاختبار التفاضلي، وCranelift يضيف تبعيات كبيرة.

@@ -27,6 +27,10 @@ fn main() -> ExitCode {
     if command == "web" {
         return web_command(&args);
     }
+    if matches!(command, "--version" | "version") && args.len() == 2 {
+        println!("irq {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
     if command == "prompt" && args.len() == 2 {
         print!("{LLM_GUIDE}");
         return ExitCode::SUCCESS;
@@ -44,7 +48,7 @@ fn main() -> ExitCode {
             &[Diagnostic::error(
                 codes::INVALID_USAGE,
                 "usage_error",
-                "usage: irq <check|check-project|emit-rust|fmt|fix|verify|test> <file.irq|project-dir> | irq build [--bin] <file.irq> <output> | irq run <file.irq> <function> [args...] | irq interpret <file.irq> <function> [args...] | irq emit-rust-project <dir> | irq run-project <dir> <module> <function> [args...] | irq web <check|routes|build|serve> <app> ... | irq prompt | irq lsp",
+                "usage: irq <check|check-project|emit-rust|fmt|fix|verify|test> <file.irq|project-dir> | irq build [--bin] <file.irq> <output> | irq run <file.irq> <function> [args...] | irq interpret <file.irq> <function> [args...] | irq emit-rust-project <dir> | irq run-project <dir> <module> <function> [args...] | irq web <check|routes|build|serve> <app> ... | irq prompt | irq lsp | irq --version",
             )],
             &SourceMap::default(),
         );

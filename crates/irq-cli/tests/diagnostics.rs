@@ -95,6 +95,21 @@ fn parser_expression_error_reports_absolute_span_after_unicode() {
 }
 
 #[test]
+fn version_prints_the_package_version() {
+    for flag in ["--version", "version"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+            .arg(flag)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            format!("irq {}\n", env!("CARGO_PKG_VERSION"))
+        );
+    }
+}
+
+#[test]
 fn type_errors_point_at_the_expression_not_the_statement() {
     let path = std::env::temp_dir().join(format!("irq_expr_span_{}.irq", std::process::id()));
     let source = "mod spans\n\nfn add(a: i64, b: i64) -> i64\n  body:\n    return a + b\n\npub fn f(x: i64) -> i64\n  body:\n    let t: i64 = add(x, 2) + add(x, \"two\")\n    if x > 0 and unknown_name:\n      return t\n    return add(x, len([1, 2]) * 2 + nope(3))\n";

@@ -3,8 +3,13 @@
 Versions before 1.0 may change the language; each entry links the normative change.
 The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
-## Unreleased
+## 0.9.0 — 2026-12-10
 
+The first public preview. The language may still change before 1.0, and the benchmark
+that decides 1.0 has not been run on real models yet ([`docs/release-1.0.md`](https://github.com/5jad/irq-code/blob/main/docs/release-1.0.md)).
+
+- **Releases:** prebuilt `irq` binaries for Linux, macOS and Windows on each version tag,
+  with SHA-256 checksums; `irq --version`; license files (MIT OR Apache-2.0).
 - **Benchmark:** 100 tasks and 755 edge-case tests (was 35 and 260), with independent
   reference solutions in IRQ, Python and Rust that all pass 755/755. The Rust harness
   now escapes control characters in strings.
