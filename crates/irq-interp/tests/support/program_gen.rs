@@ -1,7 +1,7 @@
 //! Random, well-typed IRQ programs for differential testing.
 //!
 //! Every generated function takes the same parameters (`a: i64, b: u64, s: str,
-//! xs: list<i64>, p: bool`) and may call the functions generated before it, so calls
+//! xs: list<i64>, p: bool, d: dec`) and starts with a map `m: map<str, i64>`, and may call the functions generated before it, so calls
 //! terminate. Loops are bounded by a counter the body never assigns. The programs use
 //! locals, assignment, `if`/`else`, `while`, `for`, `break`, `continue`, early returns,
 //! integer and string operations, lists, fallible functions with `err(Name[, message])`,
@@ -15,9 +15,21 @@ enum Ty {
     Str,
     List,
     Bool,
+    Dec,
+    Map,
 }
 
-const TYPES: [Ty; 5] = [Ty::I64, Ty::U64, Ty::Str, Ty::List, Ty::Bool];
+/// The parameter types, in order.
+const PARAMS: [Ty; 6] = [Ty::I64, Ty::U64, Ty::Str, Ty::List, Ty::Bool, Ty::Dec];
+const TYPES: [Ty; 7] = [
+    Ty::I64,
+    Ty::U64,
+    Ty::Str,
+    Ty::List,
+    Ty::Bool,
+    Ty::Dec,
+    Ty::Map,
+];
 
 impl Ty {
     fn name(self) -> &'static str {
@@ -27,6 +39,8 @@ impl Ty {
             Ty::Str => "str",
             Ty::List => "list<i64>",
             Ty::Bool => "bool",
+            Ty::Dec => "dec",
+            Ty::Map => "map<str, i64>",
         }
     }
 }
@@ -138,6 +152,20 @@ impl Gen {
                 }
             },
             Ty::Bool => if self.chance(50) { "true" } else { "false" }.into(),
+            Ty::Dec => {
+                let d = ["0.5", "1.25", "0.000001", "3.0", "99999999999999999999.5"]
+                    [self.below(5) as usize];
+                if self.chance(30) {
+                    format!("(-{d})")
+                } else {
+                    d.to_owned()
+                }
+            }
+            Ty::Map => {
+                let value = self.typed(Ty::I64, 1);
+                let key = self.expr(Ty::Str, 1);
+                format!("{{{key}: {value}}}")
+            }
         }
     }
 
@@ -157,7 +185,7 @@ impl Gen {
     }
 
     fn arguments(&mut self, depth: u32) -> String {
-        TYPES
+        PARAMS
             .iter()
             .map(|&t| self.expr(t, depth.min(1)))
             .collect::<Vec<_>>()
@@ -186,31 +214,100 @@ impl Gen {
                     };
                     format!("({left} {op} {right})")
                 }
-                5 if ty == Ty::U64 => {
-                    let of = if self.chance(50) { Ty::Str } else { Ty::List };
-                    format!("len({})", self.expr(of, depth))
-                }
+                5 if ty == Ty::U64 => match self.below(4) {
+                    0 => format!("len({})", self.expr(Ty::Str, depth)),
+                    1 => format!("len({})", self.expr(Ty::List, depth)),
+                    2 => format!("len({})", self.typed(Ty::Map, depth)),
+                    _ => {
+                        let text = self.expr(Ty::Str, depth);
+                        format!("len(split({text}, \"a\"))")
+                    }
+                },
                 6 if ty == Ty::I64 => format!("(-{})", self.typed(ty, depth)),
+                6 | 7 => {
+                    let f = if self.chance(50) { "min" } else { "max" };
+                    let left = self.typed(ty, depth);
+                    format!("{f}({left}, {})", self.expr(ty, depth))
+                }
                 _ => self.typed(ty, 0),
             },
-            Ty::Str => match self.below(4) {
-                0 | 1 => {
+            Ty::Str => match self.below(12) {
+                0..=2 => {
                     let left = self.typed(Ty::Str, depth);
                     format!("({left} + {})", self.expr(Ty::Str, depth))
                 }
-                2 => {
-                    let of = if self.chance(50) { Ty::I64 } else { Ty::U64 };
+                3 => {
+                    let of = [Ty::I64, Ty::U64, Ty::Dec][self.below(3) as usize];
                     format!("to_str({})", self.typed(of, depth))
                 }
-                _ => format!("trim({})", self.expr(Ty::Str, depth)),
+                4 => format!("trim({})", self.expr(Ty::Str, depth)),
+                5 => {
+                    let f = if self.chance(50) { "upper" } else { "lower" };
+                    format!("{f}({})", self.expr(Ty::Str, depth))
+                }
+                6 => format!("replace({}, \"a\", \"عـ\")", self.expr(Ty::Str, depth)),
+                7 => {
+                    let places = self.below(7);
+                    format!("format_dec({}, {places})", self.typed(Ty::Dec, depth))
+                }
+                8 => format!("join(split({}, \"\"), \"-\")", self.expr(Ty::Str, depth)),
+                9 => format!("join(keys({}), \",\")", self.typed(Ty::Map, depth)),
+                10 => {
+                    let left = self.typed(Ty::Str, depth);
+                    format!("min({left}, {})", self.expr(Ty::Str, depth))
+                }
+                _ => format!("encode_json({})", self.typed(Ty::Map, depth)),
             },
-            Ty::List => {
-                let list = self.typed(Ty::List, depth);
-                format!("push({list}, {})", self.expr(Ty::I64, depth))
+            Ty::Dec => match self.below(6) {
+                0..=2 => {
+                    let op = ["+", "-", "*", "/"][self.below(4) as usize];
+                    let left = self.typed(Ty::Dec, depth);
+                    format!("({left} {op} {})", self.expr(Ty::Dec, depth))
+                }
+                3 => {
+                    let of = if self.chance(50) { Ty::I64 } else { Ty::U64 };
+                    format!("to_dec({})", self.typed(of, depth))
+                }
+                4 => {
+                    let places = self.below(7);
+                    format!("round_dec({}, {places})", self.typed(Ty::Dec, depth))
+                }
+                _ => {
+                    let f = if self.chance(50) { "min" } else { "max" };
+                    let left = self.typed(Ty::Dec, depth);
+                    format!("{f}({left}, {})", self.expr(Ty::Dec, depth))
+                }
+            },
+            Ty::Map => {
+                let map = self.typed(Ty::Map, depth);
+                let key = self.expr(Ty::Str, depth);
+                if self.chance(70) {
+                    format!("put({map}, {key}, {})", self.expr(Ty::I64, depth))
+                } else {
+                    format!("remove({map}, {key})")
+                }
             }
-            Ty::Bool => match self.below(5) {
+            Ty::List => match self.below(5) {
+                0 => format!("sort({})", self.typed(Ty::List, depth)),
+                1 => format!("reverse({})", self.typed(Ty::List, depth)),
+                2 => format!("values({})", self.typed(Ty::Map, depth)),
+                _ => {
+                    let list = self.typed(Ty::List, depth);
+                    format!("push({list}, {})", self.expr(Ty::I64, depth))
+                }
+            },
+            Ty::Bool => match self.below(7) {
+                5 => {
+                    let f = ["contains", "starts_with", "ends_with"][self.below(3) as usize];
+                    let text = self.typed(Ty::Str, depth);
+                    format!("{f}({text}, {})", self.expr(Ty::Str, depth))
+                }
+                6 => {
+                    let map = self.typed(Ty::Map, depth);
+                    format!("has({map}, {})", self.expr(Ty::Str, depth))
+                }
                 0 | 1 => {
-                    let of = [Ty::I64, Ty::U64, Ty::Str][self.below(3) as usize];
+                    let of = [Ty::I64, Ty::U64, Ty::Str, Ty::Dec][self.below(4) as usize];
                     let ops: &[&str] = if of == Ty::Str {
                         &["==", "!="]
                     } else {
@@ -255,7 +352,7 @@ impl Gen {
         let nested = indent < 10;
         match self.below(12) {
             0..=2 => {
-                let ty = TYPES[self.below(5) as usize];
+                let ty = TYPES[self.below(7) as usize];
                 let value = self.expr(ty, 2);
                 let mutable = self.chance(50);
                 let name = self.declare(ty, mutable);
@@ -263,7 +360,7 @@ impl Gen {
                 self.line(indent, &format!("let {m}{name}: {} = {value}", ty.name()));
             }
             3 | 4 => {
-                let ty = TYPES[self.below(5) as usize];
+                let ty = TYPES[self.below(7) as usize];
                 match self.var_of(ty, true) {
                     Some(name) => {
                         let value = self.expr(ty, 2);
@@ -319,13 +416,48 @@ impl Gen {
                 self.line(indent + 2, &format!("return {value}"));
             }
             9 if nested && self.loops == 0 => self.fallible_call(indent),
+            10 if nested => self.optional(indent),
             _ => {
-                let ty = TYPES[self.below(5) as usize];
+                let ty = TYPES[self.below(7) as usize];
                 let value = self.expr(ty, 1);
                 let name = self.declare(ty, false);
                 self.line(indent, &format!("let {name}: {} = {value}", ty.name()));
             }
         }
+    }
+
+    /// Matches an `opt` (`lookup` in the map or `index_of` in a string) into a new
+    /// variable.
+    fn optional(&mut self, indent: usize) {
+        let (subject, inner) = if self.chance(50) {
+            let key = self.expr(Ty::Str, 1);
+            (format!("lookup(m, {key})"), Ty::I64)
+        } else {
+            let text = self.typed(Ty::Str, 1);
+            (format!("index_of({text}, \"a\")"), Ty::U64)
+        };
+        let ty = TYPES[self.below(7) as usize];
+        let fallback = self.expr(ty, 1);
+        let target = self.declare(ty, true);
+        self.line(
+            indent,
+            &format!("let mut {target}: {} = {fallback}", ty.name()),
+        );
+        self.line(indent, &format!("match {subject}:"));
+        let bound = self.name("o");
+        self.line(indent + 2, &format!("some({bound}):"));
+        let scope = self.vars.len();
+        self.vars.push(Var {
+            name: bound,
+            ty: inner,
+            mutable: false,
+        });
+        let value = self.expr(ty, 2);
+        self.line(indent + 4, &format!("{target} = {value}"));
+        self.vars.truncate(scope);
+        self.line(indent + 2, "none:");
+        let value = self.expr(ty, 1);
+        self.line(indent + 4, &format!("{target} = {value}"));
     }
 
     fn loop_exit(&mut self, indent: usize) {
@@ -398,7 +530,7 @@ impl Gen {
 
     fn function(&mut self, index: usize) {
         let name = format!("f{index}");
-        self.ret = TYPES[self.below(5) as usize];
+        self.ret = TYPES[self.below(7) as usize];
         self.fallible = self.chance(35);
         self.fresh = 0;
         self.vars = [
@@ -407,6 +539,7 @@ impl Gen {
             ("s", Ty::Str),
             ("xs", Ty::List),
             ("p", Ty::Bool),
+            ("d", Ty::Dec),
         ]
         .into_iter()
         .map(|(name, ty)| Var {
@@ -423,11 +556,17 @@ impl Gen {
         self.line(
             0,
             &format!(
-                "pub fn {name}(a: i64, b: u64, s: str, xs: list<i64>, p: bool) -> {}{errors}",
+                "pub fn {name}(a: i64, b: u64, s: str, xs: list<i64>, p: bool, d: dec) -> {}{errors}",
                 self.ret.name()
             ),
         );
         self.line(2, "body:");
+        self.line(4, "let mut m: map<str, i64> = {s: a, \"k\": 1}");
+        self.vars.push(Var {
+            name: "m".into(),
+            ty: Ty::Map,
+            mutable: true,
+        });
         let n = 2 + self.below(5) as usize;
         for _ in 0..n {
             self.statement(4);

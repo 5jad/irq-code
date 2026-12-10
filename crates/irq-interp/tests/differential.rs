@@ -321,6 +321,9 @@ fn backend_agrees_with_the_interpreter_on_random_programs() {
     let mut modules = Vec::new();
     for index in 0..count {
         let source = program_gen::program(seed.wrapping_add(index as u64), index);
+        if std::env::var_os("IRQ_GEN_SHOW").is_some() {
+            eprintln!("{source}");
+        }
         let ast = irq_parser::parse(&source)
             .unwrap_or_else(|e| panic!("program {index} does not parse: {e:?}\n{source}"));
         if let Err(errors) = irq_check::check(&ast) {
