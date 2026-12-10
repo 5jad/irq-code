@@ -2,14 +2,23 @@ name: IRQ release binaries
 
 # A version tag (v0.9.0, ...) builds `irq` for Linux, macOS and Windows, checks that each
 # binary runs and reports the tag's version, and publishes them as a GitHub release with
-# SHA-256 checksums. A manual run builds and checks the binaries without publishing.
+# SHA-256 checksums. A release made on GitHub with a new tag gets the binaries attached.
+# A manual run builds and checks the binaries without publishing.
 on:
   push:
     tags: ["v*"]
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
   contents: read
+
+# A release made on GitHub can fire both events; run once per tag at a time (uploads
+# replace files, so a second run is harmless).
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -86,7 +95,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          tag="${GITHUB_REF_NAME}"
           prerelease=""
-          case "${GITHUB_REF_NAME}" in v0.*) prerelease="--prerelease" ;; esac
-          gh release create "${GITHUB_REF_NAME}" dist/* \
-            --title "IRQ ${GITHUB_REF_NAME}" --notes-file notes.md $prerelease
+          case "$tag" in v0.*) prerelease="--prerelease" ;; esac
+          if gh release view "$tag" > /dev/null 2>&1; then
+            # Made on GitHub ("Create a new release"): attach the binaries, and fill in
+            # the notes only if the release has none.
+            gh release upload "$tag" dist/* --clobber
+            if [ -z "$(gh release view "$tag" --json body --jq .body)" ]; then
+              gh release edit "$tag" --notes-file notes.md
+            fi
+            if [ -n "$prerelease" ]; then
+              gh release edit "$tag" --prerelease
+            fi
+          else
+            gh release create "$tag" dist/* --title "IRQ $tag" --notes-file notes.md $prerelease
+          fi
