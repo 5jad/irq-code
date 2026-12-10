@@ -869,11 +869,67 @@ impl<'t> Parser<'_, 't> {
         if !valid_ident(fn_name) {
             return Err(at(span, "invalid function name"));
         }
-        let open = toks
-            .get(i + 2)
-            .filter(|t| matches!(t.kind, TokenKind::LParen) && self.adjacent(name_tok, t))
+        // `fn name<T, U>(`: type parameters, no spaces except one after each comma.
+        let mut type_params: Vec<String> = Vec::new();
+        let mut paren = i + 2;
+        if let Some(lt) = toks.get(i + 2)
+            && matches!(lt.kind, TokenKind::Lt)
+            && self.adjacent(name_tok, lt)
+        {
+            let list_error = || {
+                at(
+                    span,
+                    "type parameters are written `fn name<T, U>(...)`: names, `, ` between them",
+                )
+            };
+            let mut k = i + 3;
+            loop {
+                let tok = toks.get(k).ok_or_else(list_error)?;
+                let TokenKind::Ident(param) = &tok.kind else {
+                    return Err(list_error());
+                };
+                if !self.adjacent(&toks[k - 1], tok)
+                    && !matches!(toks[k - 1].kind, TokenKind::Comma)
+                {
+                    return Err(list_error());
+                }
+                if !valid_ident(param) || !param.starts_with(|c: char| c.is_ascii_uppercase()) {
+                    return Err(at(
+                        span,
+                        &format!(
+                            "type parameter `{param}` must start with an uppercase letter, like `T`"
+                        ),
+                    ));
+                }
+                if type_params.contains(param) {
+                    return Err(at(span, &format!("duplicate type parameter `{param}`")));
+                }
+                type_params.push(param.clone());
+                let sep = toks.get(k + 1).ok_or_else(list_error)?;
+                if !self.adjacent(tok, sep) {
+                    return Err(list_error());
+                }
+                match sep.kind {
+                    TokenKind::Comma => {
+                        let next = toks.get(k + 2).ok_or_else(list_error)?;
+                        if self.gap(sep, next) != " " {
+                            return Err(list_error());
+                        }
+                        k += 2;
+                    }
+                    TokenKind::Gt => {
+                        paren = k + 2;
+                        break;
+                    }
+                    _ => return Err(list_error()),
+                }
+            }
+        }
+        toks.get(paren)
+            .filter(|t| matches!(t.kind, TokenKind::LParen) && self.adjacent(&toks[paren - 1], t))
             .ok_or_else(|| at(span, "expected `(` after function name"))?;
-        let _ = open;
+        // Parameter parsing below indexes from `i + 3` (the token after `(`).
+        let i = paren - 2;
         let mut j = i + 3;
 
         // Parameters: `name: Type` separated by `, `; no spaces around names.
@@ -1019,6 +1075,7 @@ impl<'t> Parser<'_, 't> {
             public,
             signature,
             line: number,
+            type_params,
             parameters,
             return_type,
             errors,

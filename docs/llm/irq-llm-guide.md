@@ -23,7 +23,7 @@ mod <name>
 ## Types
 `i32` `i64` `u32` `u64` `bool` `str` `()`, your structs and enums, `list<T>` where T is any of
 those except `()` (lists may nest: `list<list<i64>>`), `map<K, V>` and `opt<T>` (below).
-Nothing else: no floats, references, null, or generics.
+Nothing else: no floats, references or null. Generic functions exist (below); generic structs do not.
 - Integer literals take the type their context expects. Two operands must have the same type.
 - Convert integers explicitly with `to_i32(x)`, `to_i64(x)`, `to_u32(x)`, `to_u64(x)`.
   Lossless conversions (`u32`->`u64`, `i32`->`i64`, `u32`->`i64`) are plain calls. Every other
@@ -182,6 +182,27 @@ match s:                               # one arm per variant, IN DECLARATION ORD
 ```
 Variant names are unique in a module. `==`/`!=` compare enums; there is no `<`. An enum value
 has no fields itself (`s.amount` is an error): reach them through `match`.
+
+## Generic functions
+```
+fn count_of<T>(xs: list<T>, wanted: T) -> u64    # `<T, U>`: no spaces but one after `,`
+  body:
+    let mut n: u64 = 0
+    for x in xs:
+      if x == wanted:
+        n = n + 1
+    return n
+
+let c: u64 = count_of(names, "Ada")    # names: list<str>, so T = str
+```
+- A type parameter starts with an uppercase letter and appears in the parameters or return type.
+- In the body, a `T` value can only be stored, passed, returned, put in `list<T>`/`opt<T>`/
+  `map<str, T>`, compared with `==`/`!=` and given to `encode_json`. No `+`, `<`, fields
+  or `match` on it; no bounds like "T is a number". A map key cannot be `T`.
+- Each call decides `T` from arguments with a known type; `[]`, `none` and numbers do not
+  decide it. `count_of(xs, 3)` works (`xs` decides), `wrap(3)` alone does not: write
+  `let w: opt<i64> = wrap(3)`. `T` is never `()`, `Dir` or `opt<...>` inside `opt<T>`.
+- No `decode_json`/`query` into a type with `T`; no generic `main`; no generic structs.
 
 ## Lists and strings (built-in functions)
 Positions are `u64` and start at 0. Strings are indexed by Unicode character.

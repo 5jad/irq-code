@@ -90,6 +90,8 @@
 - [x] `map<K, V>` مرتبة بالمفتاح، و`lookup` يعطي `opt<V>` (W0-L2، [`docs/spec.md` §15](docs/spec.md)).
 - [x] `encode_json` و`decode_json` (النوع من السياق، قراءة صارمة) (W0-L5، [`docs/spec.md` §16](docs/spec.md)).
 - [x] برامج سطر الأوامر: قدرات `Stdout`/`Stderr`/`Stdin`/`Env`/`Clock`، والآثار قوائم موارد، و`main`، و`irq build --bin` (W1، [`docs/spec.md` §17](docs/spec.md)).
+- [x] دوال عامة `fn first<T>(xs: list<T>) -> opt<T>`: الجسم يُفحص مرة، والاستدعاء يقرر `T` من المعاملات ثم من النوع المتوقع، وتعمل عبر الوحدات ([`docs/spec.md` §18](docs/spec.md)). الـbackend يولّد Rust generics، و`examples/generics.irq` ضمن الاختبار التفاضلي.
+- [ ] structs وenums عامة (`struct Pair<A, B>`)، وقيود على أنواع المعاملات (مثل "T رقم" حتى تشتغل `<` و`+`).
 - [ ] `Result<T,E>` كنوع محلي، إذا أثبت الـbenchmark الحاجة إليه.
 
 ## المرحلة G — الوحدات والمشاريع

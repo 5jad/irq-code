@@ -420,6 +420,25 @@ fn route_files_hold_only_methods_and_their_input_structs() {
     assert_rejects(
         &[(
             "app/items/routes/index.irq",
+            "pub fn get<T>(x: T) -> i64\n  auth: none\n  body:\n    return 1\n",
+        )],
+        "it cannot be generic",
+    );
+    assert!(
+        check(&[
+            ("app/items/routes/index.irq", "pub fn get() -> i64\n  auth: none\n  body:\n    return first_or([4, 5], 0)\n"),
+            (
+                "app/items/service.irq",
+                "pub fn first_or<T>(xs: list<T>, fallback: T) -> T\n  body:\n    let mut i: u64 = 0\n    while i < len(xs):\n      return get(xs, i)\n    return fallback\n",
+            ),
+        ])
+        .is_empty(),
+        "a route may call a generic service function: {:?}",
+        check(&[("app/items/routes/index.irq", GET_OK)])
+    );
+    assert_rejects(
+        &[(
+            "app/items/routes/index.irq",
             "pub struct Item\n  x: i64\n\npub fn get() -> i64\n  auth: none\n  body:\n    return 1\n",
         )],
         "defines only `Path`, `Query` and `Payload`",

@@ -3,6 +3,19 @@
 Versions before 1.0 may change the language; each entry links the normative change.
 The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
+## Unreleased
+
+- **Generic functions** ([spec §18](docs/spec.md#18-الدوال-العامة-generics), [guide](docs/guide.md#generic-functions)):
+  - `fn first<T>(xs: list<T>) -> opt<T>`. The body is checked once with `T` unknown: its
+    values are stored, passed, returned and compared with `==`/`!=`, nothing more.
+  - Each call decides `T` from the arguments whose type is known, then from the expected
+    type (`let e: list<u64> = empty()`).
+  - `pub` generic functions work across modules. The Rust backend emits Rust generics,
+    and the interpreter runs them unchanged; `examples/generics.irq` is in the
+    differential test.
+  - Not yet: generic structs and enums, bounds such as "`T` is a number", a type
+    parameter as a map key, and `decode_json`/queries into a type with `T`.
+
 ## 0.9.0 — 2026-12-10
 
 The first public preview. The language may still change before 1.0, and the benchmark
