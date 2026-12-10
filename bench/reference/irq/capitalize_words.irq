@@ -1,0 +1,18 @@
+mod capitalize_words
+
+pub fn capitalize_words(s: str) -> str
+  body:
+    let mut out: str = ""
+    let mut first_word: bool = true
+    for word in split(s, " "):
+      if not first_word:
+        out = out + " "
+      first_word = false
+      let mut first_char: bool = true
+      for c in split(word, ""):
+        if first_char:
+          out = out + upper(c)
+        else:
+          out = out + c
+        first_char = false
+    return out

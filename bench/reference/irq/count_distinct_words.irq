@@ -1,0 +1,9 @@
+mod count_distinct_words
+
+pub fn count_distinct_words(s: str) -> u64
+  body:
+    let mut seen: map<str, bool> = {}
+    for word in split(s, " "):
+      if word != "":
+        seen = put(seen, lower(word), true)
+    return len(seen)

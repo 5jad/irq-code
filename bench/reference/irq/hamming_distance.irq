@@ -1,0 +1,15 @@
+mod hamming_distance
+
+pub fn hamming_distance(a: str, b: str) -> u64 | err(LengthMismatch)
+  body:
+    let xs: list<str> = split(a, "")
+    let ys: list<str> = split(b, "")
+    if len(xs) != len(ys):
+      return err(LengthMismatch)
+    let mut count: u64 = 0
+    let mut i: u64 = 0
+    while i < len(xs) and i < len(ys):
+      if get(xs, i) != get(ys, i):
+        count = count + 1
+      i = i + 1
+    return ok(count)

@@ -1,0 +1,6 @@
+mod safe_multiply
+
+pub fn safe_multiply(a: i64, b: i64) -> i64 | err(Overflow)
+  body:
+    let product: i64 = try checked_mul(a, b)
+    return ok(product)

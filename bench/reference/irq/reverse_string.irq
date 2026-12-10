@@ -1,0 +1,5 @@
+mod reverse_string
+
+pub fn reverse_string(s: str) -> str
+  body:
+    return join(reverse(split(s, "")), "")

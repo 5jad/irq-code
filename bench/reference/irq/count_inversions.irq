@@ -1,0 +1,15 @@
+mod count_inversions
+
+pub fn count_inversions(xs: list<i32>) -> u64
+  body:
+    let mut count: u64 = 0
+    let mut i: u64 = 0
+    while i < len(xs):
+      let x: i32 = get(xs, i)
+      let mut j: u64 = i + 1
+      while j < len(xs):
+        if x > get(xs, j):
+          count = count + 1
+        j = j + 1
+      i = i + 1
+    return count

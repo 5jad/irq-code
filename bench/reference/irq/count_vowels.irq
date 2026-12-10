@@ -1,0 +1,9 @@
+mod count_vowels
+
+pub fn count_vowels(s: str) -> u64
+  body:
+    let mut count: u64 = 0
+    for c in split(s, ""):
+      if contains("aeiouAEIOU", c):
+        count = count + 1
+    return count

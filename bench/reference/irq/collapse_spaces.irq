@@ -1,0 +1,9 @@
+mod collapse_spaces
+
+pub fn collapse_spaces(s: str) -> str
+  body:
+    let mut words: list<str> = []
+    for word in split(s, " "):
+      if word != "":
+        words = push(words, word)
+    return join(words, " ")

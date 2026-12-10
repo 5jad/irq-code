@@ -1,0 +1,25 @@
+mod mean_truncated
+
+# The sum may not fit in i64, so keep it as q * n + r with 0 <= r < n.
+pub fn mean_truncated(xs: list<i64>) -> i64 | err(EmptyList)
+  body:
+    let mut n: i64 = 0
+    for x in xs:
+      n = n + 1
+    if n == 0:
+      return err(EmptyList)
+    let mut q: i64 = 0
+    let mut r: i64 = 0
+    for x in xs:
+      q = q + x / n
+      r = r + x % n
+      if r >= n:
+        r = r - n
+        q = q + 1
+      if r < 0:
+        r = r + n
+        q = q - 1
+    # q is the average rounded down; round toward zero instead.
+    if q < 0 and r > 0:
+      q = q + 1
+    return ok(q)

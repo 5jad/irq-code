@@ -1,0 +1,34 @@
+mod caesar_shift
+
+pub fn caesar_shift(s: str, k: i64) -> str
+  body:
+    let small: str = "abcdefghijklmnopqrstuvwxyz"
+    let capital: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    let mut shift: u64 = 0
+    match to_u64((k % 26 + 26) % 26):
+      ok(v):
+        shift = v
+      err(e):
+        shift = 0
+    let mut out: str = ""
+    for c in split(s, ""):
+      let mut moved: str = c
+      match index_of(small, c):
+        some(i):
+          match char_at(small, (i + shift) % 26):
+            ok(m):
+              moved = m
+            err(e):
+              moved = c
+        none:
+          match index_of(capital, c):
+            some(i):
+              match char_at(capital, (i + shift) % 26):
+                ok(m):
+                  moved = m
+                err(e):
+                  moved = c
+            none:
+              moved = c
+      out = out + moved
+    return out

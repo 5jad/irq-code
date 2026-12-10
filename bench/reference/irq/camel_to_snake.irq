@@ -1,0 +1,15 @@
+mod camel_to_snake
+
+pub fn camel_to_snake(s: str) -> str
+  body:
+    let mut out: str = ""
+    let mut first: bool = true
+    for c in split(s, ""):
+      if c >= "A" and c <= "Z":
+        if not first:
+          out = out + "_"
+        out = out + lower(c)
+      else:
+        out = out + c
+      first = false
+    return out

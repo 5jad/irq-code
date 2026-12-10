@@ -5,6 +5,12 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **Benchmark:** 100 tasks and 755 edge-case tests (was 35 and 260), with independent
+  reference solutions in IRQ, Python and Rust that all pass 755/755. The Rust harness
+  now escapes control characters in strings.
+- **Testing:** random whole programs (locals, loops, lists, maps, `opt`, `dec`, structs,
+  enums, fallible calls) are checked and run in both the interpreter and the compiled
+  backend, which must agree.
 - **Diagnostics:** a type error points at the expression that caused it (the wrong
   argument, the unknown name or call) instead of the whole statement, in `irq check`
   JSON spans and in editors. The parser records a span for every expression node.

@@ -85,7 +85,13 @@ impl BenchOut for String {
     fn out(&self) -> String {
         let mut s = String::from("\"");
         for c in self.chars() {
-            match c { '"' => s.push_str("\\\""), '\\' => s.push_str("\\\\"), '\n' => s.push_str("\\n"), c => s.push(c) }
+            match c {
+                '"' => s.push_str("\\\""),
+                '\\' => s.push_str("\\\\"),
+                // Every control character is escaped, so the line stays valid JSON.
+                c if (c as u32) < 0x20 => s.push_str(&format!("\\u{:04x}", c as u32)),
+                c => s.push(c),
+            }
         }
         s.push('"');
         s

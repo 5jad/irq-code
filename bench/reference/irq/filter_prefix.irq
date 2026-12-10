@@ -1,0 +1,9 @@
+mod filter_prefix
+
+pub fn filter_prefix(xs: list<str>, prefix: str) -> list<str>
+  body:
+    let mut out: list<str> = []
+    for x in xs:
+      if starts_with(x, prefix):
+        out = push(out, x)
+    return out

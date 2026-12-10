@@ -1,0 +1,19 @@
+mod format_thousands
+
+pub fn format_thousands(n: i64) -> str
+  body:
+    let mut digits: str = to_str(n)
+    let negative: bool = n < 0
+    if negative:
+      digits = replace(digits, "-", "")
+    let size: u64 = len(digits)
+    let mut out: str = ""
+    let mut i: u64 = 0
+    for c in split(digits, ""):
+      if i > 0 and (size - i) % 3 == 0:
+        out = out + ","
+      out = out + c
+      i = i + 1
+    if negative:
+      return "-" + out
+    return out

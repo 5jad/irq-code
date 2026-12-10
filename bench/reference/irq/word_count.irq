@@ -1,0 +1,9 @@
+mod word_count
+
+pub fn word_count(s: str) -> u64
+  body:
+    let mut count: u64 = 0
+    for word in split(s, " "):
+      if word != "":
+        count = count + 1
+    return count

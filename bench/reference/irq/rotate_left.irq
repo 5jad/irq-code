@@ -1,0 +1,17 @@
+mod rotate_left
+
+pub fn rotate_left(xs: list<i32>, k: u64) -> list<i32>
+  body:
+    if len(xs) == 0:
+      return xs
+    let shift: u64 = k % len(xs)
+    let mut out: list<i32> = []
+    let mut i: u64 = shift
+    while i < len(xs):
+      out = push(out, get(xs, i))
+      i = i + 1
+    i = 0
+    while i < shift and i < len(xs):
+      out = push(out, get(xs, i))
+      i = i + 1
+    return out

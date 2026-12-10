@@ -1,0 +1,56 @@
+mod from_roman
+
+fn value(c: str) -> i64
+  body:
+    if c == "I":
+      return 1
+    if c == "V":
+      return 5
+    if c == "X":
+      return 10
+    if c == "L":
+      return 50
+    if c == "C":
+      return 100
+    if c == "D":
+      return 500
+    if c == "M":
+      return 1000
+    return 0
+
+fn standard(n: i64) -> str
+  body:
+    let values: list<i64> = [1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1]
+    let letters: list<str> = ["M", "CM", "D", "CD", "C", "XC", "L", "XL", "X", "IX", "V", "IV", "I"]
+    let mut rest: i64 = n
+    let mut out: str = ""
+    let mut i: u64 = 0
+    while i < len(values) and i < len(letters):
+      while rest >= get(values, i):
+        out = out + get(letters, i)
+        rest = rest - get(values, i)
+      i = i + 1
+    return out
+
+pub fn from_roman(s: str) -> u32 | err(InvalidRoman)
+  body:
+    if s == "" or len(s) > 20:
+      return err(InvalidRoman)
+    # Add each letter; a letter larger than the one before it undoes that one twice.
+    let mut total: i64 = 0
+    let mut previous: i64 = 0
+    for c in split(s, ""):
+      let v: i64 = value(c)
+      if v == 0:
+        return err(InvalidRoman)
+      total = total + v
+      if previous < v:
+        total = total - 2 * previous
+      previous = v
+    if total < 1 or total > 3999 or standard(total) != s:
+      return err(InvalidRoman)
+    match to_u32(total):
+      ok(result):
+        return ok(result)
+      err(e):
+        return err(InvalidRoman)

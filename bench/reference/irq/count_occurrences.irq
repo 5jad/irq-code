@@ -1,0 +1,8 @@
+mod count_occurrences
+
+pub fn count_occurrences(s: str, part: str) -> u64 | err(EmptyPattern)
+  body:
+    if part == "":
+      return err(EmptyPattern)
+    # Splitting on part leaves one more piece than there are occurrences.
+    return ok(len(split(s, part)) - 1)

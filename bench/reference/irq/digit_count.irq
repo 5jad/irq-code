@@ -1,0 +1,10 @@
+mod digit_count
+
+pub fn digit_count(n: u64) -> u32
+  body:
+    let mut count: u32 = 1
+    let mut rest: u64 = n
+    while rest >= 10:
+      rest = rest / 10
+      count = count + 1
+    return count

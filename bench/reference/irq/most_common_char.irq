@@ -1,0 +1,25 @@
+mod most_common_char
+
+pub fn most_common_char(s: str) -> str | err(EmptyString)
+  body:
+    if s == "":
+      return err(EmptyString)
+    let mut counts: map<str, u64> = {}
+    for c in split(s, ""):
+      match lookup(counts, c):
+        some(n):
+          counts = put(counts, c, n + 1)
+        none:
+          counts = put(counts, c, 1)
+    let mut best: str = ""
+    let mut best_count: u64 = 0
+    for c in keys(counts):
+      match lookup(counts, c):
+        some(n):
+          # One-character strings compare by code point.
+          if n > best_count or (n == best_count and c < best):
+            best = c
+            best_count = n
+        none:
+          best_count = best_count
+    return ok(best)

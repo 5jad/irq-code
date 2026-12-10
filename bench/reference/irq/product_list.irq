@@ -1,0 +1,8 @@
+mod product_list
+
+pub fn product_list(xs: list<i64>) -> i64 | err(Overflow)
+  body:
+    let mut p: i64 = 1
+    for x in xs:
+      p = try checked_mul(p, x)
+    return ok(p)

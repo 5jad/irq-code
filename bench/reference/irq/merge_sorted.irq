@@ -1,0 +1,34 @@
+mod merge_sorted
+
+fn ascending(xs: list<i32>) -> bool
+  body:
+    let mut first: bool = true
+    let mut previous: i32 = 0
+    for x in xs:
+      if not first and x < previous:
+        return false
+      previous = x
+      first = false
+    return true
+
+pub fn merge_sorted(a: list<i32>, b: list<i32>) -> list<i32> | err(NotSorted)
+  body:
+    if not ascending(a) or not ascending(b):
+      return err(NotSorted)
+    let mut out: list<i32> = []
+    let mut i: u64 = 0
+    let mut j: u64 = 0
+    while i < len(a) and j < len(b):
+      if get(a, i) <= get(b, j):
+        out = push(out, get(a, i))
+        i = i + 1
+      else:
+        out = push(out, get(b, j))
+        j = j + 1
+    while i < len(a):
+      out = push(out, get(a, i))
+      i = i + 1
+    while j < len(b):
+      out = push(out, get(b, j))
+      j = j + 1
+    return ok(out)

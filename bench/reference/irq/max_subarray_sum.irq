@@ -1,0 +1,19 @@
+mod max_subarray_sum
+
+pub fn max_subarray_sum(xs: list<i32>) -> i64 | err(EmptyList)
+  body:
+    if len(xs) == 0:
+      return err(EmptyList)
+    let mut first: bool = true
+    let mut best: i64 = 0
+    let mut current: i64 = 0
+    for x in xs:
+      let v: i64 = to_i64(x)
+      if first or current < 0:
+        current = v
+      else:
+        current = current + v
+      if first or current > best:
+        best = current
+      first = false
+    return ok(best)

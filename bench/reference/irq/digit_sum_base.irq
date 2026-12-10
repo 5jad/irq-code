@@ -1,0 +1,13 @@
+mod digit_sum_base
+
+pub fn digit_sum_base(n: u64, base: u32) -> u64 | err(InvalidBase)
+  body:
+    if base < 2 or base > 36:
+      return err(InvalidBase)
+    let b: u64 = to_u64(base)
+    let mut rest: u64 = n
+    let mut total: u64 = 0
+    while rest > 0:
+      total = total + rest % b
+      rest = rest / b
+    return ok(total)

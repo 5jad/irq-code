@@ -1,0 +1,12 @@
+mod to_binary
+
+pub fn to_binary(n: u64) -> str
+  body:
+    if n == 0:
+      return "0"
+    let mut out: str = ""
+    let mut rest: u64 = n
+    while rest > 0:
+      out = to_str(rest % 2) + out
+      rest = rest / 2
+    return out

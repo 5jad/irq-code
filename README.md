@@ -63,8 +63,8 @@ answer.
 | **Built for machines too** | Every command prints JSON with stable error codes, exact byte spans and machine-applicable fixes (`irq fix`). A GBNF grammar enables constrained decoding. |
 
 > IRQ is an experiment with a measurable question: **do models write more correct code in
-> IRQ than in Python or Rust?** The [benchmark](bench/README.md) that answers it (35 tasks,
-> 260 edge-case tests, reference solutions in all three languages) is ready; the first run
+> IRQ than in Python or Rust?** The [benchmark](bench/README.md) that answers it (100 tasks,
+> 755 edge-case tests, reference solutions in all three languages) is ready; the first run
 > against real models is the gate for 1.0.
 
 ## Quick start

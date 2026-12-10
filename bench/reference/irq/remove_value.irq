@@ -1,0 +1,9 @@
+mod remove_value
+
+pub fn remove_value(xs: list<i64>, v: i64) -> list<i64>
+  body:
+    let mut out: list<i64> = []
+    for x in xs:
+      if x != v:
+        out = push(out, x)
+    return out

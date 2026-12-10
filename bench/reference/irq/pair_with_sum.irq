@@ -1,0 +1,22 @@
+mod pair_with_sum
+
+# a + b == target, also when a + b does not fit in i64 (then it cannot equal target).
+fn sums_to(a: i64, b: i64, target: i64) -> bool
+  body:
+    match checked_add(a, b):
+      ok(total):
+        return total == target
+      err(e):
+        return false
+
+pub fn pair_with_sum(xs: list<i64>, target: i64) -> list<u64> | err(NotFound)
+  body:
+    let mut j: u64 = 0
+    while j < len(xs):
+      let mut i: u64 = 0
+      while i < j and i < len(xs):
+        if sums_to(get(xs, i), get(xs, j), target):
+          return ok([i, j])
+        i = i + 1
+      j = j + 1
+    return err(NotFound)

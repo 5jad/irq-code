@@ -1,0 +1,18 @@
+mod gcd_list
+
+fn gcd(a: u64, b: u64) -> u64
+  body:
+    let mut x: u64 = a
+    let mut y: u64 = b
+    while y != 0:
+      let r: u64 = x % y
+      x = y
+      y = r
+    return x
+
+pub fn gcd_list(xs: list<u64>) -> u64
+  body:
+    let mut g: u64 = 0
+    for x in xs:
+      g = gcd(g, x)
+    return g

@@ -93,7 +93,7 @@ fn outcome_json(outcome: &Outcome) -> Json {
     }
 }
 
-/// The interpreter reproduces the expected outcome of all 260 benchmark tests.
+/// The interpreter reproduces the expected outcome of all 755 benchmark tests.
 #[test]
 fn interpreter_matches_the_benchmark_oracle() {
     let tasks: Json =
@@ -125,7 +125,7 @@ fn interpreter_matches_the_benchmark_oracle() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 260);
+    assert_eq!(checked, 755);
 }
 
 // ------------------------------------------------------------ random inputs

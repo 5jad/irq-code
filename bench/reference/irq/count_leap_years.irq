@@ -1,0 +1,21 @@
+mod count_leap_years
+
+# Leap years from year 0 to year y, both included (year 0 is a leap year).
+fn leap_years_upto(y: u64) -> u64
+  body:
+    return y / 4 - y / 100 + y / 400 + 1
+
+pub fn count_leap_years(first: u32, last: u32) -> u32 | err(InvalidRange)
+  body:
+    if first > last:
+      return err(InvalidRange)
+    let a: u64 = to_u64(first)
+    let b: u64 = to_u64(last)
+    let mut total: u64 = leap_years_upto(b)
+    if a > 0:
+      total = total - leap_years_upto(a - 1)
+    match to_u32(total):
+      ok(v):
+        return ok(v)
+      err(e):
+        return err(InvalidRange)

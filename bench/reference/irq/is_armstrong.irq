@@ -1,0 +1,32 @@
+mod is_armstrong
+
+# The sum of the digit powers, or Overflow when it does not fit in u64.
+fn power_sum(n: u64) -> u64 | err(Overflow)
+  body:
+    let mut k: u64 = 1
+    let mut rest: u64 = n
+    while rest >= 10:
+      rest = rest / 10
+      k = k + 1
+    rest = n
+    let mut total: u64 = 0
+    let mut digits: u64 = 0
+    while digits < k:
+      let digit: u64 = rest % 10
+      rest = rest / 10
+      let mut power: u64 = 1
+      let mut i: u64 = 0
+      while i < k:
+        power = try checked_mul(power, digit)
+        i = i + 1
+      total = try checked_add(total, power)
+      digits = digits + 1
+    return ok(total)
+
+pub fn is_armstrong(n: u64) -> bool
+  body:
+    match power_sum(n):
+      ok(total):
+        return total == n
+      err(e):
+        return false

@@ -1,0 +1,22 @@
+mod majority_element
+
+pub fn majority_element(xs: list<i32>) -> i32 | err(NoMajority)
+  body:
+    # Boyer-Moore vote, then check the candidate.
+    let mut candidate: i32 = 0
+    let mut votes: u64 = 0
+    for x in xs:
+      if votes == 0:
+        candidate = x
+        votes = 1
+      else if x == candidate:
+        votes = votes + 1
+      else:
+        votes = votes - 1
+    let mut count: u64 = 0
+    for x in xs:
+      if x == candidate:
+        count = count + 1
+    if count * 2 > len(xs):
+      return ok(candidate)
+    return err(NoMajority)
