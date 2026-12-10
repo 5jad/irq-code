@@ -199,7 +199,7 @@ use <other_module>             # zero or more, right after `mod`
 | `opt<T>` | `some(value)`, `none` | a value that may be missing; read it with `match` ([below](#optional-values-optt)) |
 | `Dir` | — | a directory capability; only the host can create one ([§16](#16-files-and-capabilities)) |
 
-There are **no** floats (use `dec`), chars, tuples, generics, references or `null`. Use the patterns in [§22](#22-cookbook) instead.
+There are **no** floats (use `dec`), chars, tuples, generic structs, references or `null`. Use the patterns in [§22](#22-cookbook) instead.
 
 ### Value semantics
 
@@ -575,6 +575,51 @@ pub fn gcd(a: u64, b: u64) -> u64
 ```
 
 `irq run recursion.irq gcd 84 36` → `{"status":"ok","value":12}`.
+
+### Generic functions
+
+A function can work on values of any type by naming **type parameters** after its name:
+
+```irq
+fn first<T>(xs: list<T>) -> opt<T>
+  body:
+    let mut i: u64 = 0
+    while i < len(xs):
+      return some(get(xs, i))
+    return none
+
+fn count_of<T>(xs: list<T>, wanted: T) -> u64
+  body:
+    let mut n: u64 = 0
+    for x in xs:
+      if x == wanted:
+        n = n + 1
+    return n
+```
+
+- Write `<T>` or `<T, U>` right after the name, without spaces except one after each
+  comma. A type parameter starts with an uppercase letter, must not be the name of a type,
+  and must appear in a parameter type or the return type.
+- The body is checked **once**, without knowing what `T` is. A value of type `T` can be
+  stored, passed, returned, put in a `list<T>`, `opt<T>` or `map<K, T>`, compared with
+  `==`/`!=`, and given to `encode_json`. Anything else (arithmetic, `<`, fields, `match` on
+  variants) is an error, because it would not work for every `T`. There are no bounds such
+  as "`T` is a number".
+- **Calls decide `T` from their arguments:** `first(names)` with `names: list<str>` gives
+  `opt<str>`. Arguments that take their type from context (`[]`, `none`, a number) do not
+  decide it; they are checked once the other arguments have: in `count_of(xs, 3)`, `xs`
+  makes `T = i64` and `3` becomes an `i64`. If no argument decides `T`, the expected type
+  does (`let e: list<u64> = empty()`); otherwise the call is an error: store the result in
+  a typed `let` or pass a variable.
+- `T` stands for a value type: a number, `bool`, `str`, `dec`, `Html`, a struct, an enum, a
+  list, a map or an `opt`; never `()`, `Dir` or another capability. A call that would make an
+  `opt<opt<...>>` is an error.
+- Not allowed: a type parameter as a map key, `decode_json` or a database query into a type
+  that mentions `T` (they need the exact type: do them in the caller), and a generic `main`.
+  `irq run`/`irq interpret` run only functions without type parameters; call a generic
+  function from one.
+- A `pub` generic function can be used from other modules like any other (`util.first(xs)`).
+- Generic structs and enums do not exist yet.
 
 ---
 
@@ -1782,7 +1827,7 @@ syntax that is not in this guide: anything not described here does not exist.
 ## 24. Limits and what does not exist
 
 **Not in the language (yet):** floating point (`dec` covers money), `char`, tuples,
-generics, closures, traits/interfaces, references, `null`, exceptions, global
+generic structs and enums, bounds on type parameters, closures, traits/interfaces, references, `null`, exceptions, global
 variables, hexadecimal literals, multi-line strings, network,
 randomness, processes, files other than through `Dir`, and binary data (`bytes`).
 

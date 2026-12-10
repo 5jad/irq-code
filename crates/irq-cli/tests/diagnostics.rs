@@ -587,6 +587,15 @@ fn run_project_executes_across_modules() {
         .unwrap();
     let response: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(response["value"]["x"], 7);
+    // A generic function of `math` called with a struct of `geo`.
+    let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .args(["run-project"])
+        .arg(&root)
+        .args(["app", "origin_visits", "[0, 1, 0]", "[0, 2, 0]"])
+        .output()
+        .unwrap();
+    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(response["value"], 2, "{response}");
 }
 
 fn run_files(args: &[&str]) -> Value {

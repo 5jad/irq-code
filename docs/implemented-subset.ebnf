@@ -10,12 +10,14 @@ struct_decl   = [ "pub", SP ], "struct", SP, identifier, NL, field, { NL, field 
 enum_decl     = [ "pub", SP ], "enum", SP, identifier, NL, variant, { NL, variant } ;
 variant       = indent(2), identifier, [ "(", parameter, { ",", SP, parameter }, ")" ] ;
 field         = indent(2), identifier, ":", SP, value_type ;
-function      = [ "pub", SP ], "fn", SP, identifier, "(", [ parameters ], ")", SP, "->", SP, return_type, NL,
+function      = [ "pub", SP ], "fn", SP, identifier, [ type_params ], "(", [ parameters ], ")", SP, "->", SP, return_type, NL,
                 [ indent(2), "reads: ", ( "none" | read_res, { ",", SP, read_res } ), NL ],
                 [ indent(2), "writes: ", ( "none" | write_res, { ",", SP, write_res } ), NL ],
                 [ indent(2), "requires:", SP, expression, NL ],
                 [ indent(2), "ensures:", SP, expression, NL ],
                 indent(2), "body:", NL, block(4) ;
+type_params   = "<", type_param, { ",", SP, type_param }, ">" ;   (* distinct; each used in the signature *)
+type_param    = ASCII_UPPER, { ASCII_ALNUM | "_" } ;   (* not the name of a type; used like a struct name *)
 return_type   = value_type, [ SP, "|", SP, "err(", error_name, { ",", SP, error_name }, ")" ] ;
 read_res      = "clock" | "db" | "env" | "fs" | "io" | "net" | "secrets" | "uploads" ;   (* each at most once *)
 write_res     = "db" | "fs" | "io" | "mail" | "net" | "uploads" ;

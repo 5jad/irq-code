@@ -682,6 +682,11 @@ fn interpret(module: &irq_hir::Module, function: &str, args: &[String]) -> ExitC
     let Some(target) = module.functions.iter().find(|f| f.name == function) else {
         return usage(format!("unknown function `{function}`"));
     };
+    if !target.type_params.is_empty() {
+        return usage(format!(
+            "`{function}` is generic, so `irq interpret` cannot tell its types; call it from a function with concrete types"
+        ));
+    }
     // Same rules as `irq run`: capabilities are granted by the host, a trailing
     // `list<str>` takes the remaining arguments, other parameters one each.
     let rest = matches!(target.parameters.last(), Some((_, irq_hir::Type::List(e))) if **e == irq_hir::Type::Str);

@@ -352,7 +352,8 @@ fn agree(modules: &[(String, Module)], rng: &mut Rng, per_function: usize, name:
     for (index, (label, module)) in modules.iter().enumerate() {
         let mut calls = String::new();
         for function in &module.functions {
-            if !printable(&function.return_type) {
+            // A generic function runs only through its callers, which fix its types.
+            if !function.type_params.is_empty() || !printable(&function.return_type) {
                 continue;
             }
             for _ in 0..per_function {

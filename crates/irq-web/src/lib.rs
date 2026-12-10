@@ -1423,6 +1423,15 @@ fn build_feature(
                         f.name, f.name
                     ),
                 ));
+            } else if !f.type_params.is_empty() {
+                problems.push(WebDiagnostic::web(
+                    Some(relative.clone()),
+                    Some(f.line),
+                    format!(
+                        "`fn {}` answers HTTP requests, so its types are fixed: it cannot be generic; call a generic helper from service.irq instead",
+                        f.name
+                    ),
+                ));
             } else if f.auth.is_none() {
                 problems.push(WebDiagnostic::web(
                     Some(relative.clone()),

@@ -219,7 +219,7 @@ recorded in [`CHANGELOG.md`](CHANGELOG.md). 1.0 waits for the benchmark run on r
   of null, JSON, modules, explicit errors, contracts, capabilities for files, terminal,
   environment and clock, command-line programs, static verification of loop-free code,
   formatter, LSP.
-- **Not yet:** floating point, generics, closures, network, binary data, loop invariants in
+- **Not yet:** floating point, generic structs, closures, network, binary data, loop invariants in
   `irq verify`. See the [roadmap](TODO.md) and [the road to 1.0](docs/release-1.0.md).
 - **Security model:** file access is confined at the language level, not by an OS sandbox.
   Read [`docs/threat-model.md`](docs/threat-model.md) and [`SECURITY.md`](SECURITY.md).
