@@ -17,11 +17,16 @@ enum Ty {
     Bool,
     Dec,
     Map,
+    /// `struct Pt` (x: i64, label: str, tags: list<i64>): locals only.
+    Pt,
+    /// `enum Shape` (Dot, Box(w: i64, name: str)): locals only.
+    Shape,
 }
 
 /// The parameter types, in order.
 const PARAMS: [Ty; 6] = [Ty::I64, Ty::U64, Ty::Str, Ty::List, Ty::Bool, Ty::Dec];
-const TYPES: [Ty; 7] = [
+/// The types a function returns: the ones the test can print.
+const RETURNS: [Ty; 7] = [
     Ty::I64,
     Ty::U64,
     Ty::Str,
@@ -29,6 +34,17 @@ const TYPES: [Ty; 7] = [
     Ty::Bool,
     Ty::Dec,
     Ty::Map,
+];
+const TYPES: [Ty; 9] = [
+    Ty::I64,
+    Ty::U64,
+    Ty::Str,
+    Ty::List,
+    Ty::Bool,
+    Ty::Dec,
+    Ty::Map,
+    Ty::Pt,
+    Ty::Shape,
 ];
 
 impl Ty {
@@ -41,6 +57,8 @@ impl Ty {
             Ty::Bool => "bool",
             Ty::Dec => "dec",
             Ty::Map => "map<str, i64>",
+            Ty::Pt => "Pt",
+            Ty::Shape => "Shape",
         }
     }
 }
@@ -166,6 +184,26 @@ impl Gen {
                 let key = self.expr(Ty::Str, 1);
                 format!("{{{key}: {value}}}")
             }
+            Ty::Pt => {
+                let x = self.expr(Ty::I64, 1);
+                let label = self.expr(Ty::Str, 1);
+                let tags = self.typed(Ty::List, 1);
+                // Fields by name, in any order.
+                if self.chance(50) {
+                    format!("Pt(x: {x}, label: {label}, tags: {tags})")
+                } else {
+                    format!("Pt(tags: {tags}, x: {x}, label: {label})")
+                }
+            }
+            Ty::Shape => {
+                if self.chance(40) {
+                    "Dot".into()
+                } else {
+                    let w = self.expr(Ty::I64, 1);
+                    let name = self.expr(Ty::Str, 1);
+                    format!("Box(w: {w}, name: {name})")
+                }
+            }
         }
     }
 
@@ -197,6 +235,25 @@ impl Gen {
             && let Some(call) = self.call(ty, depth)
         {
             return call;
+        }
+        if self.chance(12) {
+            let pt = self.typed(Ty::Pt, 0);
+            match ty {
+                Ty::I64 => return format!("{pt}.x"),
+                Ty::Str => return format!("{pt}.label"),
+                Ty::List => return format!("{pt}.tags"),
+                Ty::Bool => {
+                    let op = if self.chance(50) { "==" } else { "!=" };
+                    if self.chance(50) {
+                        let other = self.expr(Ty::Pt, depth);
+                        return format!("({pt} {op} {other})");
+                    }
+                    let shape = self.typed(Ty::Shape, 0);
+                    let other = self.expr(Ty::Shape, depth);
+                    return format!("({shape} {op} {other})");
+                }
+                _ => {}
+            }
         }
         match ty {
             Ty::I64 | Ty::U64 => match self.below(8) {
@@ -278,6 +335,7 @@ impl Gen {
                     format!("{f}({left}, {})", self.expr(Ty::Dec, depth))
                 }
             },
+            Ty::Pt | Ty::Shape => self.literal(ty),
             Ty::Map => {
                 let map = self.typed(Ty::Map, depth);
                 let key = self.expr(Ty::Str, depth);
@@ -350,9 +408,9 @@ impl Gen {
 
     fn statement(&mut self, indent: usize) {
         let nested = indent < 10;
-        match self.below(12) {
+        match self.below(13) {
             0..=2 => {
-                let ty = TYPES[self.below(7) as usize];
+                let ty = TYPES[self.below(9) as usize];
                 let value = self.expr(ty, 2);
                 let mutable = self.chance(50);
                 let name = self.declare(ty, mutable);
@@ -360,7 +418,7 @@ impl Gen {
                 self.line(indent, &format!("let {m}{name}: {} = {value}", ty.name()));
             }
             3 | 4 => {
-                let ty = TYPES[self.below(7) as usize];
+                let ty = TYPES[self.below(9) as usize];
                 match self.var_of(ty, true) {
                     Some(name) => {
                         let value = self.expr(ty, 2);
@@ -417,8 +475,16 @@ impl Gen {
             }
             9 if nested && self.loops == 0 => self.fallible_call(indent),
             10 if nested => self.optional(indent),
+            11 if nested && self.chance(50) => self.shape_match(indent),
+            11 => {
+                let pt = self.var_of(Ty::Pt, true).expect("`pt` is mutable");
+                let (field, ty) = [("x", Ty::I64), ("label", Ty::Str), ("tags", Ty::List)]
+                    [self.below(3) as usize];
+                let value = self.expr(ty, 2);
+                self.line(indent, &format!("{pt}.{field} = {value}"));
+            }
             _ => {
-                let ty = TYPES[self.below(7) as usize];
+                let ty = TYPES[self.below(9) as usize];
                 let value = self.expr(ty, 1);
                 let name = self.declare(ty, false);
                 self.line(indent, &format!("let {name}: {} = {value}", ty.name()));
@@ -436,7 +502,7 @@ impl Gen {
             let text = self.typed(Ty::Str, 1);
             (format!("index_of({text}, \"a\")"), Ty::U64)
         };
-        let ty = TYPES[self.below(7) as usize];
+        let ty = TYPES[self.below(9) as usize];
         let fallback = self.expr(ty, 1);
         let target = self.declare(ty, true);
         self.line(
@@ -458,6 +524,40 @@ impl Gen {
         self.line(indent + 2, "none:");
         let value = self.expr(ty, 1);
         self.line(indent + 4, &format!("{target} = {value}"));
+    }
+
+    /// Matches a `Shape` into a new variable, one arm per variant.
+    fn shape_match(&mut self, indent: usize) {
+        let ty = TYPES[self.below(9) as usize];
+        let fallback = self.expr(ty, 1);
+        let target = self.declare(ty, true);
+        let shape = self.expr(Ty::Shape, 1);
+        self.line(
+            indent,
+            &format!("let mut {target}: {} = {fallback}", ty.name()),
+        );
+        self.line(indent, &format!("match {shape}:"));
+        self.line(indent + 2, "Dot:");
+        let value = self.expr(ty, 1);
+        self.line(indent + 4, &format!("{target} = {value}"));
+        let fields = self.name("bx");
+        self.line(indent + 2, &format!("Box({fields}):"));
+        // The variant's fields, read through the binding.
+        let scope = self.vars.len();
+        let w = self.name("w");
+        let label = self.name("n");
+        self.line(indent + 4, &format!("let {w}: i64 = {fields}.w"));
+        self.line(indent + 4, &format!("let {label}: str = {fields}.name"));
+        for (name, ty) in [(w, Ty::I64), (label, Ty::Str)] {
+            self.vars.push(Var {
+                name,
+                ty,
+                mutable: false,
+            });
+        }
+        let value = self.expr(ty, 2);
+        self.line(indent + 4, &format!("{target} = {value}"));
+        self.vars.truncate(scope);
     }
 
     fn loop_exit(&mut self, indent: usize) {
@@ -530,7 +630,7 @@ impl Gen {
 
     fn function(&mut self, index: usize) {
         let name = format!("f{index}");
-        self.ret = TYPES[self.below(7) as usize];
+        self.ret = RETURNS[self.below(7) as usize];
         self.fallible = self.chance(35);
         self.fresh = 0;
         self.vars = [
@@ -562,11 +662,15 @@ impl Gen {
         );
         self.line(2, "body:");
         self.line(4, "let mut m: map<str, i64> = {s: a, \"k\": 1}");
-        self.vars.push(Var {
-            name: "m".into(),
-            ty: Ty::Map,
-            mutable: true,
-        });
+        self.line(4, "let mut pt: Pt = Pt(x: a, label: s, tags: xs)");
+        self.line(4, "let mut sh: Shape = Dot");
+        for (name, ty) in [("m", Ty::Map), ("pt", Ty::Pt), ("sh", Ty::Shape)] {
+            self.vars.push(Var {
+                name: name.into(),
+                ty,
+                mutable: true,
+            });
+        }
         let n = 2 + self.below(5) as usize;
         for _ in 0..n {
             self.statement(4);
@@ -586,7 +690,9 @@ impl Gen {
 pub fn program(seed: u64, index: usize) -> String {
     let mut g = Gen {
         state: seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1,
-        out: format!("mod gen_{index}\n\n"),
+        out: format!(
+            "mod gen_{index}\n\nstruct Pt\n  x: i64\n  label: str\n  tags: list<i64>\n\nenum Shape\n  Dot\n  Box(w: i64, name: str)\n\n"
+        ),
         vars: Vec::new(),
         fresh: 0,
         functions: Vec::new(),
