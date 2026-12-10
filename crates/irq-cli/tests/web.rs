@@ -2193,10 +2193,13 @@ fn send_bytes(port: u16, request: &[u8]) -> (u16, String, Vec<u8>) {
 #[test]
 fn uploads_are_checked_kept_only_on_success_and_sent_back_safely() {
     let dir = temp_dir("uploads");
+    // A copy: uploads send mail, and the outbox is inside the app folder.
+    let app = dir.join("app");
+    copy_tree(&photos(), &app);
     let binary = dir.join(format!("photos{}", std::env::consts::EXE_SUFFIX));
     let built = irq()
         .args(["web", "build"])
-        .arg(photos())
+        .arg(&app)
         .arg(&binary)
         .output()
         .unwrap();
@@ -2206,8 +2209,10 @@ fn uploads_are_checked_kept_only_on_success_and_sent_back_safely() {
         String::from_utf8_lossy(&built.stdout),
         String::from_utf8_lossy(&built.stderr)
     );
+    // Run where its outbox ([mail] outbox, relative) cannot land in the repository.
     let mut command = Command::new(&binary);
     command
+        .current_dir(&dir)
         .args(["--port", "0", "--db"])
         .arg(dir.join("built.db"))
         .arg("--uploads")
@@ -2216,7 +2221,7 @@ fn uploads_are_checked_kept_only_on_success_and_sent_back_safely() {
     let mut command = irq();
     command
         .args(["web", "dev"])
-        .arg(photos())
+        .arg(&app)
         .args(["--port", "0", "--db"])
         .arg(dir.join("dev.db"))
         .arg("--uploads")
@@ -2407,7 +2412,7 @@ fn files_are_payload_fields_and_downloads_are_answers_only() {
             "app/items/routes/index.irq",
             "pub fn get(db: Db, uploads: Uploads) -> i64\n  auth: none\n  reads: db\n  body:\n    return 1\n",
         )],
-        "secrets, http, uploads, db",
+        "secrets, http, uploads, mail, db",
     );
     // A text field cannot become a file.
     assert_rejects(
@@ -2435,5 +2440,389 @@ fn files_are_payload_fields_and_downloads_are_answers_only() {
         report.to_string().contains("runs inside an irq-web app"),
         "{report}"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// (recipient, message) of each mail the fake server accepted.
+type Received = std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>;
+
+/// A mail server for tests: speaks enough SMTP to accept messages, and keeps
+/// (recipient, message) for each.
+fn fake_smtp() -> (u16, Received) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let keep = got.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let keep = keep.clone();
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut out = stream;
+                let _ = out.write_all(b"220 fake\r\n");
+                let (mut to, mut data, mut in_data) = (String::new(), String::new(), false);
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                    if in_data {
+                        if line == ".\r\n" {
+                            in_data = false;
+                            keep.lock().unwrap().push((to.clone(), data.clone()));
+                            let _ = out.write_all(b"250 kept\r\n");
+                        } else {
+                            data.push_str(line.strip_prefix('.').unwrap_or(&line));
+                        }
+                    } else if let Some(rcpt) = line.strip_prefix("RCPT TO:<") {
+                        to = rcpt.trim_end().trim_end_matches('>').to_string();
+                        let _ = out.write_all(b"250 ok\r\n");
+                    } else if line.starts_with("DATA") {
+                        in_data = true;
+                        data.clear();
+                        let _ = out.write_all(b"354 go\r\n");
+                    } else if line.starts_with("QUIT") {
+                        let _ = out.write_all(b"221 bye\r\n");
+                        break;
+                    } else {
+                        let _ = out.write_all(b"250 ok\r\n");
+                    }
+                    line.clear();
+                }
+            });
+        }
+    });
+    (port, got)
+}
+
+/// Mail leaves only when a request succeeds, through the outbox, by SMTP; a
+/// job runs on its schedule. The interpreter and a built server alike.
+#[test]
+fn mail_is_sent_through_the_outbox_and_jobs_run_on_schedule() {
+    let (smtp, got) = fake_smtp();
+    let dir = temp_dir("mailjobs");
+    let app = dir.join("app");
+    copy_tree(&photos(), &app);
+    let toml = std::fs::read_to_string(app.join("irq.toml"))
+        .unwrap()
+        .replace("every = \"1d\"", "every = \"10s\"")
+        .replace(
+            "from = \"Photos <noreply@photos.example>\"",
+            &format!("from = \"Photos <noreply@photos.example>\"\nsmtp = \"localhost:{smtp}\""),
+        );
+    std::fs::write(app.join("irq.toml"), toml).unwrap();
+    let binary = dir.join(format!("photos{}", std::env::consts::EXE_SUFFIX));
+    let built = irq()
+        .args(["web", "build"])
+        .arg(&app)
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&built.stdout),
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let run_dir = dir.join("run");
+    std::fs::create_dir_all(&run_dir).unwrap();
+    let mut command = Command::new(&binary);
+    command.current_dir(&run_dir).args(["--port", "0"]);
+    let built = launch(command);
+    let dev = start_dev(&app);
+    for (server, who) in [(&dev, "ada@example.com"), (&built, "bob@example.com")] {
+        let p = server.port;
+        let body = format!(r#"{{"email":"{who}","password":"correct horse"}}"#);
+        request(p, "POST", "/accounts", Some(&body));
+        let token = request(p, "POST", "/accounts/login", Some(&body)).1["token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let png: Vec<u8> = [
+            &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a][..],
+            &[1, 2, 3][..],
+        ]
+        .concat();
+        // A failed upload sends nothing; a good one tells its owner.
+        assert_eq!(
+            send_bytes(
+                p,
+                &multipart(
+                    "/photos",
+                    &token,
+                    &[("title", "")],
+                    &[("file", "a.png", &png)]
+                )
+            )
+            .0,
+            400
+        );
+        assert_eq!(
+            send_bytes(
+                p,
+                &multipart(
+                    "/photos",
+                    &token,
+                    &[("title", "Sea")],
+                    &[("file", "a.png", &png)]
+                )
+            )
+            .0,
+            200
+        );
+    }
+    type Seen<'a> = &'a dyn Fn(&[(String, String)]) -> bool;
+    let wait_for = |what: Seen, secs: u64| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+        while std::time::Instant::now() < deadline {
+            if what(&got.lock().unwrap()) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        false
+    };
+    let subject = |s: &str| format!("Subject: =?UTF-8?B?{}?=", base64(s.as_bytes()));
+    let received = subject("Photo received");
+    assert!(
+        wait_for(
+            &|mails| ["ada@example.com", "bob@example.com"]
+                .iter()
+                .all(|who| mails
+                    .iter()
+                    .any(|(to, m)| to == who && m.contains(&received))),
+            15
+        ),
+        "{:?}",
+        got.lock().unwrap()
+    );
+    let mails = got.lock().unwrap().clone();
+    assert_eq!(
+        mails.iter().filter(|(_, m)| m.contains(&received)).count(),
+        2,
+        "only the good uploads mailed"
+    );
+    // The report job runs 10 seconds after start, on each server.
+    let report = subject("Your photos");
+    assert!(
+        wait_for(
+            &|mails| ["ada@example.com", "bob@example.com"]
+                .iter()
+                .all(|who| mails.iter().any(|(to, m)| to == who && m.contains(&report))),
+            30
+        ),
+        "{:?}",
+        got.lock().unwrap()
+    );
+    // Sent mail moves out of the outbox.
+    let sent = |outbox: &Path| {
+        std::fs::read_dir(outbox.join("sent"))
+            .map(|d| d.count())
+            .unwrap_or(0)
+    };
+    // The file moves right after the server accepts it: give it a moment.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while (sent(&app.join("data/outbox")) < 2 || sent(&run_dir.join("data/outbox")) < 2)
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(sent(&app.join("data/outbox")) >= 2);
+    assert!(sent(&run_dir.join("data/outbox")) >= 2);
+    drop((built, dev));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = (u32::from(chunk[0]) << 16)
+            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*chunk.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            out.push(if i <= chunk.len() {
+                TABLE[((n >> (18 - 6 * i)) & 63) as usize] as char
+            } else {
+                '='
+            });
+        }
+    }
+    out
+}
+
+#[test]
+fn mail_needs_a_sender_and_jobs_run_capability_only_service_functions() {
+    let sends = "pub fn notify(mail: Mail) -> () | err(InvalidMail)\n  writes: mail\n  body:\n    try send_mail(mail, \"ada@example.com\", \"Hi\", \"Hello.\")\n    return ok(())\n";
+    let with = |toml: &str, service: &str| {
+        check(&[
+            ("irq.toml", &format!("[package]\nname = \"t\"\n{toml}")),
+            ("app/items/service.irq", service),
+            ("app/items/routes/index.irq", GET_OK),
+        ])
+    };
+    assert!(with("[mail]\nfrom = \"t@t.example\"\n", sends).is_empty());
+    let found = with("", sends);
+    assert!(found.iter().any(|m| m.contains("[mail] from")), "{found:?}");
+    // Sending mail declares `writes: mail`.
+    let found = with(
+        "[mail]\nfrom = \"t@t.example\"\n",
+        &sends.replace("  writes: mail\n", ""),
+    );
+    assert!(found.iter().any(|m| m.contains("mail")), "{found:?}");
+    let job = |run: &str| {
+        format!("[mail]\nfrom = \"t@t.example\"\n[jobs.nightly]\nrun = \"{run}\"\nevery = \"1h\"\n")
+    };
+    assert!(with(&job("items.notify"), sends).is_empty());
+    for (run, service, needle) in [
+        ("orders.notify", sends, "there is no feature `orders`"),
+        (
+            "items.missing",
+            sends,
+            "runs a `pub fn` of app/items/service.irq",
+        ),
+        (
+            "items.notify",
+            &sends.replace("pub fn", "fn"),
+            "runs a `pub fn`",
+        ),
+        (
+            "items.notify",
+            "pub fn notify(count: i64) -> ()\n  body:\n    return ()\n",
+            "it takes only",
+        ),
+        (
+            "items.notify",
+            "pub fn notify(db: Db, mail: Mail) -> ()\n  reads: db\n  body:\n    return ()\n",
+            "it takes only",
+        ),
+        (
+            "items.notify",
+            "pub fn notify() -> i64\n  body:\n    return 1\n",
+            "it returns `()`",
+        ),
+    ] {
+        let found = with(&job(run), service);
+        assert!(
+            found.iter().any(|m| m.contains(needle)),
+            "{run}: expected `{needle}` in {found:?}"
+        );
+    }
+}
+
+#[test]
+fn a_job_runs_once_from_the_command_line_and_bad_addresses_are_refused() {
+    let dir = temp_dir("jobcli");
+    let app = dir.join("app");
+    copy_tree(&photos(), &app);
+    let _ = std::fs::remove_dir_all(app.join("data"));
+    // One account with an address that `send_mail` refuses (a header break).
+    let db = dir.join("x.db");
+    let (ok, report) = json_of(&[
+        "web",
+        "job",
+        app.to_str().unwrap(),
+        "report",
+        "--db",
+        db.to_str().unwrap(),
+    ]);
+    assert!(ok, "{report}");
+    assert_eq!(report["job"], "report");
+    let inserted = insert_account(&db, "ada@example.com\r\nBcc: eve@example.com");
+    assert!(inserted);
+    let (ok, report) = json_of(&[
+        "web",
+        "job",
+        app.to_str().unwrap(),
+        "report",
+        "--db",
+        db.to_str().unwrap(),
+    ]);
+    assert!(!ok);
+    assert_eq!(report["why"], "InvalidMail");
+    // Nothing was sent by the failed run, and nothing for an empty database.
+    let outbox = app.join("data/outbox");
+    let count = std::fs::read_dir(&outbox).map(|d| d.count()).unwrap_or(0);
+    assert_eq!(count, 0);
+    let (ok, _) = json_of(&["web", "job", app.to_str().unwrap(), "nightly"]);
+    assert!(!ok, "an unknown job is an error");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Adds an account row straight into the SQLite file (the test owns it).
+fn insert_account(db: &Path, email: &str) -> bool {
+    let conn = rusqlite::Connection::open(db).unwrap();
+    conn.execute(
+        "INSERT INTO accounts (email, password_hash, admin) VALUES (?1, 'x', 0)",
+        [email],
+    )
+    .is_ok()
+}
+
+#[test]
+fn the_irq_company_site_passes_its_tests() {
+    let site = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/web/irq-site");
+    let (ok, report) = json_of(&["web", "test", site.to_str().unwrap()]);
+    assert!(ok, "{report}");
+    assert_eq!(report["failed"], 0);
+    assert!(report["passed"].as_u64().unwrap() >= 27, "{report}");
+    assert!(!site.join("data").exists());
+}
+
+/// `dec` fields from JSON, forms and queries, stored as text: the dev server
+/// (tests.http.toml) and the built server answer alike.
+#[test]
+fn decimals_travel_through_forms_queries_and_the_database() {
+    let app = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/prices");
+    let dir = temp_dir("prices");
+    let copy = dir.join("app");
+    copy_tree(&app, &copy);
+    let (ok, report) = json_of(&["web", "test", copy.to_str().unwrap()]);
+    assert!(ok, "{report}");
+    assert_eq!(report["passed"], 5, "{report}");
+    let binary = dir.join(format!("prices{}", std::env::consts::EXE_SUFFIX));
+    let built = irq()
+        .args(["web", "build"])
+        .arg(&copy)
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&built.stdout),
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let mut command = Command::new(&binary);
+    command
+        .args(["--port", "0", "--db"])
+        .arg(dir.join("built.db"));
+    let server = launch(command);
+    let p = server.port;
+    let (status, body) = request(p, "POST", "/prices", Some(r#"{"name":"tea","price":2.75}"#));
+    assert_eq!(
+        (status, body),
+        (
+            200,
+            serde_json::json!({"id": 1, "name": "tea", "price": 2.75})
+        )
+    );
+    let form = "name=cake&price=12.50";
+    let text = format!(
+        "POST /prices HTTP/1.1\r\nHost: x\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{form}",
+        form.len()
+    );
+    let (status, _, body) = raw(p, text.as_bytes());
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("\"price\":12.5}"), "{body}");
+    let (status, body) = request(p, "GET", "/prices?under=2.75", None);
+    assert_eq!(status, 200);
+    assert_eq!(
+        body,
+        serde_json::json!([{"id": 1, "name": "tea", "price": 2.75}])
+    );
+    let (status, body) = request(p, "GET", "/prices?under=1e3", None);
+    assert_eq!(
+        (status, body["field"].clone()),
+        (400, serde_json::json!("under"))
+    );
+    drop(server);
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -1,0 +1,16 @@
+mod is_power_of
+
+pub fn is_power_of(n: u64, base: u64) -> bool | err(InvalidBase)
+  body:
+    if base < 2:
+      return err(InvalidBase)
+    let mut p: u64 = 1
+    while p <= n:
+      if p == n:
+        return ok(true)
+      match checked_mul(p, base):
+        ok(next):
+          p = next
+        err(e):
+          return ok(false)
+    return ok(false)

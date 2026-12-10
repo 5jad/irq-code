@@ -1,0 +1,24 @@
+mod mode
+
+pub fn mode(xs: list<i32>) -> i32 | err(EmptyList)
+  body:
+    if len(xs) == 0:
+      return err(EmptyList)
+    let mut counts: map<i32, u64> = {}
+    for x in xs:
+      match lookup(counts, x):
+        some(n):
+          counts = put(counts, x, n + 1)
+        none:
+          counts = put(counts, x, 1)
+    let mut best: i32 = 0
+    let mut best_count: u64 = 0
+    for x in keys(counts):
+      match lookup(counts, x):
+        some(n):
+          if n > best_count or (n == best_count and x < best):
+            best = x
+            best_count = n
+        none:
+          best_count = best_count
+    return ok(best)

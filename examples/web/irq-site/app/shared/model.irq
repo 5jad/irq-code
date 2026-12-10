@@ -1,0 +1,53 @@
+# The frame every page of the site shares: the stylesheet, the header with the
+# logo and the menu, and the footer. The site is in Arabic (right to left).
+
+# One menu link; the page being shown is marked for the browser and the eye.
+pub fn nav_link(href: str, label: str, current: str) -> Html
+  body:
+    if href == current:
+      return element("a", {"href": href, "aria-current": "page"}, [text(label)])
+    return element("a", {"href": href}, [text(label)])
+
+pub fn frame(title: str, current: str, parts: list<Html>) -> Html
+  body:
+    let mark: Html = element("img", {"src": "/static/img/mark.svg", "alt": ""}, [])
+    let name: Html = element("strong", {"dir": "ltr"}, [text("IRQ")])
+    let tagline: Html = element("span", {"dir": "ltr"}, [text("DIGITAL TECHNOLOGIES")])
+    let brand: Html = element("a", {"href": "/", "class": "brand", "aria-label": "IRQ Digital Technologies"}, [mark, name, tagline])
+    let links: list<Html> = [nav_link("/", "الرئيسية", current), nav_link("/services", "خدماتنا", current), nav_link("/about", "من نحن", current), nav_link("/contact", "تواصل معنا", current)]
+    let menu: Html = element("nav", {"class": "nav", "aria-label": "القائمة"}, links)
+    let top: Html = element("header", {"class": "top"}, [brand, menu])
+    let main: Html = element("main", {}, parts)
+    let rights: Html = element("span", {}, [text("© IRQ للتقنيات الرقمية")])
+    let made: Html = element("span", {"dir": "ltr"}, [text("IRQ · DIGITAL TECHNOLOGIES")])
+    let bottom: Html = element("footer", {"class": "bottom"}, [rights, made])
+    let site: Html = element("div", {"class": "site", "dir": "rtl", "lang": "ar"}, [top, main, bottom])
+    return page(title + " | IRQ", [stylesheet("/static/site.css"), site])
+
+# A titled section of a page.
+pub fn section(title: str, parts: list<Html>) -> Html
+  body:
+    let heading: Html = element("h2", {}, [text(title)])
+    let mut all: list<Html> = [heading]
+    for p in parts:
+      all = push(all, p)
+    return element("section", {}, all)
+
+# A card: a title and a sentence.
+pub fn card(title: str, line: str) -> Html
+  body:
+    return element("article", {"class": "card"}, [element("h3", {}, [text(title)]), element("p", {}, [text(line)])])
+
+# A card with a list of points under its sentence.
+pub fn card_with(title: str, line: str, points: list<str>) -> Html
+  body:
+    let mut items: list<Html> = []
+    for point in points:
+      items = push(items, element("li", {}, [text(point)]))
+    return element("article", {"class": "card"}, [element("h3", {}, [text(title)]), element("p", {}, [text(line)]), element("ul", {}, items)])
+
+pub fn notice(kind: str, message: str) -> Html
+  body:
+    if kind == "ok":
+      return element("p", {"class": "notice ok", "role": "status"}, [text(message)])
+    return element("p", {"class": "notice error", "role": "alert"}, [text(message)])

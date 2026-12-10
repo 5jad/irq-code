@@ -1,6 +1,6 @@
 mod math
 
-pub fn abs(x: i64) -> i64
+pub fn magnitude(x: i64) -> i64
   ensures: result >= 0
   body:
     if x < 0:

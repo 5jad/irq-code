@@ -169,6 +169,7 @@ pub fn audit(app: &WebApp, modules: &[Module]) -> Audit {
         let mut reached = vec![format!("{}.{}", route.feature, route.function)];
         reached.extend(calls(modules, index, &route.function));
         let mut starts_session = false;
+        let mut sends_mail = false;
         let mut reads_secret: Vec<String> = Vec::new();
         let mut calls_out: Vec<String> = Vec::new();
         let mut statements = Vec::new();
@@ -180,6 +181,9 @@ pub fn audit(app: &WebApp, modules: &[Module]) -> Audit {
                 if let ExpressionKind::Intrinsic { name, args, .. } = &e.kind {
                     if name == "start_session" {
                         starts_session = true;
+                    }
+                    if name == "send_mail" {
+                        sends_mail = true;
                     }
                     if name == "http_get" || name == "http_post" {
                         let host = match crate::literal_authority(&args[1]) {
@@ -219,6 +223,20 @@ pub fn audit(app: &WebApp, modules: &[Module]) -> Audit {
                     app.uploads.types.join(", "),
                     app.uploads.max_bytes
                 ),
+            });
+        }
+        if sends_mail {
+            findings.push(Finding {
+                level: if public_route { "review" } else { "info" },
+                kind: "sends_mail",
+                route: Some(label.clone()),
+                file: route.file.clone(),
+                line: Some(route.line),
+                message: if public_route {
+                    "anyone may call it and it sends mail: check who receives it, or it can be used to send mail to strangers; limit it at the proxy".into()
+                } else {
+                    "it sends mail: check who receives it and what the text holds".into()
+                },
             });
         }
         if public_route && route.writes_db {

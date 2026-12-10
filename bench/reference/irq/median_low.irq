@@ -1,0 +1,31 @@
+mod median_low
+
+# x / 2 rounded toward negative infinity.
+fn half_down(x: i64) -> i64
+  body:
+    if x < 0 and x % 2 != 0:
+      return x / 2 - 1
+    return x / 2
+
+pub fn median_low(xs: list<i64>) -> i64 | err(EmptyList)
+  body:
+    if len(xs) == 0:
+      return err(EmptyList)
+    let s: list<i64> = sort(xs)
+    let mid: u64 = len(s) / 2
+    let mut low: i64 = 0
+    let mut high: i64 = 0
+    let mut i: u64 = 0
+    while i < len(s):
+      if i + 1 == mid:
+        low = get(s, i)
+      if i == mid:
+        high = get(s, i)
+      i = i + 1
+    if len(s) % 2 == 1:
+      return ok(high)
+    # floor((low + high) / 2) without forming the sum: halve each, then add 1 when
+    # both had a remainder of 1.
+    let rest_low: i64 = low - 2 * half_down(low)
+    let rest_high: i64 = high - 2 * half_down(high)
+    return ok(half_down(low) + half_down(high) + (rest_low + rest_high) / 2)

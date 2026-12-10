@@ -16,6 +16,16 @@
 mod db;
 mod json;
 
+/// Exact decimals, shared with the Rust backend (one file, both sides).
+#[allow(dead_code, clippy::all)]
+pub mod dec {
+    include!("../../irq-codegen-rust/src/dec_runtime.rs");
+}
+/// Times, shared with the Rust backend (one file, both sides).
+#[allow(dead_code, clippy::all)]
+mod time {
+    include!("../../irq-codegen-rust/src/time_runtime.rs");
+}
 /// The HTML builder, shared with the Rust backend (one file, both sides).
 #[allow(dead_code, clippy::all)]
 mod html {
@@ -31,6 +41,8 @@ use std::collections::HashMap;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
     Int(i128),
+    /// A `dec`, in millionths.
+    Dec(i128),
     Bool(bool),
     Str(String),
     Unit,
@@ -50,7 +62,39 @@ pub enum Value {
         payload: Option<Box<Value>>,
     },
     /// The value bound by an `err(name)` match arm.
-    Error(String),
+    Error(Failure),
+}
+
+/// A declared error: its name and the message of `err(Name, message)`, if any.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    pub tag: String,
+    pub message: Option<String>,
+}
+
+impl From<&str> for Failure {
+    fn from(tag: &str) -> Self {
+        Failure {
+            tag: tag.to_owned(),
+            message: None,
+        }
+    }
+}
+
+/// As written in IRQ: `NotFound` or `NotFound, "no task 7"` (inside `err(...)`).
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.message {
+            Some(message) => write!(f, "{}, {message:?}", self.tag),
+            None => f.write_str(&self.tag),
+        }
+    }
+}
+
+impl From<String> for Failure {
+    fn from(tag: String) -> Self {
+        Failure { tag, message: None }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,7 +115,7 @@ pub enum Trap {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     Ok(Value),
-    Err(String),
+    Err(Failure),
     Trap(Trap),
 }
 
@@ -153,7 +197,7 @@ pub fn decode_json_at(
 enum Exit {
     Trap(Trap),
     /// `try` propagating a declared error out of the current function.
-    Error(String),
+    Error(Failure),
 }
 
 impl From<Trap> for Exit {
@@ -166,7 +210,7 @@ enum Flow {
     Normal,
     Break,
     Continue,
-    Return(Result<Value, String>),
+    Return(Result<Value, Failure>),
 }
 
 type Env = HashMap<String, Value>;
@@ -310,7 +354,7 @@ impl<'m, 'h> Machine<'m, 'h> {
 
     /// Runs a function with contract checks; `Ok(Err(tag))` is a declared error.
     /// A qualified name (`products.find_product`) runs in that module.
-    fn call(&mut self, name: &str, args: Vec<Value>) -> Result<Result<Value, String>, Trap> {
+    fn call(&mut self, name: &str, args: Vec<Value>) -> Result<Result<Value, Failure>, Trap> {
         let (module, local) = resolve(self.modules, self.module, name)
             .ok_or_else(|| Trap::Unsupported(format!("call to `{name}`: module not loaded")))?;
         if !std::ptr::eq(module, self.module) {
@@ -426,8 +470,18 @@ impl<'m, 'h> Machine<'m, 'h> {
             Statement::Return(value) | Statement::ReturnOk(value) => {
                 return Ok(Flow::Return(Ok(eval!(value))));
             }
-            Statement::ReturnErr(ErrorValue::Tag(tag)) => {
-                return Ok(Flow::Return(Err(tag.clone())));
+            Statement::ReturnErr(ErrorValue::Tag(tag, message)) => {
+                let message = match message {
+                    Some(m) => match eval!(m) {
+                        Value::Str(s) => Some(s),
+                        other => unreachable!("checked: message {other:?}"),
+                    },
+                    None => None,
+                };
+                return Ok(Flow::Return(Err(Failure {
+                    tag: tag.clone(),
+                    message,
+                })));
             }
             Statement::ReturnErr(ErrorValue::Binding(name)) => {
                 let Some(Value::Error(tag)) = env.get(name) else {
@@ -504,6 +558,7 @@ impl<'m, 'h> Machine<'m, 'h> {
                     Value::Enum { variant, payload } => (variant, payload),
                     Value::Opt(Some(value)) => ("some".to_owned(), Some(value)),
                     Value::Opt(None) => ("none".to_owned(), None),
+                    Value::Error(failure) => (failure.tag, None),
                     other => unreachable!("checked: match on {other:?}"),
                 };
                 let arm = arms
@@ -572,7 +627,7 @@ impl<'m, 'h> Machine<'m, 'h> {
         &mut self,
         expr: &Expression,
         env: &mut Env,
-    ) -> Result<Result<Value, String>, Exit> {
+    ) -> Result<Result<Value, Failure>, Exit> {
         match &expr.kind {
             ExpressionKind::Call {
                 callee, arguments, ..
@@ -622,6 +677,7 @@ impl<'m, 'h> Machine<'m, 'h> {
         Ok(match &expr.kind {
             ExpressionKind::Unit => Value::Unit,
             ExpressionKind::Integer(n) => Value::Int(*n),
+            ExpressionKind::Decimal(n) => Value::Dec(*n),
             ExpressionKind::Boolean(b) => Value::Bool(*b),
             ExpressionKind::String(s) => Value::Str(s.clone()),
             ExpressionKind::Local(name) => env.get(name).cloned().expect("checked local"),
@@ -742,6 +798,9 @@ impl<'m, 'h> Machine<'m, 'h> {
                 op: UnaryOp::Negate,
                 value,
             } => {
+                if let Value::Dec(v) = self.expr(value, env)? {
+                    return Ok(Value::Dec(-v));
+                }
                 let v = -int(&self.expr(value, env)?);
                 if !fits(v, &expr.ty) {
                     return Err(Trap::Overflow.into());
@@ -773,12 +832,26 @@ impl<'m, 'h> Machine<'m, 'h> {
             BinaryOp::And | BinaryOp::Or => Value::Bool(boolean(&r)),
             BinaryOp::Equal => Value::Bool(l == r),
             BinaryOp::NotEqual => Value::Bool(l != r),
-            BinaryOp::Less => Value::Bool(int(&l) < int(&r)),
-            BinaryOp::LessEqual => Value::Bool(int(&l) <= int(&r)),
-            BinaryOp::Greater => Value::Bool(int(&l) > int(&r)),
-            BinaryOp::GreaterEqual => Value::Bool(int(&l) >= int(&r)),
+            BinaryOp::Less => Value::Bool(order(&l, &r).is_lt()),
+            BinaryOp::LessEqual => Value::Bool(order(&l, &r).is_le()),
+            BinaryOp::Greater => Value::Bool(order(&l, &r).is_gt()),
+            BinaryOp::GreaterEqual => Value::Bool(order(&l, &r).is_ge()),
             BinaryOp::Add if expr.ty == Type::Str => {
                 Value::Str(format!("{}{}", string(&l), string(&r)))
+            }
+            _ if expr.ty == Type::Dec => {
+                let (Value::Dec(a), Value::Dec(b)) = (&l, &r) else {
+                    unreachable!("checked: dec arithmetic on dec values")
+                };
+                let v = match op {
+                    BinaryOp::Add => dec::__rt_dec_add(*a, *b),
+                    BinaryOp::Subtract => dec::__rt_dec_sub(*a, *b),
+                    BinaryOp::Multiply => dec::__rt_dec_mul(*a, *b),
+                    BinaryOp::Divide if *b == 0 => return Err(Trap::DivisionByZero.into()),
+                    BinaryOp::Divide => dec::__rt_dec_div(*a, *b),
+                    _ => unreachable!("checked: no % on dec"),
+                };
+                Value::Dec(v.ok_or(Trap::Overflow)?)
             }
             _ => {
                 let (a, b) = (int(&l), int(&r));
@@ -804,7 +877,7 @@ impl<'m, 'h> Machine<'m, 'h> {
         &mut self,
         name: &str,
         values: &[Value],
-    ) -> Option<Result<Result<Value, String>, Trap>> {
+    ) -> Option<Result<Result<Value, Failure>, Trap>> {
         let field = |v: &Value, f: &str| match v {
             Value::Struct(fields) => fields.iter().find(|(n, _)| n == f).map(|(_, v)| v.clone()),
             _ => None,
@@ -847,6 +920,11 @@ impl<'m, 'h> Machine<'m, 'h> {
             "save_upload" | "download" | "delete_upload" => {
                 vec![DbValue::Text(text(&values[1]))]
             }
+            "send_mail" => vec![
+                DbValue::Text(text(&values[1])),
+                DbValue::Text(text(&values[2])),
+                DbValue::Text(text(&values[3])),
+            ],
             "http_post" => vec![
                 DbValue::Text(text(&values[1])),
                 DbValue::Text(text(&values[2])),
@@ -862,6 +940,7 @@ impl<'m, 'h> Machine<'m, 'h> {
             "start_session" | "end_session" => Some("DbError"),
             "http_get" | "http_post" => Some("HttpError"),
             "download" | "delete_upload" => Some("NotFound"),
+            "send_mail" => Some("InvalidMail"),
             _ => None,
         };
         Some(match host.native(name, &args) {
@@ -880,7 +959,7 @@ impl<'m, 'h> Machine<'m, 'h> {
         name: &str,
         values: &[Value],
         ty: &Type,
-    ) -> Result<Result<Value, String>, Trap> {
+    ) -> Result<Result<Value, Failure>, Trap> {
         let (module, modules) = (self.module, self.modules);
         let Some(host) = self.db.as_deref_mut() else {
             return Err(Trap::Unsupported(format!(
@@ -897,7 +976,7 @@ impl<'m, 'h> Machine<'m, 'h> {
         else {
             return Ok(Err("DbError".into()));
         };
-        let db_error = || Ok(Err("DbError".to_owned()));
+        let db_error = || Ok(Err(Failure::from("DbError")));
         let output = match host.run(name, sql, &params) {
             Ok(output) => output,
             Err(_) => return db_error(),
@@ -943,7 +1022,7 @@ impl<'m, 'h> Machine<'m, 'h> {
         args: &[Expression],
         ty: &Type,
         env: &mut Env,
-    ) -> Result<Result<Value, String>, Exit> {
+    ) -> Result<Result<Value, Failure>, Exit> {
         // `get(xs, i)` and `len(xs)` read a local list without copying it.
         if let Some(ExpressionKind::Local(list)) = args.first().map(|a| &a.kind)
             && matches!(name, "get" | "len")
@@ -972,7 +1051,7 @@ impl<'m, 'h> Machine<'m, 'h> {
             return result.map_err(Exit::from);
         }
         let index = |v: &Value| usize::try_from(int(v)).ok();
-        let oob = || Ok(Err("OutOfBounds".to_owned()));
+        let oob = || Ok(Err(Failure::from("OutOfBounds")));
         Ok(Ok(match name {
             "len" => Value::Int(match &values[0] {
                 Value::Str(s) => s.chars().count() as i128,
@@ -1140,6 +1219,7 @@ impl<'m, 'h> Machine<'m, 'h> {
             }
             "to_str" => Value::Str(match &values[0] {
                 Value::Int(n) => n.to_string(),
+                Value::Dec(v) => dec::__rt_dec_to_str(*v),
                 Value::Bool(b) => b.to_string(),
                 Value::Str(s) => s.clone(),
                 other => unreachable!("to_str of {other:?}"),
@@ -1193,6 +1273,115 @@ impl<'m, 'h> Machine<'m, 'h> {
                 Ok(n) => Value::Int(n.into()),
                 Err(_) => return Ok(Err("InvalidNumber".into())),
             },
+            "contains" => Value::Bool(string(&values[0]).contains(string(&values[1]))),
+            "starts_with" => Value::Bool(string(&values[0]).starts_with(string(&values[1]))),
+            "ends_with" => Value::Bool(string(&values[0]).ends_with(string(&values[1]))),
+            "index_of" => {
+                let (s, part) = (string(&values[0]), string(&values[1]));
+                Value::Opt(
+                    s.find(part)
+                        .map(|at| Box::new(Value::Int(s[..at].chars().count() as i128))),
+                )
+            }
+            "replace" => {
+                let (s, from, to) = (string(&values[0]), string(&values[1]), string(&values[2]));
+                Value::Str(if from.is_empty() {
+                    s.to_owned()
+                } else {
+                    s.replace(from, to)
+                })
+            }
+            "trim" => Value::Str(string(&values[0]).trim().to_owned()),
+            "to_dec" => Value::Dec(dec::__rt_dec_from_int(int(&values[0]))),
+            "int_part" => {
+                let Value::Dec(v) = values[0] else {
+                    unreachable!("checked: dec")
+                };
+                let whole = dec::__rt_dec_int_part(v);
+                if i64::try_from(whole).is_err() {
+                    return Ok(Err("Overflow".into()));
+                }
+                Value::Int(whole)
+            }
+            "parse_dec" => match dec::__rt_dec_parse(string(&values[0])) {
+                Some(v) => Value::Dec(v),
+                None => return Ok(Err("InvalidNumber".into())),
+            },
+            "round_dec" => {
+                let Value::Dec(v) = values[0] else {
+                    unreachable!("checked: dec")
+                };
+                Value::Dec(dec::__rt_dec_round(v, int(&values[1]) as u32))
+            }
+            "format_dec" => {
+                let Value::Dec(v) = values[0] else {
+                    unreachable!("checked: dec")
+                };
+                Value::Str(dec::__rt_dec_format(v, int(&values[1]) as u32))
+            }
+            "format_time" => Value::Str(time::__rt_format_time(
+                int(&values[0]) as i64,
+                string(&values[1]),
+            )),
+            "parse_time" => match time::__rt_parse_time(string(&values[0]), string(&values[1])) {
+                Some(ms) => Value::Int(ms.into()),
+                None => return Ok(Err("InvalidTime".into())),
+            },
+            "weekday" => Value::Int(time::__rt_weekday(int(&values[0]) as i64).into()),
+            "error_message" => match &values[0] {
+                Value::Error(failure) => Value::Str(failure.message.clone().unwrap_or_default()),
+                other => unreachable!("checked: error_message of {other:?}"),
+            },
+            "upper" => Value::Str(string(&values[0]).to_uppercase()),
+            "lower" => Value::Str(string(&values[0]).to_lowercase()),
+            "join" => {
+                let Value::List(items) = &values[0] else {
+                    unreachable!("checked: join takes list<str>")
+                };
+                let parts: Vec<&str> = items.iter().map(string).collect();
+                Value::Str(parts.join(string(&values[1])))
+            }
+            "sort" => {
+                let Value::List(mut items) = values[0].clone() else {
+                    unreachable!("checked: sort takes a list")
+                };
+                items.sort_by(order);
+                Value::List(items)
+            }
+            "reverse" => {
+                let Value::List(mut items) = values[0].clone() else {
+                    unreachable!("checked: reverse takes a list")
+                };
+                items.reverse();
+                Value::List(items)
+            }
+            "min" | "max" => {
+                let less = order(&values[0], &values[1]) == std::cmp::Ordering::Less;
+                let first = (name == "min") == less || order(&values[0], &values[1]).is_eq();
+                if first {
+                    values[0].clone()
+                } else {
+                    values[1].clone()
+                }
+            }
+            "abs" if matches!(values[0], Value::Dec(_)) => {
+                let Value::Dec(v) = values[0] else {
+                    unreachable!()
+                };
+                Value::Dec(v.abs())
+            }
+            "abs" => {
+                let n = int(&values[0]);
+                let min = if ty == &Type::I32 {
+                    i128::from(i32::MIN)
+                } else {
+                    i128::from(i64::MIN)
+                };
+                if n == min {
+                    return Ok(Err("Overflow".into()));
+                }
+                Value::Int(n.abs())
+            }
             other => {
                 return Err(Trap::Unsupported(format!(
                     "`{other}` (the interpreter does no file IO)"
@@ -1216,5 +1405,143 @@ fn texts_of(v: &Value) -> Vec<String> {
     match v {
         Value::List(items) => items.iter().map(text_of).collect(),
         _ => Vec::new(),
+    }
+}
+
+/// The order of two integers, strings (by code point, as Rust orders them) or
+/// bools (`false` first): the same order compiled code uses.
+fn order(a: &Value, b: &Value) -> std::cmp::Ordering {
+    match (a, b) {
+        (Value::Str(x), Value::Str(y)) => x.cmp(y),
+        (Value::Dec(x), Value::Dec(y)) => x.cmp(y),
+        (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
+        _ => int(a).cmp(&int(b)),
+    }
+}
+
+#[cfg(test)]
+mod time_tests {
+    use super::time::{__rt_format_time, __rt_parse_time, __rt_weekday};
+
+    /// Writing a time and reading it back gives the same time, for every day
+    /// from year 1 to 9999 (one in 7, at varied hours).
+    #[test]
+    fn format_and_parse_round_trip() {
+        let pattern = "YYYY-MM-DD hh:mm:ss.SSS";
+        let first = __rt_parse_time("0001-01-01 00:00:00.000", pattern).unwrap();
+        let last = __rt_parse_time("9999-12-31 23:59:59.999", pattern).unwrap();
+        let mut ms = first;
+        let mut previous = String::new();
+        while ms <= last {
+            let text = __rt_format_time(ms, pattern);
+            assert_eq!(__rt_parse_time(&text, pattern), Some(ms), "{text}");
+            assert!(text > previous, "{text} after {previous}");
+            previous = text;
+            ms += 7 * 86_400_000 + 3_723_004;
+        }
+        assert_eq!(__rt_weekday(first), 1);
+    }
+
+    #[test]
+    fn impossible_dates_and_extra_text_are_refused() {
+        for (text, pattern) in [
+            ("2023-02-29", "YYYY-MM-DD"),
+            ("2026-13-01", "YYYY-MM-DD"),
+            ("2026-04-31", "YYYY-MM-DD"),
+            ("2026-01-01x", "YYYY-MM-DD"),
+            ("2026-1-01", "YYYY-MM-DD"),
+            ("24:00", "hh:mm"),
+            ("+026-01-01", "YYYY-MM-DD"),
+        ] {
+            assert_eq!(__rt_parse_time(text, pattern), None, "{text}");
+        }
+        assert!(__rt_parse_time("2024-02-29", "YYYY-MM-DD").is_some());
+        assert!(__rt_parse_time("2000-02-29", "YYYY-MM-DD").is_some());
+        assert!(__rt_parse_time("1900-02-29", "YYYY-MM-DD").is_none());
+    }
+}
+
+#[cfg(test)]
+mod dec_tests {
+    use super::dec::*;
+
+    /// A small deterministic generator: the same values on every run.
+    fn values() -> Vec<i128> {
+        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut out = vec![
+            0, 1, -1, 500_000, -500_000, 1_500_000, 2_500_000, -2_500_000,
+        ];
+        for _ in 0..4000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let magnitude = (x % 1_000_000_000_000) as i128;
+            out.push(if x & 1 == 0 { magnitude } else { -magnitude });
+        }
+        out
+    }
+
+    /// Exact `n / d` rounded half to even, for a reference that cannot overflow.
+    fn reference_round(n: i128, d: i128) -> i128 {
+        let (q, r) = (n.div_euclid(d), n.rem_euclid(d));
+        if 2 * r > d || (2 * r == d && q % 2 != 0) {
+            q + 1
+        } else {
+            q
+        }
+    }
+
+    #[test]
+    fn multiplication_and_division_round_half_to_even() {
+        let vs = values();
+        for pair in vs.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            assert_eq!(
+                __rt_dec_mul(a, b),
+                Some(reference_round(a * b, __RT_DEC_SCALE)),
+                "{a} * {b}"
+            );
+            if b != 0 {
+                let (n, d) = if b < 0 { (-a, -b) } else { (a, b) };
+                assert_eq!(
+                    __rt_dec_div(a, b),
+                    Some(reference_round(n * __RT_DEC_SCALE, d)),
+                    "{a} / {b}"
+                );
+            }
+            assert_eq!(__rt_dec_parse(&__rt_dec_to_str(a)), Some(a));
+        }
+    }
+
+    #[test]
+    fn known_values() {
+        let d = |s: &str| __rt_dec_parse(s).unwrap();
+        assert_eq!(__rt_dec_add(d("0.1"), d("0.2")), Some(d("0.3")));
+        assert_eq!(__rt_dec_to_str(d("-0.000001")), "-0.000001");
+        assert_eq!(__rt_dec_format(d("2.675"), 2), "2.68");
+        assert_eq!(__rt_dec_format(d("2.665"), 2), "2.66");
+        assert_eq!(__rt_dec_format(d("-2.5"), 0), "-2");
+        assert_eq!(__rt_dec_format(d("-3.5"), 0), "-4");
+        assert_eq!(__rt_dec_div(d("1"), d("3")), Some(d("0.333333")));
+        assert_eq!(__rt_dec_div(d("2"), d("3")), Some(d("0.666667")));
+        assert_eq!(__rt_dec_mul(d("100000000000000000000"), d("2")), None);
+        assert_eq!(
+            __rt_dec_mul(d("100000000000000000000"), d("1")),
+            Some(d("100000000000000000000"))
+        );
+        for bad in [
+            "",
+            "-",
+            ".5",
+            "5.",
+            "1e3",
+            "+1",
+            "1.1234567",
+            " 1",
+            "1,5",
+            "--1",
+        ] {
+            assert_eq!(__rt_dec_parse(bad), None, "{bad:?}");
+        }
     }
 }

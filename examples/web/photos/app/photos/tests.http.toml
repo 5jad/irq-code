@@ -61,7 +61,7 @@ expect = { status = 401 }
 [[case]]
 name = "Ada uploads a photo"
 request = { method = "POST", path = "/photos", token = "{ada}", body = { title = "Sunset" }, files = { file = "tests/fixtures/sunset.png" } }
-expect = { status = 200, body = { id = 1, title = "Sunset", name = "sunset.png", type = "image/png" } }
+expect = { status = 200, body = { id = 1, title = "Sunset", name = "sunset.png", type = "image/png" }, mails = [{ to = "ada@example.com", subject = "Photo received", text = "\"Sunset\" is saved" }] }
 save = { file = "file" }
 
 [[case]]
@@ -82,7 +82,7 @@ expect = { status = 415, body = { error = "UnsupportedFileType" } }
 [[case]]
 name = "a photo needs a title"
 request = { method = "POST", path = "/photos", token = "{ada}", body = { title = "" }, files = { file = "tests/fixtures/sunset.png" } }
-expect = { status = 400, body = { error = "InvalidTitle" } }
+expect = { status = 400, body = { error = "InvalidTitle" }, mails = [] }
 
 [[case]]
 name = "and a file"
@@ -103,6 +103,11 @@ expect = { status = 200, body = [{ id = 1, title = "Sunset" }] }
 name = "Bob has none"
 request = { method = "GET", path = "/photos", token = "{bob}" }
 expect = { status = 200, body = [] }
+
+[[case]]
+name = "the daily report tells each user their count"
+job = "report"
+expect = { status = 200, mails = [{ to = "ada@example.com", subject = "Your photos", text = "You keep 1 photo(s)." }, { to = "bob@example.com", subject = "Your photos", text = "You keep 0 photo(s)." }] }
 
 [[case]]
 name = "Bob cannot delete Ada's photo"

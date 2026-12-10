@@ -1,0 +1,21 @@
+mod second_largest
+
+pub fn second_largest(xs: list<i64>) -> i64 | err(NotEnough)
+  body:
+    let mut has_first: bool = false
+    let mut has_second: bool = false
+    let mut first: i64 = 0
+    let mut second: i64 = 0
+    for x in xs:
+      if not has_first or x > first:
+        if has_first:
+          second = first
+          has_second = true
+        first = x
+        has_first = true
+      else if x != first and (not has_second or x > second):
+        second = x
+        has_second = true
+    if not has_second:
+      return err(NotEnough)
+    return ok(second)

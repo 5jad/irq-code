@@ -1,0 +1,13 @@
+mod zip_sum
+
+pub fn zip_sum(a: list<i64>, b: list<i64>) -> list<i64> | err(LengthMismatch, Overflow)
+  body:
+    if len(a) != len(b):
+      return err(LengthMismatch)
+    let mut out: list<i64> = []
+    let mut i: u64 = 0
+    while i < len(a) and i < len(b):
+      let total: i64 = try checked_add(get(a, i), get(b, i))
+      out = push(out, total)
+      i = i + 1
+    return ok(out)

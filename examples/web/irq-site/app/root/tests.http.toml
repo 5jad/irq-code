@@ -1,0 +1,41 @@
+# The public pages and the contact form. These cases share one fresh database.
+
+[[case]]
+name = "the home page"
+request = { method = "GET", path = "/" }
+expect = { status = 200 }
+
+[[case]]
+name = "services"
+request = { method = "GET", path = "/services" }
+expect = { status = 200 }
+
+[[case]]
+name = "about"
+request = { method = "GET", path = "/about" }
+expect = { status = 200 }
+
+[[case]]
+name = "the contact form"
+request = { method = "GET", path = "/contact" }
+expect = { status = 200 }
+
+[[case]]
+name = "after sending, and after a mistake"
+request = { method = "GET", path = "/contact?sent=true&error=email" }
+expect = { status = 200 }
+
+[[case]]
+name = "a message is kept (no inbox set here, so no mail)"
+request = { method = "POST", path = "/contact", content_type = "application/x-www-form-urlencoded", body = "name=Ali&email=ali%40example.iq&phone=&message=%D9%85%D8%B1%D8%AD%D8%A8%D8%A7" }
+expect = { status = 303, mails = [] }
+
+[[case]]
+name = "a name is needed"
+request = { method = "POST", path = "/contact", content_type = "application/x-www-form-urlencoded", body = "name=&email=ali%40example.iq&message=hi" }
+expect = { status = 303 }
+
+[[case]]
+name = "an unknown field is refused"
+request = { method = "POST", path = "/contact", content_type = "application/x-www-form-urlencoded", body = "name=Ali&email=a%40b.iq&message=hi&admin=1" }
+expect = { status = 400, body = { error = "InvalidData", field = "admin" } }

@@ -40,7 +40,7 @@ expect = { status = 200, body = { id = { value = 1 }, title = "buy tea", done = 
 [[case]]
 name = "an empty title is refused"
 request = { method = "POST", path = "/tasks", token = "{ada}", body = { title = "" } }
-expect = { status = 400, body = { error = "InvalidTitle" } }
+expect = { status = 400, body = { error = "InvalidTitle", message = "a title cannot be empty" } }
 
 [[case]]
 name = "a task can be read back"
@@ -80,7 +80,7 @@ expect = { status = 200, body = [{ title = "a" }, { title = "b" }] }
 [[case]]
 name = "one bad title in bulk saves nothing"
 request = { method = "POST", path = "/tasks/bulk", token = "{bob}", body = { titles = ["c", ""] } }
-expect = { status = 400, body = { error = "InvalidTitle" } }
+expect = { status = 400, body = { error = "InvalidTitle", message = "a title cannot be empty" } }
 
 [[case]]
 name = "so only the first bulk is there"

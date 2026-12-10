@@ -37,6 +37,8 @@ pub enum Type {
     Html,
     /// A route's answer that sends the browser to another page.
     Redirect,
+    /// An exact decimal, in millionths (`dec`).
+    Dec,
     /// A file sent with a form, for this request only (stored as a handle).
     Upload,
     /// A route's answer that sends a stored upload (stored as its id).
@@ -56,10 +58,11 @@ impl Type {
             "Html" => Ok(Self::Html),
             "Redirect" => Ok(Self::Redirect),
             "Upload" => Ok(Self::Upload),
+            "dec" => Ok(Self::Dec),
             "Download" => Ok(Self::Download),
             "Dir" => Ok(Self::Dir),
             "Stdout" | "Stderr" | "Stdin" | "Env" | "Clock" | "Db" | "CurrentUser" | "Secrets"
-            | "Http" | "Uploads" => Ok(Self::Cap(name.to_owned())),
+            | "Http" | "Uploads" | "Mail" => Ok(Self::Cap(name.to_owned())),
             other if irq_ast::map_types(other).is_some() => {
                 let (key, value) = irq_ast::map_types(other).unwrap_or_default();
                 Ok(Self::Map(
@@ -170,8 +173,9 @@ impl Function {
 /// The value carried by `return err(...)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ErrorValue {
-    /// A declared tag such as `NotFound`.
-    Tag(String),
+    /// A declared tag such as `NotFound`, with the `str` message of
+    /// `err(NotFound, message)` if one is given.
+    Tag(String, Option<Expression>),
     /// A local bound by an `err(name)` match arm, re-raised as-is.
     Binding(String),
 }
@@ -242,6 +246,8 @@ pub struct Expression {
 pub enum ExpressionKind {
     Unit,
     Integer(i128),
+    /// A `dec` literal, in millionths.
+    Decimal(i128),
     Boolean(bool),
     String(String),
     Local(String),
@@ -621,10 +627,16 @@ fn lower_block(
             ast::Statement::Return(ast::Expression::Ok(value)) => Ok(Statement::ReturnOk(
                 lower_expr(value, Some(return_type), locals, signatures)?,
             )),
-            ast::Statement::Return(ast::Expression::Err(name)) => {
+            ast::Statement::Return(ast::Expression::Err(name, message)) => {
                 Ok(Statement::ReturnErr(match locals.get(name) {
                     Some((Type::Error, _)) => ErrorValue::Binding(name.clone()),
-                    _ => ErrorValue::Tag(name.clone()),
+                    _ => ErrorValue::Tag(
+                        name.clone(),
+                        message
+                            .as_ref()
+                            .map(|m| lower_expr(m, Some(&Type::Str), locals, signatures))
+                            .transpose()?,
+                    ),
                 }))
             }
             ast::Statement::Return(value) => Ok(Statement::Return(lower_expr(
@@ -657,7 +669,7 @@ fn lower_block(
                 let scrutinee = lower_expr(scrutinee, None, locals, signatures)?;
                 let enum_name = match &scrutinee.ty {
                     Type::Enum(name) => Some(name.clone()),
-                    Type::Opt(_) => None,
+                    Type::Opt(_) | Type::Error => None,
                     _ => return Err(LowerError("`match` on a non-enum value".into())),
                 };
                 let arms = arms
@@ -747,6 +759,7 @@ fn lower_expr(
             hint.cloned().unwrap_or(Type::I32),
             ExpressionKind::Integer(*value),
         ),
+        E::Decimal(value) => (Type::Dec, ExpressionKind::Decimal(*value)),
         E::Boolean(value) => (Type::Bool, ExpressionKind::Boolean(*value)),
         E::String(value) => (Type::Str, ExpressionKind::String(value.clone())),
         E::Name(name) => (
@@ -797,7 +810,7 @@ fn lower_expr(
             Some(ty @ Type::Opt(_)) => (ty.clone(), ExpressionKind::None),
             _ => return Err(LowerError("`none` without an optional type".into())),
         },
-        E::Ok(_) | E::Err(_) => {
+        E::Ok(_) | E::Err(..) => {
             return Err(LowerError(
                 "`ok`/`err` are only valid directly after `return`".into(),
             ));
@@ -892,13 +905,38 @@ fn lower_expr(
                 && !matches!(callee.as_str(), "get" | "set");
             let lower =
                 |e: &ast::Expression, h: Option<&Type>| lower_expr(e, h, locals, signatures);
+            // `min(4, n)`: a literal takes the type of the other side (or the context).
+            if matches!(callee.as_str(), "min" | "max") {
+                let (a, b) = (&arguments[0], &arguments[1]);
+                let (la, lb) = if is_const_expr(a) && !is_const_expr(b) {
+                    let lb = lower(b, hint)?;
+                    (lower(a, Some(&lb.ty))?, lb)
+                } else {
+                    let la = lower(a, hint)?;
+                    let lb = lower(b, Some(&la.ty))?;
+                    (la, lb)
+                };
+                return Ok(Expression {
+                    ty: la.ty.clone(),
+                    kind: ExpressionKind::Intrinsic {
+                        name: callee.clone(),
+                        args: vec![la, lb],
+                        fallible: false,
+                    },
+                });
+            }
             let first = match callee.as_str() {
                 "char_at" | "code_at" | "slice" | "parse_i64" | "split" | "decode_json"
-                | "hash_password" | "verify_password" | "text" | "trusted_html" | "page"
-                | "element" | "redirect" | "sign_in" | "sign_out" | "stylesheet" | "script" => {
-                    lower(&arguments[0], Some(&Type::Str))?
-                }
+                | "contains" | "starts_with" | "ends_with" | "index_of" | "replace" | "trim"
+                | "upper" | "lower" | "parse_time" | "hash_password" | "verify_password"
+                | "text" | "trusted_html" | "page" | "element" | "redirect" | "sign_in"
+                | "sign_out" | "stylesheet" | "script" => lower(&arguments[0], Some(&Type::Str))?,
                 "fragment" => lower(&arguments[0], Some(&Type::List(Box::new(Type::Html))))?,
+                "join" => lower(&arguments[0], Some(&Type::List(Box::new(Type::Str))))?,
+                "sort" | "reverse" | "abs" => lower(&arguments[0], hint)?,
+                "format_time" | "weekday" => lower(&arguments[0], Some(&Type::I64))?,
+                "int_part" | "round_dec" | "format_dec" => lower(&arguments[0], Some(&Type::Dec))?,
+                "parse_dec" => lower(&arguments[0], Some(&Type::Str))?,
                 _ => lower(&arguments[0], None)?,
             };
             let elem = match &first.ty {
@@ -921,10 +959,18 @@ fn lower_expr(
                     ("sign_in", 1) => Some(Type::Str),
                     ("save_upload", 1) => Some(Type::Upload),
                     ("download" | "delete_upload", 1) => Some(Type::Str),
+                    ("send_mail", _) => Some(Type::Str),
                     ("element", 2) | ("page", 1) => Some(Type::List(Box::new(Type::Html))),
                     ("start_session", 2) => Some(Type::List(Box::new(Type::Str))),
                     ("put", 2) => map_value.clone(),
+                    ("min" | "max", 1) => Some(first.ty.clone()),
+                    ("round_dec" | "format_dec", 1) => Some(Type::U32),
                     ("split", _)
+                    | (
+                        "contains" | "starts_with" | "ends_with" | "index_of" | "replace" | "join",
+                        _,
+                    )
+                    | ("format_time" | "parse_time", _)
                     | ("read_text", _)
                     | ("write_text", _)
                     | ("list_dir", _)
@@ -937,7 +983,9 @@ fn lower_expr(
             let ty = match callee.as_str() {
                 "len" => Type::U64,
                 "get" => elem.ok_or_else(|| LowerError("`get` needs a list".into()))?,
-                "push" | "set" | "put" | "remove" => first.ty.clone(),
+                "push" | "set" | "put" | "remove" | "sort" | "reverse" | "min" | "max" | "abs" => {
+                    first.ty.clone()
+                }
                 "decode_json" => hint
                     .cloned()
                     .ok_or_else(|| LowerError("`decode_json` without a target type".into()))?,
@@ -954,7 +1002,7 @@ fn lower_expr(
                 "upload_name" | "upload_type" | "save_upload" => Type::Str,
                 "upload_size" => Type::U64,
                 "download" => Type::Download,
-                "delete_upload" => Type::Unit,
+                "delete_upload" | "send_mail" => Type::Unit,
                 "redirect" | "sign_in" | "sign_out" => Type::Redirect,
                 "lookup" => Type::Opt(Box::new(
                     map_value.ok_or_else(|| LowerError("`lookup` needs a map".into()))?,
@@ -968,6 +1016,13 @@ fn lower_expr(
                 "code_at" => Type::U32,
                 "parse_i64" => Type::I64,
                 "split" | "list_dir" => Type::List(Box::new(Type::Str)),
+                "contains" | "starts_with" | "ends_with" => Type::Bool,
+                "index_of" => Type::Opt(Box::new(Type::U64)),
+                "replace" | "trim" | "upper" | "lower" | "join" | "format_time" => Type::Str,
+                "parse_time" | "int_part" => Type::I64,
+                "weekday" => Type::U32,
+                "to_dec" | "parse_dec" | "round_dec" => Type::Dec,
+                "format_dec" | "error_message" => Type::Str,
                 "write_text" => Type::Unit,
                 "path_exists" => Type::Bool,
                 "subdir" => Type::Dir,
@@ -1128,6 +1183,7 @@ fn type_name(ty: &Type) -> &'static str {
         Type::Html => "Html",
         Type::Redirect => "Redirect",
         Type::Upload => "Upload",
+        Type::Dec => "dec",
         Type::Download => "Download",
         Type::Error => "error",
         Type::List(_) => "list",
@@ -1142,7 +1198,7 @@ fn type_name(ty: &Type) -> &'static str {
 
 fn is_const_expr(expr: &ast::Expression) -> bool {
     match expr {
-        ast::Expression::Integer(_) => true,
+        ast::Expression::Integer(_) | ast::Expression::Decimal(_) => true,
         ast::Expression::Unary {
             op: UnaryOp::Negate,
             value,
@@ -1173,6 +1229,7 @@ fn expression_type(
     match expr {
         ast::Expression::Unit => Ok(Type::Unit),
         ast::Expression::Integer(_) => Ok(Type::I32),
+        ast::Expression::Decimal(_) => Ok(Type::Dec),
         ast::Expression::Boolean(_) => Ok(Type::Bool),
         ast::Expression::String(_) => Ok(Type::Str),
         ast::Expression::Name(name) => locals
@@ -1202,6 +1259,13 @@ fn expression_type(
                 "code_at" => Type::U32,
                 "parse_i64" => Type::I64,
                 "split" | "list_dir" => Type::List(Box::new(Type::Str)),
+                "contains" | "starts_with" | "ends_with" => Type::Bool,
+                "index_of" => Type::Opt(Box::new(Type::U64)),
+                "replace" | "trim" | "upper" | "lower" | "join" | "format_time" => Type::Str,
+                "parse_time" | "int_part" => Type::I64,
+                "weekday" => Type::U32,
+                "to_dec" | "parse_dec" | "round_dec" => Type::Dec,
+                "format_dec" | "error_message" => Type::Str,
                 "write_text" => Type::Unit,
                 "path_exists" => Type::Bool,
                 "subdir" => Type::Dir,
@@ -1209,7 +1273,7 @@ fn expression_type(
                     Type::List(elem) => *elem,
                     _ => return Err(LowerError("`get` needs a list".into())),
                 },
-                "push" | "set" | "put" | "remove" => {
+                "push" | "set" | "put" | "remove" | "sort" | "reverse" | "min" | "max" | "abs" => {
                     expression_type(&arguments[0], locals, signatures)?
                 }
                 "has" => Type::Bool,
@@ -1224,7 +1288,7 @@ fn expression_type(
                 "upload_name" | "upload_type" | "save_upload" => Type::Str,
                 "upload_size" => Type::U64,
                 "download" => Type::Download,
-                "delete_upload" => Type::Unit,
+                "delete_upload" | "send_mail" => Type::Unit,
                 "redirect" | "sign_in" | "sign_out" => Type::Redirect,
                 "lookup" | "keys" | "values" => {
                     match expression_type(&arguments[0], locals, signatures)? {
@@ -1268,7 +1332,7 @@ fn expression_type(
             None => Err(LowerError("untyped empty map".into())),
         },
         ast::Expression::Ok(inner) => expression_type(inner, locals, signatures),
-        ast::Expression::Err(_) => Ok(Type::Error),
+        ast::Expression::Err(..) => Ok(Type::Error),
         ast::Expression::Unary { op, value } => {
             if *op == UnaryOp::Not {
                 Ok(Type::Bool)
@@ -1304,6 +1368,7 @@ pub fn visit_expressions<'f>(function: &'f Function, visit: &mut dyn FnMut(&'f E
         match &e.kind {
             ExpressionKind::Unit
             | ExpressionKind::Integer(_)
+            | ExpressionKind::Decimal(_)
             | ExpressionKind::Boolean(_)
             | ExpressionKind::String(_)
             | ExpressionKind::Local(_)
@@ -1348,7 +1413,8 @@ pub fn visit_expressions<'f>(function: &'f Function, visit: &mut dyn FnMut(&'f E
                 | Statement::SetField { value, .. }
                 | Statement::Return(value)
                 | Statement::ReturnOk(value)
-                | Statement::Expr(value) => expr(value, visit),
+                | Statement::Expr(value)
+                | Statement::ReturnErr(ErrorValue::Tag(_, Some(value))) => expr(value, visit),
                 Statement::ReturnErr(_) | Statement::Break | Statement::Continue => {}
                 Statement::Match {
                     scrutinee,
@@ -1400,6 +1466,7 @@ pub fn callees(function: &Function) -> Vec<String> {
         match &e.kind {
             ExpressionKind::Unit
             | ExpressionKind::Integer(_)
+            | ExpressionKind::Decimal(_)
             | ExpressionKind::Boolean(_)
             | ExpressionKind::String(_)
             | ExpressionKind::Local(_)
@@ -1449,7 +1516,8 @@ pub fn callees(function: &Function) -> Vec<String> {
                 | Statement::SetField { value, .. }
                 | Statement::Return(value)
                 | Statement::ReturnOk(value)
-                | Statement::Expr(value) => expr(value, out),
+                | Statement::Expr(value)
+                | Statement::ReturnErr(ErrorValue::Tag(_, Some(value))) => expr(value, out),
                 Statement::ReturnErr(_) | Statement::Break | Statement::Continue => {}
                 Statement::Match {
                     scrutinee,

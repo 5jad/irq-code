@@ -1,0 +1,17 @@
+mod to_roman
+
+pub fn to_roman(n: u32) -> str | err(OutOfRange)
+  body:
+    if n < 1 or n > 3999:
+      return err(OutOfRange)
+    let values: list<u32> = [1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1]
+    let letters: list<str> = ["M", "CM", "D", "CD", "C", "XC", "L", "XL", "X", "IX", "V", "IV", "I"]
+    let mut rest: u32 = n
+    let mut out: str = ""
+    let mut i: u64 = 0
+    while i < len(values) and i < len(letters):
+      while rest >= get(values, i):
+        out = out + get(letters, i)
+        rest = rest - get(values, i)
+      i = i + 1
+    return ok(out)

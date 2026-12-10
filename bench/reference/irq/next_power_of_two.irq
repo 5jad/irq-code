@@ -1,0 +1,8 @@
+mod next_power_of_two
+
+pub fn next_power_of_two(n: u64) -> u64 | err(Overflow)
+  body:
+    let mut p: u64 = 1
+    while p < n:
+      p = try checked_mul(p, 2)
+    return ok(p)

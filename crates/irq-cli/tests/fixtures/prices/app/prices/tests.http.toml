@@ -1,0 +1,24 @@
+[[case]]
+name = "a price from JSON keeps its decimals"
+request = { method = "POST", path = "/prices", body = { name = "tea", price = 2.75 } }
+expect = { status = 200, body = { id = 1, name = "tea", price = 2.75 } }
+
+[[case]]
+name = "a price from a form"
+request = { method = "POST", path = "/prices", content_type = "application/x-www-form-urlencoded", body = "name=cake&price=12.50" }
+expect = { status = 200, body = { id = 2, name = "cake", price = 12.5 } }
+
+[[case]]
+name = "a bad decimal is refused"
+request = { method = "POST", path = "/prices", content_type = "application/x-www-form-urlencoded", body = "name=x&price=1.2.3" }
+expect = { status = 400, body = { error = "InvalidData", field = "price" } }
+
+[[case]]
+name = "the query filters exactly"
+request = { method = "GET", path = "/prices?under=2.75" }
+expect = { status = 200, body = [{ id = 1, name = "tea", price = 2.75 }] }
+
+[[case]]
+name = "everything"
+request = { method = "GET", path = "/prices" }
+expect = { status = 200, body = [{ id = 1, name = "tea", price = 2.75 }, { id = 2, name = "cake", price = 12.5 }] }

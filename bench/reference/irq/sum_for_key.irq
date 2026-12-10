@@ -1,0 +1,46 @@
+mod sum_for_key
+
+fn digits_only(s: str) -> bool
+  body:
+    if s == "":
+      return false
+    for c in split(s, ""):
+      if c < "0" or c > "9":
+        return false
+    return true
+
+pub fn sum_for_key(s: str, key: str) -> i64 | err(InvalidFormat, Overflow)
+  body:
+    if s == "":
+      return ok(0)
+    let mut total: i64 = 0
+    for entry in split(s, ";"):
+      # Exactly one `=`: a name, then a value.
+      let parts: list<str> = split(entry, "=")
+      if len(parts) != 2:
+        return err(InvalidFormat)
+      let mut first: str = ""
+      let mut value: str = ""
+      let mut i: u64 = 0
+      for part in parts:
+        if i == 0:
+          first = part
+        else:
+          value = part
+        i = i + 1
+      let mut body_digits: str = value
+      if starts_with(value, "-"):
+        body_digits = replace(value, "-", "")
+        if len(body_digits) + 1 != len(value):
+          return err(InvalidFormat)
+      if first == "" or not digits_only(body_digits):
+        return err(InvalidFormat)
+      let mut v: i64 = 0
+      match parse_i64(value):
+        ok(parsed):
+          v = parsed
+        err(e):
+          return err(Overflow)
+      if first == key:
+        total = try checked_add(total, v)
+    return ok(total)

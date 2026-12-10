@@ -6,3 +6,15 @@ name = "photos"
 dir = "data/uploads"
 max_bytes = 5242880
 types = ["image/png", "image/jpeg", "image/gif", "image/webp"]
+
+[mail]
+# Mail waits in data/outbox. Set `smtp` (and the two secrets) to send it:
+#   smtp = "smtp.example.com:465"
+#   user_secret = "SMTP_USER"
+#   password_secret = "SMTP_PASSWORD"
+from = "Photos <noreply@photos.example>"
+
+[jobs.report]
+# Every day, each user gets the number of photos they keep.
+run = "photos.report"
+every = "1d"

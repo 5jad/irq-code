@@ -1,0 +1,24 @@
+mod find_peak
+
+pub fn find_peak(xs: list<i64>) -> u64 | err(NotFound)
+  body:
+    let n: u64 = len(xs)
+    let mut i: u64 = 0
+    for x in xs:
+      let mut peak: bool = true
+      if i > 0:
+        match get(xs, i - 1):
+          ok(left):
+            peak = x > left
+          err(e):
+            peak = false
+      if peak and i + 1 < n:
+        match get(xs, i + 1):
+          ok(right):
+            peak = x > right
+          err(e):
+            peak = false
+      if peak:
+        return ok(i)
+      i = i + 1
+    return err(NotFound)

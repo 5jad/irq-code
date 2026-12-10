@@ -1,0 +1,118 @@
+/* IRQ Digital Technologies: the colours of the logo on black. */
+:root {
+  --black: #000000;
+  --panel: #111111;
+  --line: #242322;
+  --ink: #f4e1ca;
+  --muted: #b9a993;
+  --accent: #b5533a;
+  --accent-bright: #d8673f;
+  --radius: 14px;
+}
+* { box-sizing: border-box; }
+html { background: var(--black); }
+body {
+  margin: 0;
+  color: var(--ink);
+  background: var(--black);
+  font: 17px/1.75 system-ui, "Segoe UI", Tahoma, "Noto Sans Arabic", sans-serif;
+}
+a { color: var(--accent-bright); }
+.site { direction: rtl; min-height: 100vh; display: flex; flex-direction: column; }
+
+/* Header */
+.top {
+  display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+  padding: 0.9rem clamp(1rem, 4vw, 3rem);
+  border-bottom: 1px solid var(--line);
+  position: sticky; top: 0; background: rgba(0, 0, 0, 0.92); z-index: 2; flex-wrap: wrap;
+}
+.brand { display: flex; align-items: center; gap: 0.7rem; color: var(--ink); text-decoration: none; }
+.brand img { width: 34px; height: auto; }
+.brand strong { font-size: 1.35rem; letter-spacing: 0.12em; }
+.brand span { color: var(--muted); font-size: 0.8rem; letter-spacing: 0.08em; }
+.nav { display: flex; gap: 0.3rem; flex-wrap: wrap; }
+.nav a {
+  color: var(--muted); text-decoration: none; padding: 0.35rem 0.8rem; border-radius: 999px;
+}
+.nav a:hover { color: var(--ink); background: var(--panel); }
+.nav a[aria-current="page"] { color: var(--ink); background: var(--line); }
+
+main { flex: 1; width: min(1100px, 100%); margin: 0 auto; padding: 0 clamp(1rem, 4vw, 2rem) 4rem; }
+
+/* Home */
+.hero { text-align: center; padding: 3rem 0 2rem; }
+.hero img { width: min(760px, 100%); height: auto; display: block; margin: 0 auto; }
+.hero h1 { font-size: clamp(1.8rem, 4.5vw, 3rem); line-height: 1.3; margin: 1.5rem 0 0.5rem; }
+.hero p { color: var(--muted); max-width: 46rem; margin: 0 auto 1.8rem; font-size: 1.1rem; }
+.actions { display: flex; gap: 0.8rem; justify-content: center; flex-wrap: wrap; }
+.button {
+  display: inline-block; text-decoration: none; padding: 0.7rem 1.5rem; border-radius: 999px;
+  border: 1px solid var(--accent); color: var(--ink); background: transparent; font: inherit; cursor: pointer;
+}
+.button.primary { background: var(--accent); }
+.button:hover { background: var(--accent-bright); border-color: var(--accent-bright); }
+
+section { padding: 2.5rem 0 0.5rem; }
+h2 { font-size: 1.6rem; margin: 0 0 1.2rem; }
+h2::before {
+  content: ""; display: inline-block; width: 0.9rem; height: 0.9rem; margin-inline-end: 0.6rem;
+  background: var(--accent); clip-path: polygon(100% 50%, 0 0, 0 100%);
+  transform: scaleX(-1);
+}
+.lead { color: var(--muted); max-width: 48rem; }
+
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 1rem; }
+.card {
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 1.4rem 1.4rem 1rem;
+}
+.card h3 { margin: 0 0 0.4rem; font-size: 1.15rem; }
+.card p { margin: 0; color: var(--muted); }
+.card ul { margin: 0.6rem 0 0; padding-inline-start: 1.2rem; color: var(--muted); }
+
+.steps { counter-reset: step; list-style: none; padding: 0; display: grid; gap: 0.8rem; }
+.steps li { counter-increment: step; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 1rem 1.2rem; }
+.steps li::before { content: counter(step); color: var(--accent-bright); font-weight: 700; margin-inline-end: 0.7rem; }
+
+/* Forms */
+form.contact { display: grid; gap: 1rem; max-width: 40rem; }
+label { display: grid; gap: 0.3rem; color: var(--muted); }
+input, textarea {
+  font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line);
+  border-radius: 10px; padding: 0.65rem 0.8rem; width: 100%;
+}
+input:focus, textarea:focus, .button:focus-visible, .nav a:focus-visible {
+  outline: 2px solid var(--accent-bright); outline-offset: 2px;
+}
+textarea { min-height: 9rem; resize: vertical; }
+.notice { border-radius: var(--radius); padding: 0.8rem 1rem; margin: 0 0 1rem; border: 1px solid; }
+.notice.ok { border-color: #3d6b4a; background: #0f1d14; }
+.notice.error { border-color: var(--accent); background: #22110c; }
+
+/* Admin */
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: start; padding: 0.6rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+td.text { white-space: pre-wrap; }
+.done { color: var(--muted); }
+form.inline { display: inline; }
+
+.table-wrap { overflow-x: auto; }
+
+/* Small screens: the menu is one row under the logo. */
+@media (max-width: 640px) {
+  body { font-size: 16px; }
+  .top { padding: 0.7rem 1rem; gap: 0.5rem; }
+  .brand span { display: none; }
+  .nav { width: 100%; flex-wrap: nowrap; overflow-x: auto; gap: 0.2rem; }
+  .nav a { white-space: nowrap; padding: 0.3rem 0.7rem; }
+  .hero { padding-top: 1.5rem; }
+}
+
+/* Footer */
+.bottom {
+  border-top: 1px solid var(--line); color: var(--muted); font-size: 0.9rem;
+  padding: 1.5rem clamp(1rem, 4vw, 3rem); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 0.5rem;
+}
+.bottom span[dir="ltr"] { letter-spacing: 0.15em; }

@@ -1,0 +1,9 @@
+use shared
+
+# GET /about
+pub fn get() -> Html
+  auth: none
+  body:
+    let who: Html = element("p", {"class": "lead"}, [text("IRQ للتقنيات الرقمية شركة عراقية تبني البرمجيات والحلول الرقمية. نؤمن أن التقنية الجيدة هي التي تعمل بهدوء: آمنة، مفهومة، وسهلة التطوير مع نمو عملك.")])
+    let values: Html = element("div", {"class": "cards"}, [shared.card("الوضوح", "نشرح ما نبنيه ولماذا، بلغة يفهمها صاحب المشروع لا المبرمج فقط."), shared.card("الجودة", "كل نظام نسلمه مختبر وموثق، والأخطاء الشائعة ممنوعة من الأساس."), shared.card("الشراكة", "نبقى مع عملائنا بعد الإطلاق، ونطور معهم ما يحتاجونه.")])
+    return shared.frame("من نحن", "/about", [shared.section("من نحن", [who]), shared.section("قيمنا", [values])])

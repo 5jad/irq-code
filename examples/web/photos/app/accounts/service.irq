@@ -45,3 +45,9 @@ pub fn account(db: Db, id: i64) -> Account | err(NotFound, DbError)
   body:
     let found: Account = try query_one(db, "SELECT id, email FROM accounts WHERE id = ?", [id])
     return ok(found)
+
+pub fn everyone(db: Db) -> list<Account> | err(DbError)
+  reads: db
+  body:
+    let found: list<Account> = try query(db, "SELECT id, email FROM accounts ORDER BY id", [])
+    return ok(found)

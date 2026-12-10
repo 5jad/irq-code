@@ -1,0 +1,16 @@
+mod longest_increasing_run
+
+pub fn longest_increasing_run(xs: list<i64>) -> u64
+  body:
+    let mut best: u64 = 0
+    let mut run: u64 = 0
+    let mut previous: i64 = 0
+    for x in xs:
+      if run > 0 and x > previous:
+        run = run + 1
+      else:
+        run = 1
+      if run > best:
+        best = run
+      previous = x
+    return best

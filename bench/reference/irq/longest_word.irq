@@ -1,0 +1,9 @@
+mod longest_word
+
+pub fn longest_word(s: str) -> str
+  body:
+    let mut best: str = ""
+    for word in split(s, " "):
+      if len(word) > len(best):
+        best = word
+    return best

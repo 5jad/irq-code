@@ -11,10 +11,11 @@ pub fn get(user: CurrentUser, db: Db) -> list<Photo> | err(DbError)
     return ok(found)
 
 # POST /photos: a form with `title` and `file` (multipart/form-data).
-pub fn post(payload: Payload, user: CurrentUser, uploads: Uploads, db: Db) -> Photo | err(InvalidTitle, DbError)
+pub fn post(payload: Payload, user: CurrentUser, uploads: Uploads, mail: Mail, db: Db) -> Photo | err(InvalidTitle, NotFound, InvalidMail, DbError)
   auth: user
-  writes: db, uploads
+  reads: db
+  writes: db, uploads, mail
   body:
     let t: str = try title(payload.title)
-    let created: Photo = try add(db, uploads, user_id(user), t, payload.file)
+    let created: Photo = try add(db, uploads, mail, user_id(user), t, payload.file)
     return ok(created)

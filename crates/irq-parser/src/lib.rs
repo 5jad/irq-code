@@ -3,6 +3,12 @@
 
 #![forbid(unsafe_code)]
 
+/// `dec` literals are read with the runtime's own parser.
+#[allow(dead_code, clippy::all)]
+mod dec {
+    include!("../../irq-codegen-rust/src/dec_runtime.rs");
+}
+
 use irq_ast::{BinaryOp, Expression, Module, UnaryOp};
 #[cfg(test)]
 use irq_ast::{Statement, Stmt};
@@ -33,6 +39,7 @@ pub fn parse_expression(source: &str) -> Result<Expression, ParseError> {
         tokens,
         pos: 0,
         depth: 0,
+        spans: Vec::new(),
     };
     let expr = p.expression(0)?;
     if !matches!(p.peek(), TokenKind::Eof | TokenKind::Newline) {
@@ -59,8 +66,16 @@ pub(crate) struct ExprParser<'a> {
     pub(crate) tokens: Vec<Token>,
     pub(crate) pos: usize,
     pub(crate) depth: usize,
+    /// Byte ranges of the expression nodes built so far, in post-order (children
+    /// before their parent, left to right), matching `irq_ast::post_order`.
+    pub(crate) spans: Vec<(usize, usize)>,
 }
 impl ExprParser<'_> {
+    /// Records a node that starts at byte `start` and ends at the last taken token.
+    fn mark(&mut self, start: usize) {
+        let end = self.tokens[self.pos.saturating_sub(1)].span.end;
+        self.spans.push((start, end));
+    }
     fn peek(&self) -> &TokenKind {
         &self.tokens[self.pos].kind
     }
@@ -97,11 +112,24 @@ impl ExprParser<'_> {
     }
 
     fn expression_inner(&mut self, min_bp: u8) -> Result<Expression, ParseError> {
+        let start = self.tokens[self.pos].span.start;
+        // A parenthesized expression is its inner node, already recorded.
+        let mut parenthesized = false;
         let mut lhs = match self.take() {
             TokenKind::Number(n) => Expression::Integer(
                 n.parse()
                     .map_err(|_| self.err("integer literal is out of range"))?,
             ),
+            TokenKind::Decimal(text) => {
+                let digits = text.split_once('.').map_or(0, |(_, p)| p.len());
+                if digits > 6 {
+                    return Err(self.err("a `dec` literal has at most 6 digits after the point"));
+                }
+                Expression::Decimal(
+                    dec::__rt_dec_parse(&text)
+                        .ok_or_else(|| self.err("`dec` literal is out of range (at most 10^20)"))?,
+                )
+            }
             TokenKind::Ident(ref n) if n == "true" => Expression::Boolean(true),
             TokenKind::Ident(ref n) if n == "false" => Expression::Boolean(false),
             TokenKind::String(value) => Expression::String(value),
@@ -135,10 +163,20 @@ impl ExprParser<'_> {
                     TokenKind::Ident(tag) if valid_ident(&tag) => tag,
                     _ => return Err(self.err("expected an error name inside `err(...)`")),
                 };
+                // `err(Name, message)`: a `str` that says what went wrong.
+                let message = if matches!(self.peek(), TokenKind::Comma) {
+                    let comma = self.tokens[self.pos].span;
+                    self.take();
+                    let next = self.tokens[self.pos].span;
+                    self.require_spaces(comma.end, next.start, "expected a space after `,`")?;
+                    Some(Box::new(self.expression(0)?))
+                } else {
+                    None
+                };
                 if !matches!(self.take(), TokenKind::RParen) {
-                    return Err(self.err("expected `)` after `err(Name`"));
+                    return Err(self.err("expected `)` after `err(Name` or `err(Name, message`"));
                 }
-                Expression::Err(tag)
+                Expression::Err(tag, message)
             }
             TokenKind::Ident(ref n) if is_reserved(n) => {
                 return Err(self.err(&format!("reserved word `{n}` cannot be used as a name")));
@@ -217,16 +255,21 @@ impl ExprParser<'_> {
                         return Err(self.err("the unit value is written `()`, without a space"));
                     }
                     self.take();
+                    self.mark(start);
                     return Ok(Expression::Unit);
                 }
                 let e = self.expression(0)?;
                 if !matches!(self.take(), TokenKind::RParen) {
                     return Err(self.err("expected `)`"));
                 }
+                parenthesized = true;
                 e
             }
             _ => return Err(self.err("expected expression")),
         };
+        if !parenthesized {
+            self.mark(start);
+        }
         let mut comparison_seen = false;
         loop {
             if matches!(self.peek(), TokenKind::Dot) {
@@ -238,10 +281,19 @@ impl ExprParser<'_> {
                     value: Box::new(lhs),
                     field,
                 };
+                self.mark(start);
                 continue;
             }
             if matches!(self.peek(), TokenKind::LParen) {
                 // `f(...)` or a qualified `module.f(...)`.
+                // The callee's `Name` (and `Field`) nodes become part of the call.
+                let consumed = if matches!(lhs, Expression::Field { .. }) {
+                    2
+                } else {
+                    1
+                };
+                let kept = self.spans.len().saturating_sub(consumed);
+                self.spans.truncate(kept);
                 let callee = match lhs {
                     Expression::Name(callee) => callee,
                     Expression::Field { value, field } => match *value {
@@ -313,6 +365,7 @@ impl ExprParser<'_> {
                         fields: named,
                     }
                 };
+                self.mark(start);
                 continue;
             }
             let (op, l, r) = match self.peek() {
@@ -370,6 +423,7 @@ impl ExprParser<'_> {
                 op,
                 right: Box::new(rhs),
             };
+            self.mark(start);
         }
         Ok(lhs)
     }
@@ -388,6 +442,7 @@ impl ExprParser<'_> {
     }
 }
 
+mod consts;
 mod format;
 #[cfg(test)]
 mod legacy;
@@ -468,6 +523,15 @@ pub(crate) fn valid_ident(s: &str) -> bool {
     matches!(c.next(), Some(x) if x.is_ascii_alphabetic() || x == '_')
         && c.all(|x| x.is_ascii_alphanumeric() || x == '_')
         && !is_reserved(s)
+}
+
+/// A struct or enum field name: any identifier, reserved words included
+/// (`body`, `type`, `match`), so JSON names fit. A field is only ever read after
+/// `.` or written before `:`, where no keyword can stand.
+pub(crate) fn valid_field_name(s: &str) -> bool {
+    let mut c = s.chars();
+    matches!(c.next(), Some(x) if x.is_ascii_alphabetic() || x == '_')
+        && c.all(|x| x.is_ascii_alphanumeric() || x == '_')
 }
 
 pub(crate) fn is_reserved(s: &str) -> bool {
@@ -820,6 +884,59 @@ mod tests {
     }
 
     #[test]
+    fn constants_become_calls_and_must_be_named_literals() {
+        let ok = "mod m\nuse geo\n\nconst MAX: i64 = -3\n\nfn f(x: i64) -> i64\n  requires: x < MAX\n  body:\n    return MAX + geo.LIMIT\n";
+        let module = parse(ok).unwrap();
+        let f = module.functions.iter().find(|f| f.name == "f").unwrap();
+        let call = |callee: &str| Expression::Call {
+            callee: callee.into(),
+            arguments: vec![],
+        };
+        assert_eq!(
+            f.body[0].kind,
+            Statement::Return(Expression::Binary {
+                left: Box::new(call("__const_MAX")),
+                op: BinaryOp::Add,
+                right: Box::new(call("geo.__const_LIMIT")),
+            })
+        );
+        assert!(
+            matches!(&f.requires, Expression::Binary { right, .. } if **right == call("__const_MAX"))
+        );
+        for (source, message) in [
+            ("const max: i64 = 1", "UPPER_SNAKE_CASE"),
+            ("const MAX: i64 = 1 + 1", "a literal"),
+            (
+                "const MAX: i64 = 1\nconst MAX: i64 = 2",
+                "duplicate constant",
+            ),
+            ("const MAX:i64 = 1", "const NAME: Type = value"),
+            (
+                "const MAX: i64 = 1\nfn g(MAX: i64) -> i64\n  body:\n    return 1",
+                "is a constant",
+            ),
+        ] {
+            let text = format!("mod m\n\n{source}\n\nfn f() -> i64\n  body:\n    return 1\n");
+            let errors = parse_all(&text).unwrap_err();
+            assert!(
+                errors.iter().any(|e| e.message.contains(message)),
+                "{source}: {errors:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn reserved_words_can_name_fields_but_not_variables() {
+        let fields = "mod m\n\nstruct M\n  type: str\n  body: str\n\nenum E\n  A(for: i64)\n\nfn f(m: M) -> str\n  body:\n    let mut n: M = M(type: m.type, body: \"x\")\n    n.body = m.body\n    return n.body\n";
+        assert!(parse(fields).is_ok(), "{:?}", parse(fields).err());
+        let variable =
+            "mod m\n\nfn f() -> str\n  body:\n    let body: str = \"x\"\n    return body\n";
+        assert!(parse(variable).is_err());
+        let parameter = "mod m\n\nfn f(for: str) -> str\n  body:\n    return for\n";
+        assert!(parse(parameter).is_err());
+    }
+
+    #[test]
     fn requires_module_function_and_signature_sections_at_canonical_indentation() {
         assert!(
             parse(&VALID.replace("mod demo", "  mod demo"))
@@ -1048,6 +1165,8 @@ mod differential {
             l.starts_with("use ")
                 || l.trim_end().ends_with(": fs")
                 || l.starts_with("enum ")
+                || l.starts_with("const ")
+                || l.starts_with("pub const ")
                 || l.starts_with("pub enum ")
                 || l.contains("opt<")
                 || l.contains("map<")
@@ -1196,6 +1315,7 @@ mod formatting {
             .map(|s| Stmt {
                 line: 0,
                 span: (0, 0),
+                expressions: Vec::new(),
                 kind: match &s.kind {
                     Statement::If {
                         condition,
@@ -1273,6 +1393,10 @@ mod formatting {
                 ..f.clone()
             })
             .collect();
+        for t in &mut m.tests {
+            t.line = 0;
+            t.body = strip(&t.body);
+        }
         m
     }
 
@@ -1321,7 +1445,7 @@ mod formatting {
     #[test]
     fn formats_spacing_variants_canonically() {
         let messy = "mod  m\n# note\nfn f(a: i32, b: list<i64>) -> i64 | err(E)\n  requires: a>0 and len(b)  >  0\n  body:\n    let   mut  x: list<i64>= [1, 2,  -3]\n    let y: i64 = - g( a ) * (2+-3)\n\n\n    x = push( x , -1 )\n    if not(a == 1)  or  -g(a)<0:\n      return ok(y)\n    return err( E )\nfn g(a: i32) -> i64\n  body:\n    return to_i64(a)\n";
-        let expected = "mod m\n# note\n\nfn f(a: i32, b: list<i64>) -> i64 | err(E)\n  requires: a > 0 and len(b) > 0\n  body:\n    let mut x: list<i64> = [1, 2, -3]\n    let y: i64 = -g(a) * (2 + -3)\n\n    x = push(x, -1)\n    if not (a == 1) or -g(a) < 0:\n      return ok(y)\n    return err(E)\n\nfn g(a: i32) -> i64\n  body:\n    return to_i64(a)\n";
+        let expected = "mod m\n\n# note\nfn f(a: i32, b: list<i64>) -> i64 | err(E)\n  requires: a > 0 and len(b) > 0\n  body:\n    let mut x: list<i64> = [1, 2, -3]\n    let y: i64 = -g(a) * (2 + -3)\n\n    x = push(x, -1)\n    if not (a == 1) or -g(a) < 0:\n      return ok(y)\n    return err(E)\n\nfn g(a: i32) -> i64\n  body:\n    return to_i64(a)\n";
         assert_eq!(format_source(messy).unwrap(), expected);
         check_formatting(messy);
     }

@@ -6,7 +6,7 @@
 hard to get silently wrong.**
 
 [![CI](https://github.com/5jad/irq-code/actions/workflows/ci.yml/badge.svg)](https://github.com/5jad/irq-code/actions/workflows/ci.yml)
-![version](https://img.shields.io/badge/version-0.8.0-blue)
+![version](https://img.shields.io/badge/version-0.9.0-blue)
 ![rust](https://img.shields.io/badge/rust-1.88%2B-orange)
 ![unsafe](https://img.shields.io/badge/unsafe-forbidden-success)
 ![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-lightgrey)
@@ -63,13 +63,16 @@ answer.
 | **Built for machines too** | Every command prints JSON with stable error codes, exact byte spans and machine-applicable fixes (`irq fix`). A GBNF grammar enables constrained decoding. |
 
 > IRQ is an experiment with a measurable question: **do models write more correct code in
-> IRQ than in Python or Rust?** The [benchmark](bench/README.md) that answers it (35 tasks,
-> 260 edge-case tests, reference solutions in all three languages) is ready; the first run
+> IRQ than in Python or Rust?** The [benchmark](bench/README.md) that answers it (100 tasks,
+> 755 edge-case tests, reference solutions in all three languages) is ready; the first run
 > against real models is the gate for 1.0.
 
 ## Quick start
 
-You need [Rust 1.88+](https://rustup.rs). Z3 is optional (only for `irq verify`).
+Download `irq` for Linux, macOS or Windows from the
+[releases](https://github.com/5jad/irq-code/releases) page, or build it with
+[Rust 1.88+](https://rustup.rs). Running and building programs uses `rustc`; `irq interpret`
+does not. Z3 is optional (only for `irq verify`).
 
 ```sh
 git clone https://github.com/5jad/irq-code.git
@@ -208,8 +211,8 @@ The compiler has no runtime dependencies beyond the Rust standard library (plus
 
 ## Status
 
-IRQ is **pre-1.0 (0.8)**. The language may still change; changes are recorded in
-[`CHANGELOG.md`](CHANGELOG.md).
+IRQ **0.9** is a public preview, before 1.0. The language may still change; changes are
+recorded in [`CHANGELOG.md`](CHANGELOG.md). 1.0 waits for the benchmark run on real models.
 
 - **Works today:** everything described in the [guide](docs/guide.md): integers, `bool`,
   `str`, lists, key-ordered maps, structs, enums with exhaustive `match`, `opt<T>` instead
@@ -256,5 +259,6 @@ The roadmap is [`TODO.md`](TODO.md).
 
 ## License
 
-Licensed under either the MIT license or the Apache License 2.0, at your option, as declared
-in [`Cargo.toml`](Cargo.toml).
+Licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT),
+at your option. Unless you state otherwise, any contribution you submit for inclusion is
+licensed the same way, without any additional terms or conditions.

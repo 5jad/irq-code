@@ -1,7 +1,8 @@
 name: IRQ release binaries
 
-# Builds `irq` for each platform when a version tag is pushed. Not yet exercised:
-# GitHub runners for this repository have not been confirmed working (see TODO.md).
+# A version tag (v0.9.0, ...) builds `irq` for Linux, macOS and Windows, checks that each
+# binary runs and reports the tag's version, and publishes them as a GitHub release with
+# SHA-256 checksums. A manual run builds and checks the binaries without publishing.
 on:
   push:
     tags: ["v*"]
@@ -12,22 +13,80 @@ permissions:
 
 jobs:
   build:
-    name: build (${{ matrix.os }})
+    name: build (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        include:
+          - os: ubuntu-latest
+            name: linux-x86_64
+            exe: irq
+          - os: macos-latest
+            name: macos-arm64
+            exe: irq
+          - os: windows-latest
+            name: windows-x86_64
+            exe: irq.exe
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.88.0
       - name: Build release binary
         run: cargo build --locked --release -p irq
-      - name: Upload binary
-        uses: actions/upload-artifact@v4
+      - name: Check the binary
+        shell: bash
+        run: |
+          version=$(target/release/${{ matrix.exe }} --version)
+          echo "$version"
+          expected="irq $(grep -m1 '^version' Cargo.toml | cut -d '"' -f2)"
+          test "$version" = "$expected"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            test "v${version#irq }" = "${GITHUB_REF_NAME}"
+          fi
+          printf 'mod hello\n\npub fn greet(name: str) -> str\n  body:\n    return "Hello, " + name\n' > hello.irq
+          target/release/${{ matrix.exe }} interpret hello.irq greet IRQ | grep -q '"Hello, IRQ"'
+      - name: Name the binary for its platform
+        shell: bash
+        run: |
+          mkdir dist
+          suffix=""
+          if [ "${{ matrix.exe }}" = "irq.exe" ]; then suffix=".exe"; fi
+          cp "target/release/${{ matrix.exe }}" "dist/irq-${{ matrix.name }}${suffix}"
+      - uses: actions/upload-artifact@v4
         with:
-          name: irq-${{ matrix.os }}
-          path: |
-            target/release/irq
-            target/release/irq.exe
+          name: irq-${{ matrix.name }}
+          path: dist/*
           if-no-files-found: error
+
+  publish:
+    name: publish release
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: cd dist && sha256sum irq-* > SHA256SUMS && cat SHA256SUMS
+      - name: Release notes from CHANGELOG.md
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v v="$version" '
+            $0 ~ "^## " v "( |$)" { found = 1; next }
+            found && /^## / { exit }
+            found { print }
+          ' CHANGELOG.md > notes.md
+          test -s notes.md
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prerelease=""
+          case "${GITHUB_REF_NAME}" in v0.*) prerelease="--prerelease" ;; esac
+          gh release create "${GITHUB_REF_NAME}" dist/* \
+            --title "IRQ ${GITHUB_REF_NAME}" --notes-file notes.md $prerelease

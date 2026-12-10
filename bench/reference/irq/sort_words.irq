@@ -1,0 +1,5 @@
+mod sort_words
+
+pub fn sort_words(xs: list<str>) -> list<str>
+  body:
+    return sort(xs)

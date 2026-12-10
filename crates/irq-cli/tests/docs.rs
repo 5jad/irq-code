@@ -74,3 +74,41 @@ fn documented_programs_compile_and_are_canonically_formatted() {
         "expected the docs to contain examples, found {checked}"
     );
 }
+
+/// The example programs and the benchmark's reference solutions are in
+/// canonical `irq fmt` form too.
+#[test]
+fn examples_are_canonically_formatted() {
+    let root = repo_root();
+    let mut files = Vec::new();
+    for dir in [
+        "examples",
+        "examples/cli",
+        "examples/project/src",
+        "bench/reference/irq",
+    ] {
+        for entry in std::fs::read_dir(root.join(dir)).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "irq") {
+                files.push(path);
+            }
+        }
+    }
+    assert!(files.len() > 40, "{}", files.len());
+    for file in files {
+        let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+            .arg("fmt")
+            .arg(&file)
+            .output()
+            .unwrap();
+        let text = std::fs::read_to_string(&file)
+            .unwrap()
+            .replace("\r\n", "\n");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            text,
+            "{} is not in `irq fmt` form",
+            file.display()
+        );
+    }
+}

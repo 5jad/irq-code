@@ -70,6 +70,9 @@ fn fingerprint(root: &Path) -> u64 {
 /// The uploads folder: `--uploads DIR`, or `[uploads] dir` inside the app.
 pub(crate) static UPLOADS_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 
+/// The outbox: `irq web test`'s own folder, or `[mail] outbox` inside the app.
+pub(crate) static OUTBOX_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+
 fn load(root: &Path, db: Option<&Path>) -> Result<Loaded, Vec<WebDiagnostic>> {
     let app = crate::load(root)?;
     let modules = crate::lower(&app).map_err(|m| vec![WebDiagnostic::web(None, None, m)])?;
@@ -126,6 +129,16 @@ pub(crate) fn open_database(loaded: &Loaded, target: &DbTarget) -> Result<(), Ve
     let files = crate::statics::read_all(&loaded.app)
         .map_err(|m| vec![WebDiagnostic::web(Some(PathBuf::from("static")), None, m)])?;
     crate::http_runtime::__rt_set_static(files);
+    if crate::needs_mail(&loaded.modules)
+        && let Some(from) = &loaded.app.mail.from
+    {
+        let outbox = OUTBOX_DIR
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .unwrap_or_else(|| loaded.app.root.join(&loaded.app.mail.outbox));
+        crate::http_runtime::__rt_set_mail(from, &outbox.to_string_lossy());
+    }
     if irq_codegen_rust::needs_uploads(&loaded.modules) {
         let dir = UPLOADS_DIR
             .lock()
@@ -264,6 +277,14 @@ impl irq_interp::DbHost for Sqlite {
             "save_upload" => Ok(DbValue::Text(crate::http_runtime::__rt_upload_save(&text(
                 0,
             )))),
+            // A refused message is the route's `InvalidMail`, not a failure to log.
+            "send_mail" => {
+                return if crate::http_runtime::__rt_mail_send(&text(0), &text(1), &text(2)) {
+                    Ok(DbValue::Null)
+                } else {
+                    Err("InvalidMail".into())
+                };
+            }
             // Not a failure to log: a missing file is the route's `NotFound`.
             "download" => {
                 return if crate::http_runtime::__rt_upload_exists(&text(0)) {
@@ -309,6 +330,7 @@ pub fn serve(
 ) -> Result<(), Vec<WebDiagnostic>> {
     *UPLOADS_DIR.lock().unwrap_or_else(|e| e.into_inner()) = uploads;
     let first = load(root, db.as_deref())?;
+    let first_smtp = first.app.mail.smtp.clone();
     for name in &first.app.secrets {
         if std::env::var(name).is_err() {
             eprintln!("{{\"level\":\"warn\",\"secret_missing\":{name:?}}}");
@@ -344,6 +366,43 @@ pub fn serve(
     crate::http_runtime::__rt_set_static_hook(Arc::new(move || {
         let _ = reload();
     }));
+    // Mail leaves by SMTP when irq.toml says how; otherwise it stays in the outbox.
+    if let (Ok(loaded), Some(smtp)) = (current(), first_smtp) {
+        if let (Some(from), Some(outbox)) = (
+            &loaded.app.mail.from,
+            crate::http_runtime::__rt_mail_outbox(),
+        ) {
+            crate::db_runtime::__rt_mail_start_sender(
+                &smtp,
+                loaded.app.mail.user_secret.as_deref(),
+                loaded.app.mail.password_secret.as_deref(),
+                from,
+                &outbox.to_string_lossy(),
+            );
+        }
+    }
+    // Jobs: each runs `every` after its last run (the first, `every` after start).
+    // The list follows reloads; one job runs at a time.
+    let scheduler = current.clone();
+    std::thread::spawn(move || {
+        let mut due: std::collections::BTreeMap<String, std::time::Instant> =
+            std::collections::BTreeMap::new();
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let Ok(loaded) = scheduler() else { continue };
+            let now = std::time::Instant::now();
+            for job in &loaded.app.jobs {
+                let every = std::time::Duration::from_secs(job.every_seconds);
+                let next = *due.entry(job.name.clone()).or_insert(now + every);
+                if now >= next {
+                    let started = std::time::Instant::now();
+                    let outcome = run_job(&loaded, &job.name);
+                    job_log(&job.name, &outcome, started.elapsed().as_millis());
+                    due.insert(job.name.clone(), std::time::Instant::now() + every);
+                }
+            }
+        }
+    });
     let router: Arc<__RtRouter> = Arc::new(move |method, segs, query, body, media, bearer| {
         let current = current();
         match current {
@@ -353,6 +412,99 @@ pub fn serve(
     });
     __rt_listen(host, port, router);
     Ok(())
+}
+
+/// Runs job `name` once, as the server's scheduler does: in one transaction
+/// when it takes `db`, with files and mail kept only when it succeeds.
+/// `Err` holds the error's name or the trap.
+pub(crate) fn run_job(loaded: &Loaded, name: &str) -> Result<(), String> {
+    let job = loaded
+        .app
+        .jobs
+        .iter()
+        .find(|j| j.name == name)
+        .ok_or_else(|| format!("there is no [jobs.{name}] in irq.toml"))?;
+    let index = loaded
+        .app
+        .features
+        .iter()
+        .position(|f| f.name == job.feature)
+        .ok_or_else(|| format!("there is no feature `{}`", job.feature))?;
+    let function = crate::job_function(&loaded.app, job)
+        .ok_or_else(|| format!("there is no `{}.{}`", job.feature, job.function))?;
+    let args: Vec<Value> = function
+        .parameters
+        .iter()
+        .map(|p| Value::Cap(p.ty.clone()))
+        .collect();
+    let uses_db = function.parameters.iter().any(|p| p.ty == "Db");
+    crate::http_runtime::__rt_request_done(false);
+    if uses_db {
+        __rt_db_begin(true).map_err(|e| format!("database: {e}"))?;
+    }
+    let outcome = irq_interp::call_with_db(
+        &loaded.modules,
+        index,
+        &job.function,
+        args,
+        STEP_BUDGET,
+        &mut Sqlite,
+    );
+    let ok = matches!(outcome, Outcome::Ok(_));
+    if uses_db && !__rt_db_end(ok) {
+        crate::http_runtime::__rt_request_done(false);
+        return Err("database: the commit failed".into());
+    }
+    crate::http_runtime::__rt_request_done(ok);
+    match outcome {
+        Outcome::Ok(_) => Ok(()),
+        Outcome::Err(failure) => Err(match failure.message {
+            Some(message) => format!("{}: {message}", failure.tag),
+            None => failure.tag,
+        }),
+        Outcome::Trap(trap) => Err(format!("{trap:?}")),
+    }
+}
+
+/// `irq web job <app> <name>`: loads the app (its database, `db` when given)
+/// and runs the job once. Its mail goes to the outbox, which a running server
+/// sends.
+pub fn run_job_once(
+    root: &Path,
+    name: &str,
+    db: Option<PathBuf>,
+) -> Result<Result<(), String>, Vec<WebDiagnostic>> {
+    let loaded = load(root, db.as_deref())?;
+    if !loaded.app.jobs.iter().any(|j| j.name == name) {
+        return Err(vec![WebDiagnostic::web(
+            Some(PathBuf::from("irq.toml")),
+            None,
+            format!("there is no [jobs.{name}]"),
+        )]);
+    }
+    let started = std::time::Instant::now();
+    let outcome = run_job(&loaded, name);
+    job_log(name, &outcome, started.elapsed().as_millis());
+    Ok(outcome)
+}
+
+/// One log line for a job's run (the same as the built server's).
+pub(crate) fn job_log(name: &str, outcome: &Result<(), String>, ms: u128) {
+    let mut line = String::from("{");
+    if outcome.is_err() {
+        line.push_str("\"level\":\"error\",");
+    }
+    line.push_str("\"job\":");
+    crate::http_runtime::__rt_http_str(name, &mut line);
+    match outcome {
+        Ok(()) => line.push_str(",\"status\":\"ok\""),
+        Err(why) => {
+            line.push_str(",\"status\":\"failed\",\"why\":");
+            crate::http_runtime::__rt_http_str(why, &mut line);
+        }
+    }
+    line.push_str(&format!(",\"ms\":{ms}}}"));
+    eprintln!("{line}");
 }
 
 /// The route table: the first route whose pattern matches answers; a URL that
@@ -402,7 +554,7 @@ pub(crate) fn form_fields(fields: &[(String, String)]) -> bool {
         let base = irq_ast::opt_element(ty).unwrap_or(ty);
         matches!(
             base,
-            "str" | "bool" | "i32" | "i64" | "u32" | "u64" | "Upload"
+            "str" | "bool" | "i32" | "i64" | "u32" | "u64" | "dec" | "Upload"
         )
     })
 }
@@ -476,6 +628,7 @@ fn scalar(raw: &str, ty: &str) -> Option<Value> {
         "i64" => Value::Int(raw.parse::<i64>().ok()?.into()),
         "u32" => Value::Int(raw.parse::<u32>().ok()?.into()),
         "u64" => Value::Int(raw.parse::<u64>().ok()?.into()),
+        "dec" => Value::Dec(irq_interp::dec::__rt_dec_parse(raw)?),
         _ => return None,
     })
 }
@@ -633,9 +786,9 @@ fn handle(
             crate::http_runtime::__rt_upload_response(&id)
         }
         Outcome::Ok(v) => __RtResponse::json(200, irq_interp::encode_json(&v)),
-        Outcome::Err(name) => {
+        Outcome::Err(failure) => {
             let error = Value::Enum {
-                variant: name.clone(),
+                variant: failure.tag.clone(),
                 payload: None,
             };
             let status = match irq_interp::call_in(
@@ -648,7 +801,7 @@ fn handle(
                 Outcome::Ok(Value::Int(code)) if (400..=599).contains(&code) => code as u16,
                 _ => 500,
             };
-            __RtResponse::error(status, &name, None)
+            __RtResponse::failure(status, &failure.tag, failure.message.as_deref())
         }
         Outcome::Trap(trap) => __rt_trap(&format!("{trap:?}"), &label),
     }

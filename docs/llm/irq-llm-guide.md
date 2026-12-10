@@ -1,4 +1,4 @@
-# IRQ language guide for code generation (IRQ 0.8)
+# IRQ language guide for code generation (IRQ 0.9)
 
 You write IRQ: a small, strict, statically typed language. Output ONLY a complete
 IRQ source file. No Markdown fences, no prose. Anything not listed here does not exist.
@@ -105,7 +105,7 @@ Capabilities passed as parameters, like `Dir`; declare the effect:
 newline added); `read_line(input) -> opt<str> | err(IoError, InvalidData)` and
 `read_all(input) -> str | err(IoError, InvalidData)` with `input: Stdin` (`reads: io`);
 `env_var(env, name) -> opt<str>` (`reads: env`); `now_ms(clock) -> i64` (`reads: clock`).
-Effects list resources: `reads: clock, db, env, fs, io, net, secrets`, `writes: db, fs, io, net`.
+Effects list resources: `reads: clock, db, env, fs, io, net, secrets, uploads`, `writes: db, fs, io, mail, net, uploads`.
 A program is `pub fn main(...) -> () | err(...)` whose parameters are only capabilities and an
 optional final `args: list<str>`; build it with `irq build --bin file.irq name`.
 Read all lines: `match try read_line(input):` with `some(line):` / `none:` inside a `while`.
@@ -150,6 +150,10 @@ Files: a `Payload` field `file: Upload` (form with files); route takes `uploads:
 `save_upload(uploads, f) -> str` (id; `writes: uploads`), `upload_name/upload_type/upload_size(f)`,
 `download(uploads, id) -> Download | err(NotFound)` (`reads: uploads`, a route's answer),
 `delete_upload(uploads, id) -> () | err(NotFound)`. Keep the id (`str`) in the database.
+Mail: `send_mail(mail: Mail, to, subject, text) -> () | err(InvalidMail)` (`writes: mail`;
+sent only if the request succeeds). Jobs: `[jobs.name] run = "feature.function" every = "1h"`
+in irq.toml; the function is a `pub fn` in service.irq taking only capabilities
+(clock, env, secrets, http, uploads, mail, db, in that order) and returning `()`.
 
 ## JSON
 `encode_json(v) -> str` writes any value. `decode_json(text)` reads the type the context
@@ -200,6 +204,11 @@ in-place updates. A list literal is `[1, 2, 3]`; an empty one needs a declared t
 forces you to handle `OutOfBounds`. Exception: inside `while i < len(xs):` the compiler proves
 `get(xs, i)` and `set(xs, i, v)` in bounds, so they need no `try` until `i` or `xs` changes in
 that iteration (updating `xs` with `push`/`set` on itself keeps the proof).
+
+## Constants
+`const MAX_ITEMS: u64 = 20` (or `pub const`) at the top level, after `use` lines: an
+UPPER_SNAKE_CASE name and a literal value (number, text, bool or a list of them). Use it
+by name (`len(xs) <= MAX_ITEMS`); another module reads a `pub const` as `shop.VAT`.
 
 ## Statements
 ```
@@ -254,6 +263,8 @@ fn parse_digit(code: u32) -> u32 | err(NotADigit)
   - `try f(x)`: gives the value, or returns the same error from the current function.
     Allowed only if the current function declares all of the callee's errors.
   - `match f(x):` with `ok(v):` and `err(e):` arms. In the `err` arm, `return err(e)` re-raises.
+- An error may carry a message for people: `return err(InvalidTitle, "a title cannot be empty")`.
+  `error_message(e)` reads it in an `err(e)` arm (`""` if none); matching still goes by name.
 - Checked built-ins (generic over one integer type, both operands the same type):
   `checked_add`, `checked_sub`, `checked_mul` fail with `Overflow`;
   `checked_div`, `checked_rem` fail with `DivisionByZero` or `Overflow`.
@@ -266,6 +277,19 @@ see only parameters and `result`. `irq verify` can also prove them for loop-free
 bool code; a caller only knows what a callee's `ensures` promises, so state results exactly
 (`ensures: result == high - low`) when callers rely on them.
 
+## Text, order and numbers
+`contains(s, p)`, `starts_with(s, p)`, `ends_with(s, p)` -> bool; `index_of(s, p)` -> opt<u64>
+(character position); `replace(s, from, to)`, `trim(s)`, `upper(s)`, `lower(s)` -> str;
+`join(parts, sep)` -> str. Strings compare with `<` `<=` `>` `>=` (by character code).
+`sort(xs)` (integers, str or bool) and `reverse(xs)` return a new list; `min(a, b)`,
+`max(a, b)`; `abs(n)` for i32/i64 can fail with Overflow (use `try`).
+Times are i64 ms since 1970 UTC: `format_time(ms, "YYYY-MM-DD hh:mm:ss")` -> str,
+`parse_time(text, pattern)` -> i64 | err(InvalidTime), `weekday(ms)` -> u32 (1 = Monday).
+Money is `dec` (exact, 6 decimals; `*` `/` round half to even): literals `19.99`, `0.0`
+(never `0`); `dec` never mixes with integers, so write `price * to_dec(qty)`.
+`int_part(d)` -> i64 | err(Overflow), `parse_dec(s)` -> dec | err(InvalidNumber),
+`round_dec(d, 2)` -> dec, `format_dec(d, 2)` -> str ("12.50"), `to_str(d)` ("12.5").
+
 ## Tests
 `test "what it checks"` + `  body:` at top level, next to the code. Only tests may call
 `assert(bool)`. A test has no parameters, no other section and needs no final `return`.
@@ -273,6 +297,8 @@ bool code; a caller only knows what a callee's `ensures` promises, so state resu
 `  db: fresh` before `  body:` gives the test `db: Db`, a new migrated database
 (`irq web test` only). Errors cannot be compared with
 `==`; check them with `match f(...): ok(v): assert(false)` / `err(e): return ()`.
+To tell errors apart, `match e:` with one arm per name of the callee's `| err(...)`, in
+that order, e.g. `TooSmall:` then `TooBig:` (no catch-all).
 
 ## Complete example
 ```

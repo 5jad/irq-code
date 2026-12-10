@@ -95,6 +95,48 @@ fn parser_expression_error_reports_absolute_span_after_unicode() {
 }
 
 #[test]
+fn version_prints_the_package_version() {
+    for flag in ["--version", "version"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+            .arg(flag)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            format!("irq {}\n", env!("CARGO_PKG_VERSION"))
+        );
+    }
+}
+
+#[test]
+fn type_errors_point_at_the_expression_not_the_statement() {
+    let path = std::env::temp_dir().join(format!("irq_expr_span_{}.irq", std::process::id()));
+    let source = "mod spans\n\nfn add(a: i64, b: i64) -> i64\n  body:\n    return a + b\n\npub fn f(x: i64) -> i64\n  body:\n    let t: i64 = add(x, 2) + add(x, \"two\")\n    if x > 0 and unknown_name:\n      return t\n    return add(x, len([1, 2]) * 2 + nope(3))\n";
+    std::fs::write(&path, source).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .arg("check")
+        .arg(&path)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_file(path);
+    assert!(!output.status.success());
+    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let spans: Vec<&str> = response["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| {
+            let label = &d["labels"][0];
+            let start = label["start"].as_u64().unwrap() as usize;
+            let end = label["end"].as_u64().unwrap() as usize;
+            &source[start..end]
+        })
+        .collect();
+    assert_eq!(spans, ["\"two\"", "unknown_name", "nope(3)"]);
+}
+
+#[test]
 fn cli_rejects_oversized_files_before_reading_them() {
     let path = std::env::temp_dir().join(format!("irq_large_fixture_{}.irq", std::process::id()));
     std::fs::write(&path, vec![b' '; irq_lexer::MAX_SOURCE_BYTES + 1]).unwrap();
@@ -903,6 +945,89 @@ mod lsp_session {
         send(json!({"jsonrpc":"2.0","method":"exit"}));
         assert_eq!(child.wait().unwrap().code(), Some(0));
     }
+
+    fn uri_of(path: &std::path::Path) -> String {
+        let text = path.to_string_lossy().replace('\\', "/");
+        if text.starts_with('/') {
+            format!("file://{text}")
+        } else {
+            format!("file:///{text}")
+        }
+    }
+
+    /// A file of a project sees the modules it `use`s: no false errors, a
+    /// definition in another file, and an error when a used module changes.
+    #[test]
+    fn lsp_resolves_use_across_project_files() {
+        let example =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/project");
+        let root = super::temp_project();
+        std::fs::copy(example.join("irq.toml"), root.join("irq.toml")).unwrap();
+        for name in ["app.irq", "geo.irq", "math.irq"] {
+            std::fs::copy(example.join("src").join(name), root.join("src").join(name)).unwrap();
+        }
+        let app_uri = uri_of(&root.join("src/app.irq"));
+        let geo_uri = uri_of(&root.join("src/geo.irq"));
+        let app = std::fs::read_to_string(root.join("src/app.irq")).unwrap();
+        let geo = std::fs::read_to_string(root.join("src/geo.irq")).unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_irq"))
+            .arg("lsp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut send = |m: Value| stdin.write_all(&frame(&m)).unwrap();
+        send(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}));
+        read(&mut stdout);
+        send(
+            json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":app_uri,"languageId":"irq","version":1,"text":app}}}),
+        );
+        let published = read(&mut stdout);
+        assert_eq!(published["params"]["diagnostics"], json!([]), "{published}");
+
+        // `geo.manhattan` on line 13 (0-based 12) leads to geo.irq.
+        let line = app.lines().nth(12).unwrap();
+        let character = line.find("manhattan").unwrap() + 2;
+        send(
+            json!({"jsonrpc":"2.0","id":2,"method":"textDocument/definition","params":{"textDocument":{"uri":app_uri},"position":{"line":12,"character":character}}}),
+        );
+        let definition = read(&mut stdout);
+        assert_eq!(definition["result"]["uri"], json!(geo_uri), "{definition}");
+        let def_line = geo
+            .lines()
+            .position(|l| l.contains("fn manhattan"))
+            .unwrap();
+        assert_eq!(
+            definition["result"]["range"]["start"]["line"],
+            json!(def_line)
+        );
+
+        // Renaming the function in geo.irq (unsaved) is an error in app.irq.
+        let renamed = geo.replace("fn manhattan", "fn taxicab");
+        send(
+            json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":geo_uri,"languageId":"irq","version":1,"text":renamed}}}),
+        );
+        let mut seen = Vec::new();
+        for _ in 0..2 {
+            let published = read(&mut stdout);
+            seen.push((
+                published["params"]["uri"].as_str().unwrap().to_owned(),
+                published["params"]["diagnostics"].as_array().unwrap().len(),
+            ));
+        }
+        seen.sort();
+        let mut want = vec![(app_uri.clone(), 1), (geo_uri.clone(), 0)];
+        want.sort();
+        assert_eq!(seen, want);
+
+        send(json!({"jsonrpc":"2.0","id":3,"method":"shutdown"}));
+        read(&mut stdout);
+        send(json!({"jsonrpc":"2.0","method":"exit"}));
+        assert_eq!(child.wait().unwrap().code(), Some(0));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 /// Enum results print as `"Variant"` or `{"Variant":{fields}}`, `opt<T>` as the
@@ -1145,4 +1270,316 @@ fn opt_and_map_of_another_modules_struct_keep_its_name() {
     let _ = std::fs::remove_dir_all(&root);
     let response: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(response["value"], 10, "{response}");
+}
+
+/// A `match` on an `opt`, `map` or enum variable leaves the variable usable
+/// afterwards in compiled code (it once moved the value out).
+#[test]
+fn a_matched_variable_can_be_used_again_when_compiled() {
+    let root = temp_project();
+    let source = "mod m\n\nenum Shape\n  Circle(r: i64)\n  Dot\n\npub fn demo(name: str) -> str\n  body:\n    let phone: opt<str> = some(name)\n    let mut out: str = \"\"\n    match phone:\n      some(p):\n        out = p\n      none:\n        out = \"-\"\n    let again: opt<str> = phone\n    let s: Shape = Circle(r: 2)\n    match s:\n      Circle(c):\n        out = out + to_str(c.r)\n      Dot:\n        out = out\n    let t: Shape = s\n    let m: map<str, str> = {\"a\": \"b\"}\n    match lookup(m, \"a\"):\n      some(v):\n        out = out + v\n      none:\n        out = out\n    let kept: map<str, str> = m\n    match again:\n      some(q):\n        return out + q + to_str(len(kept))\n      none:\n        return out\n";
+    let file = root.join("m.irq");
+    std::fs::write(&file, source).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .args(["run"])
+        .arg(&file)
+        .args(["demo", "x"])
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+    let response: Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stdout)));
+    assert_eq!(response["value"], "x2bx1", "{response}");
+}
+
+/// The text built-ins give the same answers compiled and interpreted.
+#[test]
+fn text_builtins_agree_compiled_and_interpreted() {
+    let example = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/text.irq");
+    for (function, arg) in [
+        ("search", "مرحبا عالم!"),
+        ("search", "nothing here"),
+        ("tidy", "  a b c "),
+        ("ordered", "pear,apple,fig,Apple"),
+        ("magnitude", "-9223372036854775808"),
+        ("magnitude", "-5"),
+    ] {
+        let answer = |command: &str| {
+            let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+                .arg(command)
+                .arg(&example)
+                .args([function, arg])
+                .output()
+                .unwrap();
+            serde_json::from_slice::<Value>(&output.stdout).unwrap()
+        };
+        let compiled = answer("run");
+        assert_eq!(compiled, answer("interpret"), "{function}({arg})");
+        assert_ne!(compiled["status"], "error", "{compiled}");
+    }
+}
+
+/// Times give the same answers compiled and interpreted.
+#[test]
+fn time_builtins_agree_compiled_and_interpreted() {
+    let example = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/time.irq");
+    for args in [
+        vec!["show", "0"],
+        vec!["show", "-1"],
+        vec!["show", "1796017345561"],
+        vec!["show", "-62135596800000"],
+        vec!["baghdad", "1796017345561"],
+        vec!["read", "2026-11-30 05:40"],
+        vec!["read", "2026-02-30 05:40"],
+        vec!["days_between", "1999-12-31", "2000-03-01"],
+    ] {
+        let answer = |command: &str| {
+            let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+                .arg(command)
+                .arg(&example)
+                .args(&args)
+                .output()
+                .unwrap();
+            serde_json::from_slice::<Value>(&output.stdout).unwrap()
+        };
+        let compiled = answer("run");
+        assert_eq!(compiled, answer("interpret"), "{args:?}");
+        assert_ne!(compiled["status"], "error", "{compiled}");
+    }
+}
+
+/// `dec` arithmetic, rounding, parsing and traps give the same answers
+/// compiled and interpreted.
+#[test]
+fn decimals_agree_compiled_and_interpreted() {
+    let example = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/money.irq");
+    for args in [
+        vec!["exact", "0.1", "0.2"],
+        vec!["exact", "-2.5", "0.000001"],
+        vec!["exact", "100000000000000000000", "2"],
+        vec!["split_bill", "100", "3"],
+        vec!["split_bill", "1", "0"],
+        vec!["read_price", " 1250.50 "],
+        vec!["read_price", "-1"],
+        vec!["read_price", "1.1234567"],
+        vec!["whole", "-7.9"],
+        vec!["as_json", "19.99"],
+    ] {
+        let answer = |command: &str| {
+            let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+                .arg(command)
+                .arg(&example)
+                .args(&args)
+                .output()
+                .unwrap();
+            serde_json::from_slice::<Value>(&output.stdout).unwrap()
+        };
+        let compiled = answer("run");
+        assert_eq!(compiled, answer("interpret"), "{args:?}");
+        assert_ne!(compiled["status"], "error", "{compiled}");
+    }
+}
+
+/// Reserved words name fields (`type`, `body`, `match`), so JSON names fit,
+/// compiled and interpreted alike.
+#[test]
+fn reserved_words_name_fields() {
+    let example = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/json_fields.irq");
+    for args in [
+        vec!["show", "hi"],
+        vec!["read", r#"{"type":"a","body":"b","match":false}"#],
+        vec!["read", r#"{"type":"a"}"#],
+    ] {
+        let answer = |command: &str| {
+            let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+                .arg(command)
+                .arg(&example)
+                .args(&args)
+                .output()
+                .unwrap();
+            serde_json::from_slice::<Value>(&output.stdout).unwrap()
+        };
+        let compiled = answer("run");
+        assert_eq!(compiled, answer("interpret"), "{args:?}");
+        assert_ne!(compiled["status"], "error", "{compiled}");
+    }
+}
+
+/// Lists, structs, enums, maps and `opt` are passed to `irq run` and
+/// `irq interpret` as JSON, read like `decode_json`; the output is JSON even
+/// for control characters.
+#[test]
+fn structured_arguments_are_json_in_both_backends() {
+    let example = |name: &str| {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples")
+            .join(name)
+    };
+    let s = temp_project().join("s.irq");
+    std::fs::write(
+        &s,
+        "mod s\n\npub fn f(t: str) -> str\n  body:\n    return t\n",
+    )
+    .unwrap();
+    for (file, args, want) in [
+        (
+            example("options.irq"),
+            vec!["find", "[1,5,3]", "5"],
+            r#"{"status":"ok","value":1}"#,
+        ),
+        (
+            example("enums.irq"),
+            vec!["area", r#"{"Rect":{"width":2,"height":3}}"#],
+            r#"{"status":"ok","value":6}"#,
+        ),
+        (
+            example("enums.irq"),
+            vec!["next", r#""Red""#],
+            r#"{"status":"ok","value":"Green"}"#,
+        ),
+        (
+            example("money.irq"),
+            vec!["invoice", r#"[{"price":19.99,"quantity":3}]"#, "0.15"],
+            r#"{"status":"ok","value":"59.97 + 9.00 = 68.97"}"#,
+        ),
+        (
+            s.clone(),
+            vec!["f", "a\u{1}\"b"],
+            r#"{"status":"ok","value":"a\u0001\"b"}"#,
+        ),
+    ] {
+        for command in ["run", "interpret"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+                .arg(command)
+                .arg(&file)
+                .args(&args)
+                .output()
+                .unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout).trim(),
+                want,
+                "{command} {args:?}"
+            );
+        }
+    }
+    for command in ["run", "interpret"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+            .arg(command)
+            .arg(example("options.irq"))
+            .args(["find", "[1,", "5"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("must be JSON"));
+    }
+}
+
+/// Constants read the same compiled and interpreted.
+#[test]
+fn constants_agree_compiled_and_interpreted() {
+    let example = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/limits.irq");
+    for args in [
+        vec!["fits", r#"["a","b","c"]"#],
+        vec!["fits", r#"["a","b","c","d"]"#],
+        vec!["with_tax", "19.99"],
+        vec!["hello", "Ali"],
+    ] {
+        let answer = |command: &str| {
+            let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+                .arg(command)
+                .arg(&example)
+                .args(&args)
+                .output()
+                .unwrap();
+            serde_json::from_slice::<Value>(&output.stdout).unwrap()
+        };
+        let compiled = answer("run");
+        assert_eq!(compiled, answer("interpret"), "{args:?}");
+        assert_eq!(compiled["status"], "ok", "{compiled}");
+    }
+}
+
+/// `err(Name, message)`: the message travels through `try` and a re-raised
+/// `err(e)`, `error_message(e)` reads it, and `irq run` prints it, compiled and
+/// interpreted alike.
+#[test]
+fn error_messages_agree_compiled_and_interpreted() {
+    let example =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/error_messages.irq");
+    for (args, want) in [
+        (
+            vec!["register", "Ali"],
+            r#"{"status":"ok","value":"welcome Ali"}"#,
+        ),
+        (
+            vec!["register", ""],
+            r#"{"status":"err","error":"EmptyName"}"#,
+        ),
+        (
+            vec!["register", "abcdefghijklmn"],
+            r#"{"status":"err","error":"LongName","message":"the name has 14 characters; at most 10"}"#,
+        ),
+        (
+            vec!["explain", ""],
+            r#"{"status":"ok","value":"empty: []"}"#,
+        ),
+        (
+            vec!["rethrow", "abcdefghijklmn"],
+            r#"{"status":"err","error":"LongName","message":"the name has 14 characters; at most 10"}"#,
+        ),
+    ] {
+        for command in ["run", "interpret"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+                .arg(command)
+                .arg(&example)
+                .args(&args)
+                .output()
+                .unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout).trim(),
+                want,
+                "{command} {args:?}"
+            );
+        }
+    }
+}
+
+/// `match e:` tells errors apart, compiled and interpreted alike, and must name
+/// every error in order.
+#[test]
+fn an_error_can_be_matched_by_name() {
+    let root = temp_project();
+    let file = root.join("e.irq");
+    let source = "mod e\n\nfn check(n: i64) -> i64 | err(TooSmall, TooBig)\n  body:\n    if n < 0:\n      return err(TooSmall)\n    if n > 10:\n      return err(TooBig)\n    return ok(n)\n\npub fn describe(n: i64) -> str\n  body:\n    match check(n):\n      ok(v):\n        return \"ok\"\n      err(e):\n        match e:\n          TooSmall:\n            return \"small\"\n          TooBig:\n            return \"big\"\n";
+    std::fs::write(&file, source).unwrap();
+    for (n, want) in [("20", "big"), ("-3", "small"), ("5", "ok")] {
+        for command in ["run", "interpret"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+                .arg(command)
+                .arg(&file)
+                .args(["describe", n])
+                .output()
+                .unwrap();
+            let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(response["value"], want, "{command} {n}: {response}");
+        }
+    }
+    let swapped = source.replace(
+        "          TooSmall:\n            return \"small\"\n          TooBig:\n            return \"big\"\n",
+        "          TooBig:\n            return \"big\"\n          TooSmall:\n            return \"small\"\n",
+    );
+    std::fs::write(&file, swapped).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .arg("check")
+        .arg(&file)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        response["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("in declaration order: TooSmall, TooBig")
+    );
 }

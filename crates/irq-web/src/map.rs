@@ -83,6 +83,10 @@ pub(crate) fn calls(modules: &[Module], index: usize, function: &str) -> Vec<Str
 }
 
 fn signature(f: &irq_ast::Function) -> String {
+    // A constant (`__const_MAX`) is shown as it is written.
+    if let Some(name) = f.name.strip_prefix("__const_") {
+        return format!("const {name}: {}", f.return_type);
+    }
     let params: Vec<String> = f
         .parameters
         .iter()
@@ -256,6 +260,7 @@ fn parses(raw: &str, ty: &str) -> bool {
         "i64" => raw.parse::<i64>().is_ok(),
         "u32" => raw.parse::<u32>().is_ok(),
         "u64" => raw.parse::<u64>().is_ok(),
+        "dec" => irq_interp::dec::__rt_dec_parse(raw).is_some(),
         _ => false,
     }
 }

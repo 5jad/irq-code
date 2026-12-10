@@ -1,0 +1,18 @@
+[package]
+name = "irq_site"
+
+[web]
+port = 8080
+
+[secrets]
+# Where messages from the contact form are mailed (an address, kept out of the code).
+names = ["CONTACT_INBOX"]
+
+[mail]
+# Mail waits in data/outbox until `smtp` (and its two secrets) are set.
+from = "IRQ <noreply@irq.example>"
+
+[jobs.digest]
+# Every morning: how many messages are still waiting for an answer.
+run = "messages.digest"
+every = "1d"

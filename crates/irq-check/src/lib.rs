@@ -21,6 +21,9 @@ pub struct CheckError {
     pub span: Option<(usize, usize)>,
     /// A safe, mechanical edit that resolves this error, when one is obvious.
     pub fix: Option<CheckFix>,
+    /// The expression node the error is about (its address), until the error is
+    /// labeled with the statement and this becomes `span`.
+    focus: Option<usize>,
 }
 
 /// On 1-based `line`, replace the single occurrence of `find` with `replace`.
@@ -91,12 +94,27 @@ fn module_error(module: &Module, line: usize, code: &'static str, message: Strin
         line: Some(line),
         span: None,
         fix: None,
+        focus: None,
     }
 }
 
 /// Checks one module of a project. `imports` holds the interfaces of the other
 /// modules (see `irq_ast::interface`); only those named by `use` can be referred to.
 pub fn check_with(module: &Module, imports: &[Interface]) -> Result<(), Vec<CheckError>> {
+    // A constant is the function `__const_NAME` (see the parser); messages name
+    // it as the source does.
+    check_module(module, imports).map_err(|errors| {
+        errors
+            .into_iter()
+            .map(|mut e| {
+                e.message = e.message.replace("__const_", "");
+                e
+            })
+            .collect()
+    })
+}
+
+fn check_module(module: &Module, imports: &[Interface]) -> Result<(), Vec<CheckError>> {
     // Tests are checked as private functions `__test_<i>() -> ()`.
     let original = module;
     let expanded = irq_ast::with_tests(module);
@@ -118,6 +136,7 @@ pub fn check_with(module: &Module, imports: &[Interface]) -> Result<(), Vec<Chec
             calls.extend(irq_ast::calls_in(&[irq_ast::Stmt {
                 line: f.line,
                 span: (0, 0),
+                expressions: Vec::new(),
                 kind: irq_ast::Statement::Expr(contract.clone()),
             }]));
         }
@@ -129,6 +148,7 @@ pub fn check_with(module: &Module, imports: &[Interface]) -> Result<(), Vec<Chec
                 line: Some(*line),
                 span: None,
                 fix: None,
+                focus: None,
             });
         }
     }
@@ -739,6 +759,7 @@ fn struct_error(name: &str, line: usize, code: &'static str, message: String) ->
         line: Some(line),
         span: None,
         fix: None,
+        focus: None,
     }
 }
 
@@ -1000,7 +1021,10 @@ fn field_path_type(base: &str, path: &[String], ctx: &Ctx) -> Result<String, Str
 }
 
 fn scalar_type(ty: &str) -> bool {
-    matches!(ty, "i32" | "i64" | "u32" | "u64" | "bool" | "str" | "()")
+    matches!(
+        ty,
+        "i32" | "i64" | "u32" | "u64" | "dec" | "bool" | "str" | "()"
+    )
 }
 
 fn expect_bool(
@@ -1018,7 +1042,7 @@ fn expect_bool(
             f,
             format!("{what} condition must be bool, found `{t}`"),
         )),
-        Err(e) => errors.push(err(codes::TYPE_EXPRESSION, f, e)),
+        Err(e) => errors.push(expr_err(f, e)),
     }
 }
 
@@ -1049,10 +1073,14 @@ fn check_block(
         for error in &mut errors[first_new_error..] {
             if error.line.is_none() {
                 error.line = Some(stmt.line);
-                if stmt.span != (0, 0) {
+                let focus = error.focus.and_then(|focus| focus_span(stmt, focus));
+                if let Some(span) = focus {
+                    error.span = Some(span);
+                } else if stmt.span != (0, 0) {
                     error.span = Some(stmt.span);
                 }
             }
+            error.focus = None;
         }
         if returns {
             return true;
@@ -1110,7 +1138,7 @@ fn check_statement(
                         f,
                         format!("type mismatch for `{name}`: expected `{ty}`, found `{actual}`"),
                     )),
-                    Err(e) => errors.push(err(codes::TYPE_EXPRESSION, f, e)),
+                    Err(e) => errors.push(expr_err(f, e)),
                 }
                 // Keep the declared binding after an initializer error to avoid
                 // cascading `unknown name` diagnostics.
@@ -1130,7 +1158,7 @@ fn check_statement(
                     ),
                 )),
                 Some((base, true)) => match field_path_type(base, path, ctx) {
-                    Err(e) => errors.push(err(codes::TYPE_EXPRESSION, f, e)),
+                    Err(e) => errors.push(expr_err(f, e)),
                     Ok(expected) => match infer_expected(value, &expected, env, ctx) {
                         Ok(actual) if actual == expected => {}
                         Ok(actual) => errors.push(err(
@@ -1141,7 +1169,7 @@ fn check_statement(
                                 path.join(".")
                             ),
                         )),
-                        Err(e) => errors.push(err(codes::TYPE_EXPRESSION, f, e)),
+                        Err(e) => errors.push(expr_err(f, e)),
                     },
                 },
             },
@@ -1165,7 +1193,7 @@ fn check_statement(
                         f,
                         format!("assignment to `{name}` expects `{expected}`, found `{actual}`"),
                     )),
-                    Err(e) => errors.push(err(codes::TYPE_EXPRESSION, f, e)),
+                    Err(e) => errors.push(expr_err(f, e)),
                 },
             },
             Statement::If {
@@ -1215,7 +1243,7 @@ fn check_statement(
                         }
                     },
                     Err(e) => {
-                        errors.push(err(codes::TYPE_EXPRESSION, f, e));
+                        errors.push(expr_err(f, e));
                         "()".to_owned()
                     }
                 };
@@ -1238,7 +1266,7 @@ fn check_statement(
                     f,
                     format!("the `{t}` result of this call is unused; keep it with `let name: {t} = ...`"),
                 )),
-                Err(e) => errors.push(err(codes::TYPE_EXPRESSION, f, e)),
+                Err(e) => errors.push(expr_err(f, e)),
             },
             Statement::Break | Statement::Continue => {
                 let word = if matches!(stmt.kind, Statement::Break) {
@@ -1270,7 +1298,7 @@ fn check_statement(
                 let (ok_type, callee_errors) = match fallible_call(scrutinee, env, ctx) {
                     Ok(found) => found,
                     Err(e) => {
-                        errors.push(err(codes::TYPE_EXPRESSION, f, e));
+                        errors.push(expr_err(f, e));
                         (String::from("()"), Vec::new())
                     }
                 };
@@ -1342,17 +1370,26 @@ fn check_match_enum(
     let ty = match infer(scrutinee, env, ctx) {
         Ok(ty) => ty,
         Err(e) => {
-            errors.push(err(codes::TYPE_EXPRESSION, f, e));
+            errors.push(expr_err(f, e));
             return false;
         }
     };
     let optional;
+    let error_names;
     let variants = if let Some(inner) = irq_ast::opt_element(&ty) {
         optional = vec![
             ("some".to_owned(), Some(inner.to_owned())),
             ("none".to_owned(), None),
         ];
         Some(&optional)
+    } else if let Some(names) = ty.strip_prefix("error<").and_then(|r| r.strip_suffix('>')) {
+        // An error from `err(e)`: one arm per name it can be, in the order the
+        // function's `| err(...)` lists them.
+        error_names = names
+            .split('|')
+            .map(|n| (n.to_owned(), None))
+            .collect::<Vec<(String, Option<String>)>>();
+        Some(&error_names)
     } else {
         ctx.enums.get(&ty)
     };
@@ -1504,7 +1541,34 @@ fn check_return(
     let value = if f.is_fallible() {
         match value {
             Expression::Ok(inner) => inner.as_ref(),
-            Expression::Err(tag) => {
+            Expression::Err(tag, message) => {
+                if let Some(message) = message {
+                    if env.contains_key(tag) {
+                        errors.push(err(
+                            codes::TYPE_MISMATCH,
+                            f,
+                            format!("`err({tag})` re-raises an error with its own message; a message goes with a new error, `err(Name, \"...\")`"),
+                        ));
+                        return;
+                    }
+                    match infer_expected(message, "str", env, ctx) {
+                        Ok(ty) if ty == "str" => {}
+                        Ok(ty) => {
+                            errors.push(err(
+                                codes::TYPE_MISMATCH,
+                                f,
+                                format!(
+                                    "the message of `err({tag}, ...)` is a `str`, found `{ty}`"
+                                ),
+                            ));
+                            return;
+                        }
+                        Err(message) => {
+                            errors.push(err(codes::TYPE_MISMATCH, f, message));
+                            return;
+                        }
+                    }
+                }
                 let produced = match env.get(tag) {
                     Some((ty, _)) => match error_type_members(ty) {
                         Some(members) => members,
@@ -1546,7 +1610,7 @@ fn check_return(
             }
         }
     } else {
-        if matches!(value, Expression::Ok(_) | Expression::Err(_)) {
+        if matches!(value, Expression::Ok(_) | Expression::Err(..)) {
             errors.push(err(
                 codes::TYPE_MISMATCH,
                 f,
@@ -1566,7 +1630,7 @@ fn check_return(
             f,
             format!("return expects `{}`, found `{actual}`", f.return_type),
         )),
-        Err(e) => errors.push(err(codes::TYPE_EXPRESSION, f, e)),
+        Err(e) => errors.push(expr_err(f, e)),
     }
 }
 
@@ -1747,7 +1811,14 @@ fn intrinsic(
         "save_upload" | "download" | "delete_upload" => 2,
         "sign_in" => 2,
         "element" => 3,
+        "send_mail" => 4,
         "http_post" => 3,
+        "trim" | "upper" | "lower" | "sort" | "reverse" | "abs" | "weekday" | "to_dec"
+        | "int_part" | "parse_dec" | "error_message" => 1,
+        "round_dec" | "format_dec" => 2,
+        "format_time" | "parse_time" => 2,
+        "contains" | "starts_with" | "ends_with" | "index_of" | "join" | "min" | "max" => 2,
+        "replace" => 3,
         "get" | "push" | "char_at" | "code_at" | "split" | "read_text" | "list_dir"
         | "path_exists" | "subdir" | "remove" | "lookup" | "has" => 2,
         _ => 3,
@@ -1763,9 +1834,12 @@ fn intrinsic(
         if found == ty {
             Ok(())
         } else {
-            Err(format!(
-                "argument {} of `{name}` expects `{ty}`, found `{found}`",
-                index + 1
+            Err(at(
+                &arguments[index],
+                format!(
+                    "argument {} of `{name}` expects `{ty}`, found `{found}`",
+                    index + 1
+                ),
             ))
         }
     };
@@ -1895,6 +1969,13 @@ fn intrinsic(
         "upload_size" => {
             expect(0, "Upload")?;
             "u64".to_owned()
+        }
+        "send_mail" => {
+            expect(0, "Mail")?;
+            expect(1, "str")?;
+            expect(2, "str")?;
+            expect(3, "str")?;
+            "()".to_owned()
         }
         "save_upload" => {
             expect(0, "Uploads")?;
@@ -2051,9 +2132,9 @@ fn intrinsic(
         }
         "to_str" => {
             let ty = infer(&arguments[0], env, ctx)?;
-            if !integer_type(&ty) && ty != "bool" && ty != "str" {
+            if !integer_type(&ty) && ty != "bool" && ty != "str" && ty != "dec" {
                 return Err(format!(
-                    "`to_str` needs an integer, bool or str, found `{ty}`"
+                    "`to_str` needs an integer, `dec`, bool or str, found `{ty}`"
                 ));
             }
             "str".to_owned()
@@ -2066,6 +2147,120 @@ fn intrinsic(
             expect(0, "str")?;
             expect(1, "str")?;
             "list<str>".to_owned()
+        }
+        "to_dec" => {
+            let ty = infer(&arguments[0], env, ctx)?;
+            if !integer_type(&ty) && !is_const_integer(&arguments[0]) {
+                return Err(format!(
+                    "`to_dec` makes a `dec` of an integer, found `{ty}`"
+                ));
+            }
+            "dec".to_owned()
+        }
+        "int_part" => {
+            expect(0, "dec")?;
+            "i64".to_owned()
+        }
+        "parse_dec" => {
+            expect(0, "str")?;
+            "dec".to_owned()
+        }
+        "round_dec" | "format_dec" => {
+            expect(0, "dec")?;
+            expect(1, "u32")?;
+            if !matches!(&arguments[1], Expression::Integer(0..=6)) {
+                return Err(format!(
+                    "`{name}` takes the number of decimal places as a literal from 0 to 6"
+                ));
+            }
+            if name == "round_dec" { "dec" } else { "str" }.to_owned()
+        }
+        "format_time" => {
+            expect(0, "i64")?;
+            expect(1, "str")?;
+            "str".to_owned()
+        }
+        "parse_time" => {
+            expect(0, "str")?;
+            expect(1, "str")?;
+            "i64".to_owned()
+        }
+        "weekday" => {
+            expect(0, "i64")?;
+            "u32".to_owned()
+        }
+        "error_message" => {
+            let ty = infer(&arguments[0], env, ctx)?;
+            if error_type_members(&ty).is_none() {
+                return Err(format!(
+                    "`error_message` reads the error of an `err(e)` arm, found `{ty}`"
+                ));
+            }
+            "str".to_owned()
+        }
+        "contains" | "starts_with" | "ends_with" => {
+            expect(0, "str")?;
+            expect(1, "str")?;
+            "bool".to_owned()
+        }
+        "index_of" => {
+            expect(0, "str")?;
+            expect(1, "str")?;
+            "opt<u64>".to_owned()
+        }
+        "replace" => {
+            expect(0, "str")?;
+            expect(1, "str")?;
+            expect(2, "str")?;
+            "str".to_owned()
+        }
+        "trim" | "upper" | "lower" => {
+            expect(0, "str")?;
+            "str".to_owned()
+        }
+        "join" => {
+            expect(0, "list<str>")?;
+            expect(1, "str")?;
+            "str".to_owned()
+        }
+        "sort" | "reverse" => {
+            let ty = infer(&arguments[0], env, ctx)?;
+            let orderable =
+                list_element(&ty).is_some_and(|e| integer_type(e) || e == "str" || e == "bool");
+            if name == "sort" && !orderable {
+                return Err(format!(
+                    "`sort` orders a list of integers, `str` or `bool`, found `{ty}`; sort rows in SQL with ORDER BY"
+                ));
+            }
+            if list_element(&ty).is_none() {
+                return Err(format!("`reverse` needs a list, found `{ty}`"));
+            }
+            ty
+        }
+        "min" | "max" => {
+            let (a, b) = (&arguments[0], &arguments[1]);
+            let ty = if is_const_integer(a) && !is_const_integer(b) {
+                infer(b, env, ctx)?
+            } else {
+                infer(a, env, ctx)?
+            };
+            expect(0, &ty)?;
+            if !integer_type(&ty) && ty != "str" && ty != "dec" {
+                return Err(format!(
+                    "`{name}` compares integers, `dec` or `str`, found `{ty}`"
+                ));
+            }
+            expect(1, &ty)?;
+            ty
+        }
+        "abs" => {
+            let ty = infer(&arguments[0], env, ctx)?;
+            if ty != "i32" && ty != "i64" && ty != "dec" {
+                return Err(format!(
+                    "`abs` is for `i32`, `i64` and `dec` (unsigned values are already positive), found `{ty}`"
+                ));
+            }
+            ty
         }
         "read_text" | "list_dir" | "path_exists" | "subdir" | "write_text" => {
             expect(0, "Dir")?;
@@ -2158,9 +2353,12 @@ fn check_arguments(
     for (index, (argument, expected)) in arguments.iter().zip(params).enumerate() {
         let actual = infer_expected(argument, expected, env, ctx)?;
         if actual != *expected {
-            return Err(format!(
-                "argument {} of `{callee}` expects `{expected}`, found `{actual}`",
-                index + 1
+            return Err(at(
+                argument,
+                format!(
+                    "argument {} of `{callee}` expects `{expected}`, found `{actual}`",
+                    index + 1
+                ),
             ));
         }
     }
@@ -2170,6 +2368,57 @@ fn check_arguments(
 fn integer_type(ty: &str) -> bool {
     matches!(ty, "i32" | "i64" | "u32" | "u64")
 }
+thread_local! {
+    /// The innermost expression whose inference failed (its address); see `infer`.
+    static FOCUS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// An error that `infer` returned: it points at the expression that failed.
+fn expr_err(f: &Function, message: String) -> CheckError {
+    CheckError {
+        focus: FOCUS.with(|c| c.take()),
+        ..err(codes::TYPE_EXPRESSION, f, message)
+    }
+}
+
+/// Runs one inference step and, when it fails, remembers the innermost expression
+/// that failed, so the error can point at it rather than at the whole statement.
+fn focused(
+    expr: &Expression,
+    step: impl FnOnce() -> Result<String, String>,
+) -> Result<String, String> {
+    let outer = FOCUS.with(|c| c.take());
+    let result = step();
+    FOCUS.with(|c| match result {
+        Ok(_) => c.set(outer),
+        Err(_) => {
+            if c.get().is_none() {
+                c.set(Some(expr as *const Expression as usize));
+            }
+        }
+    });
+    result
+}
+
+/// Points an inference error at `expr`, a part of the expression being inferred.
+fn at(expr: &Expression, message: String) -> String {
+    FOCUS.with(|c| c.set(Some(expr as *const Expression as usize)));
+    message
+}
+
+/// The byte range of the expression an error is about, when the parser recorded it.
+fn focus_span(stmt: &Stmt, focus: usize) -> Option<(usize, usize)> {
+    let mut nodes = Vec::new();
+    irq_ast::post_order(stmt.kind.expression()?, &mut nodes);
+    if nodes.len() != stmt.expressions.len() {
+        return None;
+    }
+    let index = nodes
+        .iter()
+        .position(|n| std::ptr::eq(*n, focus as *const Expression))?;
+    Some(stmt.expressions[index])
+}
+
 fn err(code: &'static str, f: &Function, message: String) -> CheckError {
     CheckError {
         code,
@@ -2178,10 +2427,15 @@ fn err(code: &'static str, f: &Function, message: String) -> CheckError {
         line: None,
         span: None,
         fix: None,
+        focus: None,
     }
 }
 
 fn infer(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, String> {
+    focused(expr, || infer_node(expr, env, signatures))
+}
+
+fn infer_node(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, String> {
     let ctx = signatures;
     match expr {
         Expression::Unit => Ok("()".into()),
@@ -2194,6 +2448,7 @@ fn infer(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, Strin
                 ))
             }
         }
+        Expression::Decimal(_) => Ok("dec".into()),
         Expression::Boolean(_) => Ok("bool".into()),
         Expression::String(_) => Ok("str".into()),
         Expression::Name(n) => match env.get(n) {
@@ -2329,7 +2584,7 @@ fn infer(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, Strin
         Expression::None => {
             Err("`none` needs its type from context, e.g. `let x: opt<i64> = none`".into())
         }
-        Expression::Ok(_) | Expression::Err(_) => Err(
+        Expression::Ok(_) | Expression::Err(..) => Err(
             "`ok(...)`/`err(...)` may only appear directly after `return` in a fallible function"
                 .into(),
         ),
@@ -2433,10 +2688,12 @@ fn infer(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, Strin
                 return Err("compile-time integer overflow for default type `i32`".into());
             }
             let t = infer(value, env, signatures)?;
-            if matches!(t.as_str(), "i32" | "i64") {
+            if matches!(t.as_str(), "i32" | "i64" | "dec") {
                 Ok(t)
             } else {
-                Err(format!("unary `-` requires a signed integer, found `{t}`"))
+                Err(format!(
+                    "unary `-` requires a signed integer or `dec`, found `{t}`"
+                ))
             }
         }
         Expression::Unary {
@@ -2463,6 +2720,20 @@ fn infer(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, Strin
                 | BinaryOp::Remainder => {
                     if *op == BinaryOp::Add && l == "str" && r == "str" {
                         return Ok("str".into());
+                    }
+                    if l == "dec" && r == "dec" {
+                        if *op == BinaryOp::Remainder {
+                            return Err(
+                                "`%` is for integers; round a `dec` with `round_dec`".into()
+                            );
+                        }
+                        return Ok("dec".into());
+                    }
+                    if (l == "dec") != (r == "dec") && (integer_type(&l) || integer_type(&r)) {
+                        return Err(format!(
+                            "`dec` and `{}` do not mix: convert the integer with `to_dec(n)`, or write a literal as `2.0`",
+                            if l == "dec" { &r } else { &l }
+                        ));
                     }
                     if l == r && integer_type(&l) {
                         if is_const_integer(expr) {
@@ -2517,11 +2788,11 @@ fn infer(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, Strin
                 | BinaryOp::LessEqual
                 | BinaryOp::Greater
                 | BinaryOp::GreaterEqual => {
-                    if l == r && integer_type(&l) {
+                    if l == r && (integer_type(&l) || l == "str" || l == "dec") {
                         Ok("bool".into())
                     } else {
                         Err(format!(
-                            "ordered comparison requires matching integer types, found `{l}` and `{r}`"
+                            "ordered comparison requires two values of one integer type, `dec` or `str`, found `{l}` and `{r}`"
                         ))
                     }
                 }
@@ -2800,7 +3071,33 @@ fn const_int(expr: &Expression) -> Option<i128> {
     }
 }
 
+/// A literal list or integer, or `sort`/`reverse`/`min`/`max`/`abs` of only
+/// such: its type comes from where it is used.
+fn takes_context(expr: &Expression) -> bool {
+    match expr {
+        Expression::List(_) => true,
+        Expression::Try(inner) => takes_context(inner),
+        Expression::Call { callee, arguments }
+            if matches!(callee.as_str(), "sort" | "reverse" | "min" | "max" | "abs") =>
+        {
+            arguments.iter().all(takes_context)
+        }
+        other => is_const_integer(other),
+    }
+}
+
 fn infer_expected(
+    expr: &Expression,
+    expected: &str,
+    env: &Env,
+    signatures: &Ctx,
+) -> Result<String, String> {
+    focused(expr, || {
+        infer_expected_node(expr, expected, env, signatures)
+    })
+}
+
+fn infer_expected_node(
     expr: &Expression,
     expected: &str,
     env: &Env,
@@ -2854,6 +3151,31 @@ fn infer_expected(
             }
             _ => {}
         }
+    }
+    // Built-ins whose result has their argument's type take it from the context:
+    // `let xs: list<i64> = sort([3, 1])`, `let m: u64 = max(1, 2)`.
+    let call = match expr {
+        Expression::Try(inner) => inner.as_ref(),
+        other => other,
+    };
+    if let Expression::Call { callee, arguments } = call
+        && matches!(callee.as_str(), "sort" | "reverse" | "min" | "max" | "abs")
+        && arguments.iter().all(takes_context)
+    {
+        for argument in arguments {
+            let found = infer_expected(argument, expected, env, signatures)?;
+            if found != expected {
+                return Err(format!("`{callee}` gives `{found}`, expected `{expected}`"));
+            }
+        }
+        if callee == "sort"
+            && !list_element(expected).is_some_and(|e| integer_type(e) || e == "str" || e == "bool")
+        {
+            return Err(format!(
+                "`sort` orders a list of integers, `str` or `bool`, found `{expected}`"
+            ));
+        }
+        return Ok(expected.to_owned());
     }
     if integer_type(expected) && is_const_integer(expr) {
         if has_const_zero_divisor(expr) {

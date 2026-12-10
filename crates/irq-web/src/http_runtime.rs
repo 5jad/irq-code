@@ -202,6 +202,20 @@ impl __RtResponse {
             bytes: None,
         }
     }
+    /// A declared error of a route: `{"error": name}`, with `"message"` when the
+    /// route gave one (`err(Name, "...")`).
+    #[allow(dead_code)]
+    pub(crate) fn failure(status: u16, name: &str, message: Option<&str>) -> Self {
+        let mut response = Self::error(status, name, None);
+        if let Some(message) = message {
+            response.body.pop();
+            response.body.push_str(",\"message\":");
+            __rt_http_str(message, &mut response.body);
+            response.body.push('}');
+        }
+        response
+    }
+
     pub(crate) fn error(status: u16, name: &str, field: Option<&str>) -> Self {
         let mut body = String::from("{\"error\":");
         __rt_http_str(name, &mut body);
@@ -498,7 +512,7 @@ fn __rt_serve(stream: &mut std::net::TcpStream, router: &__RtRouter) -> (String,
         }
     }
     body.truncate(length);
-    __rt_uploads_finish(false);
+    __rt_request_finish(false);
     let body = if multipart {
         let Some(config) = &uploads else {
             return __rt_fail(stream, 415, "UnsupportedMediaType");
@@ -581,7 +595,7 @@ fn __rt_serve(stream: &mut std::net::TcpStream, router: &__RtRouter) -> (String,
             .retain(|(n, _)| n == "ETag" || n == "Cache-Control");
     }
     // Saves happen before the answer, so the next request finds the file.
-    __rt_uploads_finish(response.status < 400);
+    __rt_request_finish(response.status < 400);
     __rt_write_as(stream, &response, method == "HEAD");
     (method, path, response.status)
 }
@@ -1031,8 +1045,8 @@ pub(crate) fn __rt_accept_form(
 
 /// The end of a request that `__rt_serve` did not read (`irq web test`).
 #[allow(dead_code)]
-pub(crate) fn __rt_uploads_done(success: bool) {
-    __rt_uploads_finish(success);
+pub(crate) fn __rt_request_done(success: bool) {
+    __rt_request_finish(success);
 }
 
 /// `application/x-www-form-urlencoded` text of the fields: what the routes
@@ -1207,5 +1221,228 @@ fn __rt_uploads_finish(success: bool) {
     let incoming = __RT_INCOMING.with(|list| std::mem::take(&mut *list.borrow_mut()));
     for file in incoming {
         let _ = std::fs::remove_file(file.path);
+    }
+}
+
+// ---------------------------------------------------------------- mail
+//
+// `send_mail` checks the address and the subject, and queues the message for
+// this request. When the request succeeds it is written to the outbox
+// (`[mail] outbox`), one `.eml` file each; a request that fails sends nothing.
+// A sender thread (db_runtime.rs) delivers the outbox by SMTP when
+// `[mail] smtp` is set; without it, mail stays in the outbox to be read.
+
+/// `[mail]` in irq.toml.
+pub(crate) struct __RtMailConfig {
+    pub(crate) from: String,
+    pub(crate) outbox: std::path::PathBuf,
+}
+
+static __RT_MAIL: std::sync::Mutex<Option<std::sync::Arc<__RtMailConfig>>> =
+    std::sync::Mutex::new(None);
+
+#[allow(dead_code)]
+pub(crate) fn __rt_set_mail(from: &str, outbox: &str) {
+    *__RT_MAIL.lock().unwrap_or_else(|e| e.into_inner()) =
+        Some(std::sync::Arc::new(__RtMailConfig {
+            from: from.to_string(),
+            outbox: std::path::PathBuf::from(outbox),
+        }));
+}
+
+#[allow(dead_code)]
+pub(crate) fn __rt_mail_outbox() -> Option<std::path::PathBuf> {
+    __RT_MAIL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|c| c.outbox.clone())
+}
+
+thread_local! {
+    static __RT_MAILS: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// One plain address: one `@` with text on both sides, at most 254
+/// characters, and nothing that could end a header or add a recipient.
+#[allow(dead_code)]
+pub(crate) fn __rt_mail_address_ok(to: &str) -> bool {
+    let mut parts = to.split('@');
+    let (Some(local), Some(domain), None) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    !local.is_empty()
+        && !domain.is_empty()
+        && to.len() <= 254
+        && to
+            .chars()
+            .all(|c| c.is_ascii_graphic() && !"<>()[],;:\"\\".contains(c))
+}
+
+fn __rt_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = (u32::from(chunk[0]) << 16)
+            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*chunk.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(TABLE[((n >> (18 - 6 * i)) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// `Date:` in the form mail wants: `Sat, 29 Nov 2026 17:05:00 +0000`.
+fn __rt_mail_date(seconds: u64) -> String {
+    let days = (seconds / 86_400) as i64;
+    let rest = seconds % 86_400;
+    // Days since 1970-01-01 to a civil date (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    let weekday = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][(days.rem_euclid(7)) as usize];
+    let months = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    format!(
+        "{weekday}, {day:02} {} {year} {:02}:{:02}:{:02} +0000",
+        months[(month - 1) as usize],
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60
+    )
+}
+
+/// Queues a message for this request; `false` when the address or the
+/// subject is not acceptable (the caller's `InvalidMail`).
+#[allow(dead_code)]
+pub(crate) fn __rt_mail_send(to: &str, subject: &str, text: &str) -> bool {
+    let subject_ok = !subject.is_empty()
+        && subject.chars().count() <= 200
+        && !subject.chars().any(char::is_control);
+    let text_ok = text.chars().count() <= 100_000
+        && !text
+            .chars()
+            .any(|c| c.is_control() && c != '\n' && c != '\r' && c != '\t');
+    let Some(config) = __RT_MAIL.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
+        return false;
+    };
+    if !__rt_mail_address_ok(to) || !subject_ok || !text_ok {
+        return false;
+    }
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let domain = config
+        .from
+        .rsplit('@')
+        .next()
+        .unwrap_or("localhost")
+        .trim_end_matches('>');
+    // Lines end in CRLF; the body is base64, so no line of it is special.
+    let body = text.replace("\r\n", "\n").replace('\n', "\r\n");
+    let encoded = __rt_base64(body.as_bytes());
+    let mut message = format!(
+        "From: {}\r\nTo: {to}\r\nSubject: =?UTF-8?B?{}?=\r\nDate: {}\r\nMessage-ID: <{}@{domain}>\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n",
+        config.from,
+        __rt_base64(subject.as_bytes()),
+        __rt_mail_date(seconds),
+        __rt_random_hex()
+    );
+    for line in encoded.as_bytes().chunks(76) {
+        message.push_str(std::str::from_utf8(line).unwrap_or(""));
+        message.push_str("\r\n");
+    }
+    __RT_MAILS.with(|m| m.borrow_mut().push((to.to_string(), message)));
+    true
+}
+
+/// After the request: a success writes its messages to the outbox.
+fn __rt_mail_finish(success: bool) {
+    let mails = __RT_MAILS.with(|m| std::mem::take(&mut *m.borrow_mut()));
+    if !success || mails.is_empty() {
+        return;
+    }
+    let Some(outbox) = __rt_mail_outbox() else {
+        return;
+    };
+    if std::fs::create_dir_all(&outbox).is_err() {
+        eprintln!("{{\"level\":\"error\",\"mail\":\"cannot create the outbox\"}}");
+        return;
+    }
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    for (index, (to, message)) in mails.into_iter().enumerate() {
+        let name = format!("{millis:013}-{index:03}-{}", &__rt_random_hex()[..12]);
+        // Written whole, then renamed: the sender never reads half a message.
+        let part = outbox.join(format!("{name}.part"));
+        let done = outbox.join(format!("{name}.eml"));
+        let content = format!("X-Irq-Envelope-To: {to}\r\n{message}");
+        if std::fs::write(&part, content)
+            .and_then(|()| std::fs::rename(&part, &done))
+            .is_err()
+        {
+            eprintln!("{{\"level\":\"error\",\"mail\":\"cannot write to the outbox\"}}");
+        }
+    }
+}
+
+/// The end of a request, a job or a test case: files and mail take effect
+/// only when it succeeded.
+#[allow(dead_code)]
+pub(crate) fn __rt_request_finish(success: bool) {
+    __rt_uploads_finish(success);
+    __rt_mail_finish(success);
+}
+
+// ---------------------------------------------------------------- jobs
+//
+// `[jobs.<name>]`: each job has a thread that runs it `every` seconds after
+// its last run ended (the first, `every` after start), so one job never
+// overlaps itself. A panic is caught like a request's, and every run logs a line.
+
+/// One job: its name, its period in seconds, and its run.
+pub(crate) type __RtJob = (&'static str, u64, fn() -> Result<(), String>);
+
+#[allow(dead_code)]
+pub(crate) fn __rt_jobs_start(jobs: Vec<__RtJob>) {
+    for (name, every, run) in jobs {
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(every));
+                let started = std::time::Instant::now();
+                let outcome = std::panic::catch_unwind(run).unwrap_or_else(|_| Err("panic".into()));
+                let ms = started.elapsed().as_millis();
+                let mut line = String::from("{");
+                if outcome.is_err() {
+                    line.push_str("\"level\":\"error\",");
+                }
+                line.push_str("\"job\":");
+                __rt_http_str(name, &mut line);
+                match &outcome {
+                    Ok(()) => line.push_str(",\"status\":\"ok\""),
+                    Err(why) => {
+                        line.push_str(",\"status\":\"failed\",\"why\":");
+                        __rt_http_str(why, &mut line);
+                    }
+                }
+                line.push_str(&format!(",\"ms\":{ms}}}"));
+                eprintln!("{line}");
+            }
+        });
     }
 }

@@ -1,0 +1,21 @@
+mod common_prefix
+
+pub fn common_prefix(xs: list<str>) -> str
+  body:
+    let mut prefix: list<str> = []
+    let mut first: bool = true
+    for x in xs:
+      let chars: list<str> = split(x, "")
+      if first:
+        prefix = chars
+        first = false
+      else:
+        let mut kept: list<str> = []
+        let mut i: u64 = 0
+        while i < len(prefix) and i < len(chars):
+          if get(prefix, i) != get(chars, i):
+            break
+          kept = push(kept, get(prefix, i))
+          i = i + 1
+        prefix = kept
+    return join(prefix, "")

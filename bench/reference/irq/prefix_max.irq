@@ -1,0 +1,11 @@
+mod prefix_max
+
+pub fn prefix_max(xs: list<i64>) -> list<i64>
+  body:
+    let mut out: list<i64> = []
+    let mut best: i64 = 0
+    for x in xs:
+      if len(out) == 0 or x > best:
+        best = x
+      out = push(out, best)
+    return out

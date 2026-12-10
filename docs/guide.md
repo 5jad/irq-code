@@ -1,6 +1,6 @@
 # The IRQ Language Guide
 
-> **Version:** IRQ 0.8 · **Audience:** programmers learning IRQ, and AI models that write it.
+> **Version:** IRQ 0.9 · **Audience:** programmers learning IRQ, and AI models that write it.
 > **Status:** complete description of the language as implemented today. The normative,
 > condensed reference is [`spec.md`](spec.md); the reference interpreter
 > (`crates/irq-interp`) defines exact behaviour. Every complete program in this guide is
@@ -172,6 +172,8 @@ use <other_module>             # zero or more, right after `mod`
   body none let mut if else while for break return match try ok err and or not true false
   i32 i64 u32 u64 bool str Result const enum errdef test old null opt some`. Also avoid naming
   things `continue`, `in`, `list`, `Dir`, `result`, `fs`, or a built-in function name.
+  **Field names** of structs and enum variants are the exception: any name, reserved words
+  included, so JSON names fit (`body: str`, then `m.body` and `Message(body: ...)`).
 - **Required spaces:** after every comma, after `:` in parameters and fields, around `and` /
   `or`, around `->` and `|` in signatures. `irq fmt` produces the canonical spacing.
 - **Files** are UTF-8 with LF (or CRLF) line endings, at most 1 MiB and 100,000 tokens.
@@ -186,6 +188,7 @@ use <other_module>             # zero or more, right after `mod`
 | `i64` | −9,223,372,036,854,775,808 … 9,223,372,036,854,775,807 | signed 64-bit |
 | `u32` | 0 … 4,294,967,295 | unsigned 32-bit |
 | `u64` | 0 … 18,446,744,073,709,551,615 | unsigned 64-bit; also the type of lengths and positions |
+| `dec` | ±100,000,000,000,000,000,000 with 6 decimals | exact decimals for money and rates ([below](#exact-decimals-dec)) |
 | `bool` | `true`, `false` | |
 | `str` | Unicode text | length and positions count characters (code points), not bytes |
 | `()` | the single value `()` | "nothing"; the result of an action |
@@ -196,7 +199,7 @@ use <other_module>             # zero or more, right after `mod`
 | `opt<T>` | `some(value)`, `none` | a value that may be missing; read it with `match` ([below](#optional-values-optt)) |
 | `Dir` | — | a directory capability; only the host can create one ([§16](#16-files-and-capabilities)) |
 
-There are **no** floats, chars, tuples, generics, references or `null`. Use the patterns in [§22](#22-cookbook) instead.
+There are **no** floats (use `dec`), chars, tuples, generics, references or `null`. Use the patterns in [§22](#22-cookbook) instead.
 
 ### Value semantics
 
@@ -222,6 +225,7 @@ into in-place updates, so value semantics does not mean slow loops.
 | Kind | Examples | Notes |
 | --- | --- | --- |
 | integer | `0`, `42`, `-7`, `18446744073709551615` | decimal only: no `0x`, no `_` separators, no suffixes |
+| decimal | `0.5`, `19.99`, `-0.000001` | a `dec`; digits on both sides of `.`, at most 6 after it |
 | bool | `true`, `false` | |
 | string | `"hello"`, `"line\n"`, `"say \"hi\""` | escapes: `\n` `\t` `\r` `\"` `\\` only |
 | unit | `()` | |
@@ -257,7 +261,48 @@ return to_i64(n)     # n: u64 → error E0204: `to_i64` can lose data here and f
                      # Overflow; handle it with `try to_i64(...)` or `match`
 ```
 
-`to_str(x)` turns an integer, `bool` or `str` into text.
+`to_str(x)` turns an integer, `bool`, `dec` or `str` into text.
+
+### Exact decimals: `dec`
+
+`dec` is for money, prices and rates: `0.1 + 0.2 == 0.3` holds. A `dec` keeps exactly 6
+decimal places, up to 10^20 either way. `+`, `-` and comparisons are exact; `*` and `/`
+round the 7th decimal half to even (banker's rounding). A result out of range traps with
+`Overflow`, and `/` by zero with `DivisionByZero`, like integers. There is no `%`.
+
+`dec` and the integer types never mix: write `price * to_dec(quantity)`. A decimal
+literal is always a `dec` (`let rate: dec = 0.15`); an integer literal is not
+(`let total: dec = 0.0`, not `0`).
+
+| Function | Result | |
+| --- | --- | --- |
+| `to_dec(n)` | `dec` | any integer |
+| `int_part(d)` | `i64` | the whole part, toward zero; fails with `Overflow` |
+| `parse_dec(s)` | `dec` | `"12"`, `"-0.5"`: digits, at most 6 decimals; fails with `InvalidNumber` |
+| `round_dec(d, places)` | `dec` | rounded half to even; `places` a literal 0 to 6 |
+| `format_dec(d, places)` | `str` | rounded, with exactly that many decimals: `"12.50"` |
+| `to_str(d)` | `str` | the shortest exact text: `"12.5"` |
+| `abs(d)`, `min(a, b)`, `max(a, b)` | `dec` | |
+
+```irq
+mod money
+
+pub struct Line
+  price: dec
+  quantity: i64
+
+pub fn total(lines: list<Line>, tax_rate: dec) -> str
+  body:
+    let mut sum: dec = 0.0
+    for line in lines:
+      sum = sum + line.price * to_dec(line.quantity)
+    let tax: dec = round_dec(sum * tax_rate, 2)
+    return format_dec(sum + tax, 2)
+```
+
+In JSON a `dec` is a number (`19.99`), read exactly from its text. In an irq-web app a
+`dec` can be a form, query or path value and a database column; it is stored as text
+(`"19.99"`), so declare such columns `TEXT` and compare them in IRQ, not in SQL.
 
 ### Optional values: `opt<T>`
 
@@ -327,6 +372,24 @@ name.a.b = expression              # nested field assignment
   that block.
 - There are no compound operators: write `i = i + 1`, not `i += 1`.
 
+### Constants
+
+```irq
+mod shop
+
+const MAX_ITEMS: u64 = 20
+pub const VAT: dec = 0.15
+
+pub fn fits(items: list<str>) -> bool
+  body:
+    return len(items) <= MAX_ITEMS
+```
+
+A constant is declared at the top level with `const NAME: Type = value`, where the name is
+`UPPER_SNAKE_CASE` and the value a literal: a number (optionally negative), text, `true`,
+`false`, or a list of them. Use it by name; another module that `use`s this one reads a
+`pub const` as `shop.VAT`. A variable or parameter may not have a constant's name.
+
 ---
 
 ## 6. Expressions and operators
@@ -354,7 +417,7 @@ Use parentheses whenever it helps readability: `(a + b) * c`, `not (x == y)`.
   `to_str(n)`.
 - `==` and `!=` work on every type except `Dir` (integers, bools, strings, lists, structs;
   lists and structs compare element by element / field by field).
-- `<` `<=` `>` `>=` work on **integers only**. Strings cannot be ordered with them.
+- `<` `<=` `>` `>=` work on integers of the same type and on strings.
 - Conditions of `if` / `while` must be `bool`: `if n:` is an error; write `if n != 0:`.
 - There is no ternary operator and no `if`-expression. Use an `if` statement with two
   `return`s or two assignments.
@@ -463,7 +526,7 @@ block** (put it inside an `if` when it is conditional).
 ```irq
 mod search
 
-pub fn index_of(xs: list<i64>, target: i64) -> i64
+pub fn position_of(xs: list<i64>, target: i64) -> i64
   body:
     let mut i: i64 = 0
     for x in xs:
@@ -607,10 +670,70 @@ pub fn port_or_default(text: str) -> u32
         return 8080
 ```
 
+### Which error it was
+
+The `e` of an `err(e)` arm can be matched by name, with one arm per error the call can
+give, in the order its `| err(...)` lists them (no catch-all, like an enum):
+
+```irq
+mod sizes
+
+fn check(n: i64) -> i64 | err(TooSmall, TooBig)
+  body:
+    if n < 0:
+      return err(TooSmall)
+    if n > 10:
+      return err(TooBig)
+    return ok(n)
+
+pub fn describe(n: i64) -> str
+  body:
+    match check(n):
+      ok(v):
+        return "fine"
+      err(e):
+        match e:
+          TooSmall:
+            return "below zero"
+          TooBig:
+            return "above ten"
+```
+
+### Error messages
+
+An error can carry a message for people, written after its name. `error_message(e)` reads
+it in an `err(e)` arm (`""` when the error has none). The match still goes by name, and a
+re-raised `err(e)` or a `try` keeps the message:
+
+```irq
+mod signup
+
+fn check_name(name: str) -> str | err(InvalidName)
+  body:
+    if len(name) == 0:
+      return err(InvalidName, "a name cannot be empty")
+    return ok(name)
+
+pub fn explain(name: str) -> str
+  body:
+    match check_name(name):
+      ok(v):
+        return v
+      err(e):
+        return error_message(e)
+```
+
+The message is any `str` expression. `irq run` prints it next to the name
+(`{"status":"err","error":"InvalidName","message":"a name cannot be empty"}`), and a web
+error response includes it. When a failure must carry details for code to read (which
+field, how far off), return an enum whose variants hold them instead (see
+[§14](#14-structs-and-enums)).
+
 ### Built-in error names
 
 `Overflow`, `DivisionByZero`, `OutOfBounds`, `InvalidNumber`, `NotFound`, `Denied`,
-`InvalidPath`, `InvalidData`, `IoError`. You may use them in your own functions too.
+`InvalidPath`, `InvalidData`, `IoError`, `InvalidTime`. You may use them in your own
+functions too.
 
 ### Trap names
 
@@ -703,6 +826,8 @@ let first: i64 = try get(xs, 0)     # can fail with OutOfBounds
 xs = try set(xs, 0, 99)             # replace an element; can fail with OutOfBounds
 for x in xs:                        # iterate over a snapshot
   ...
+let s: list<i64> = sort(xs)         # smallest first (integers, str or bool)
+let r: list<i64> = reverse(xs)      # last first
 ```
 
 - Positions are `u64` and start at `0`.
@@ -801,8 +926,8 @@ pub fn report(text: str) -> str
 - `str` holds Unicode text. `len(s)` counts **characters** (code points), and every position
   is a character position. `len("عالم") == 4`.
 - `+` joins strings. Convert numbers with `to_str(n)`.
-- `==` / `!=` compare strings. There is no `<` on strings; compare character codes with
-  `code_at` if you need an order.
+- `==` / `!=` compare strings, and `<` `<=` `>` `>=` order them by character code
+  (`"B" < "a"`, as in a dictionary that puts capitals first).
 - A string literal is one line; use `\n` for a newline.
 
 | Function | Result | Fails with |
@@ -813,6 +938,12 @@ pub fn report(text: str) -> str
 | `slice(s, start, end)` | characters `start .. end-1` | `OutOfBounds` |
 | `split(s, sep)` | `list<str>`; `split(s, "")` gives the characters | |
 | `parse_i64(s)` | `i64` | `InvalidNumber` |
+| `contains(s, part)` / `starts_with(s, p)` / `ends_with(s, p)` | `bool` | |
+| `index_of(s, part)` | `opt<u64>`: the character position of the first `part` | |
+| `replace(s, from, to)` | every `from` replaced (an empty `from` changes nothing) | |
+| `trim(s)` | without spaces and line breaks at both ends | |
+| `upper(s)` / `lower(s)` | in capitals / small letters (Unicode) | |
+| `join(parts, sep)` | a `list<str>` joined with `sep` | |
 | `to_str(x)` | text of an integer, `bool` or `str` | |
 
 ```irq
@@ -904,6 +1035,32 @@ as above.
 
 Unexpected input is never ignored.
 
+
+### Times
+
+A time is an `i64`: milliseconds since 1970-01-01 00:00 UTC, as `now_ms(clock)` gives.
+`format_time(ms, pattern)` writes it and `parse_time(text, pattern)` reads it back; in a
+pattern `YYYY` is the year, `MM` the month, `DD` the day, `hh` the hour (00-23), `mm` the
+minute, `ss` the second and `SSS` the millisecond, and any other character stands for
+itself. `parse_time` fails with `InvalidTime` unless the text matches the pattern exactly
+and names a real date (`2026-02-30` does not).
+
+```irq
+mod times
+
+pub fn days_between(a: str, b: str) -> i64 | err(InvalidTime)
+  body:
+    let from: i64 = try parse_time(a, "YYYY-MM-DD")
+    let to: i64 = try parse_time(b, "YYYY-MM-DD")
+    return ok((to - from) / 86400000)
+
+pub fn in_baghdad(ms: i64) -> str
+  body:
+    return format_time(ms + 3 * 3600000, "DD/MM/YYYY hh:mm")
+```
+
+Times are UTC; add an offset for local time (Baghdad is UTC+3). `weekday(ms)` is 1 for
+Monday to 7 for Sunday.
 ---
 
 ## 14. Structs and enums
@@ -1233,12 +1390,26 @@ fallible and needs `try` or `match`.
 | `char_at(s, i)` | `str`, `u64` | `str` | `OutOfBounds` |
 | `code_at(s, i)` | `str`, `u64` | `u32` | `OutOfBounds` |
 | `slice(s, a, b)` | `str`, `u64`, `u64` | `str` | `OutOfBounds` |
-| `to_str(x)` | integer, `bool` or `str` | `str` | |
+| `to_str(x)` | integer, `bool`, `dec` or `str` | `str` | |
 | `parse_i64(s)` | `str` | `i64` | `InvalidNumber` |
 | `encode_json(v)` | any storable value | `str` | |
+| `error_message(e)` | the `e` of an `err(e)` arm | `str` (`""` without a message) | |
 | `let x: T = try decode_json(s)` | `str` | `T` from context | `InvalidData` |
 | `to_i32(x)` `to_i64(x)` `to_u32(x)` `to_u64(x)` | any integer | that type | `Overflow` when lossy (§4) |
 | `checked_add/sub/mul(a, b)` | two of the same integer type | that type | `Overflow` |
+| `min(a, b)` / `max(a, b)` | two integers of one type, two `dec` or two `str` | that type | |
+| `abs(n)` | `i32`, `i64` or `dec` | that type | `Overflow` (only for the smallest value) |
+| `to_dec(n)` / `int_part(d)` | integer / `dec` | `dec` / `i64` | — / `Overflow` |
+| `parse_dec(s)` | `str` | `dec` | `InvalidNumber` |
+| `round_dec(d, p)` / `format_dec(d, p)` | `dec`, literal 0-6 | `dec` / `str` | |
+| `sort(xs)` / `reverse(xs)` | a list (`sort`: of integers, `str` or `bool`) | that list type | |
+| `contains`, `starts_with`, `ends_with` | two `str` | `bool` | |
+| `index_of(s, part)` | two `str` | `opt<u64>` | |
+| `replace(s, from, to)`, `trim(s)`, `upper(s)`, `lower(s)` | `str` | `str` | |
+| `join(parts, sep)` | `list<str>`, `str` | `str` | |
+| `format_time(ms, pattern)` | `i64`, `str` | `str` | |
+| `parse_time(text, pattern)` | `str`, `str` | `i64` | `InvalidTime` |
+| `weekday(ms)` | `i64` | `u32`: 1 Monday ... 7 Sunday | |
 | `checked_div/rem(a, b)` | two of the same integer type | that type | `DivisionByZero`, `Overflow` |
 | `read_text(d, p)` | `Dir`, `str` | `str` | `NotFound`, `Denied`, `InvalidPath`, `InvalidData` |
 | `write_text(d, p, t)` | `Dir`, `str`, `str` | `()` | `NotFound`, `Denied`, `InvalidPath`, `IoError` |
@@ -1345,7 +1516,8 @@ What it means precisely:
 | `Dir` | a directory path (`irq run` only) |
 | `Stdout`, `Stderr`, `Stdin`, `Env`, `Clock` | nothing: granted automatically |
 | final `args: list<str>` | all remaining arguments |
-| `list<T>`, `map<K, V>`, `opt<T>`, structs, enums | not accepted; write a small wrapper function that builds them |
+| `dec` | a decimal: `12.5`, `-0.25` |
+| `list<T>`, `map<K, V>`, `opt<T>`, structs, enums | JSON, read like `decode_json`: `'[1, 2]'`, `'{"x": 1}'`, `'"Red"'`, `null` |
 
 ### Results and exit codes
 
@@ -1556,19 +1728,17 @@ pub fn total(g: list<list<i64>>) -> i64
 
 ### Building text
 
+`join(parts, sep)` puts a list of strings together; build the parts with a loop:
+
 ```irq
 mod report
 
-pub fn join(parts: list<str>, sep: str) -> str
+pub fn line(names: list<str>, total: i64) -> str
   body:
-    let mut out: str = ""
-    let mut first: bool = true
-    for p in parts:
-      if not first:
-        out = out + sep
-      out = out + p
-      first = false
-    return out
+    let mut parts: list<str> = []
+    for n in names:
+      parts = push(parts, upper(trim(n)))
+    return join(sort(parts), ", ") + ": " + to_str(total)
 ```
 
 ---
@@ -1611,9 +1781,9 @@ syntax that is not in this guide: anything not described here does not exist.
 
 ## 24. Limits and what does not exist
 
-**Not in the language (yet):** floating point, `char`, tuples,
+**Not in the language (yet):** floating point (`dec` covers money), `char`, tuples,
 generics, closures, traits/interfaces, references, `null`, exceptions, global
-variables, constants, string ordering, hexadecimal literals, multi-line strings, network,
+variables, hexadecimal literals, multi-line strings, network,
 randomness, processes, files other than through `Dir`, and binary data (`bytes`).
 
 **Tooling limits:**
@@ -1621,8 +1791,6 @@ randomness, processes, files other than through `Dir`, and binary data (`bytes`)
 - `irq verify` handles loop-free integer and `bool` code; loops need invariants, which are not
   supported yet.
 - `irq run` needs `rustc`; `irq interpret` needs nothing but cannot grant directories.
-- `irq run` cannot pass lists, structs or enums as arguments.
-- `irq lsp` analyses one file at a time.
 - The file capability is a language-level guarantee, not an OS sandbox.
 
 **Hard limits:** 1 MiB and 100,000 tokens per file; 1024 files per project; paths up to 4096

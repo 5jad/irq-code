@@ -1,0 +1,41 @@
+mod error_messages
+
+# An error may carry a message: `err(Name, "what went wrong")`. `try` and
+# `return err(e)` pass it on; `error_message(e)` reads it ("" when there is none).
+
+const MAX_NAME: u64 = 10
+
+pub fn check_name(name: str) -> str | err(EmptyName, LongName)
+  body:
+    let clean: str = trim(name)
+    if clean == "":
+      return err(EmptyName)
+    if len(clean) > MAX_NAME:
+      return err(LongName, "the name has " + to_str(len(clean)) + " characters; at most " + to_str(MAX_NAME))
+    return ok(clean)
+
+pub fn register(name: str) -> str | err(EmptyName, LongName)
+  body:
+    let clean: str = try check_name(name)
+    return ok("welcome " + clean)
+
+pub fn explain(name: str) -> str
+  body:
+    match check_name(name):
+      ok(v):
+        return "ok"
+      err(e):
+        match e:
+          EmptyName:
+            return "empty: [" + error_message(e) + "]"
+          LongName:
+            return "long: " + error_message(e)
+
+pub fn rethrow(name: str) -> str | err(EmptyName, LongName)
+  body:
+    match check_name(name):
+      ok(v):
+        return ok(v)
+      err(e):
+        let m: str = error_message(e)
+        return err(e)

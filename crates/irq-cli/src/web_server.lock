@@ -352,9 +352,11 @@ dependencies = [
  "getrandom 0.4.3",
  "postgres",
  "rusqlite",
+ "rustls",
  "sha2",
  "tokio-postgres-rustls",
  "ureq",
+ "webpki-roots",
 ]
 
 [[package]]

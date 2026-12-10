@@ -12,8 +12,10 @@ pub struct Title
 
 pub fn title(text: str) -> Title | err(InvalidTitle)
   body:
-    if len(text) == 0 or len(text) > 200:
-      return err(InvalidTitle)
+    if len(text) == 0:
+      return err(InvalidTitle, "a title cannot be empty")
+    if len(text) > 200:
+      return err(InvalidTitle, "a title is at most 200 characters")
     return ok(Title(value: text))
 
 test "a title is 1 to 200 characters"

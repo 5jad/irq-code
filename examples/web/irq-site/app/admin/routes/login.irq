@@ -1,0 +1,22 @@
+use accounts
+
+pub struct Payload
+  email: str
+  password: str
+
+# POST /admin/login: a session cookie, then the messages; the same answer for
+# a wrong email and a wrong password.
+pub fn post(payload: Payload, db: Db) -> Redirect | err(DbError)
+  auth: none
+  reads: db
+  writes: db
+  body:
+    match accounts.email(payload.email):
+      ok(address):
+        match accounts.login(db, address, payload.password):
+          ok(session):
+            return ok(sign_in("/admin/messages", session.token))
+          err(e):
+            return ok(redirect("/admin?failed=true"))
+      err(e):
+        return ok(redirect("/admin?failed=true"))

@@ -1,0 +1,53 @@
+# Accounts own the `accounts` table. The first account is the admin.
+
+struct Login
+  id: i64
+  password_hash: str
+  admin: bool
+
+struct Found
+  id: i64
+
+pub fn register(db: Db, address: Email, password: str) -> Account | err(EmailTaken, WeakPassword, DbError)
+  reads: db
+  writes: db
+  body:
+    if not strong_enough(password):
+      return err(WeakPassword)
+    let taken: opt<Found> = try query_opt(db, "SELECT id FROM accounts WHERE email = ?", [address])
+    if taken != none:
+      return err(EmailTaken)
+    let first: opt<Found> = try query_opt(db, "SELECT id FROM accounts LIMIT 1", [])
+    let admin: bool = first == none
+    let id: i64 = try insert(db, "INSERT INTO accounts (email, password_hash, admin) VALUES (?, ?, ?)", [address, hash_password(password), admin])
+    return ok(Account(id: id, email: address.value))
+
+# An unknown email and a wrong password give the same error.
+pub fn login(db: Db, address: Email, password: str) -> Session | err(WrongPassword, DbError)
+  reads: db
+  writes: db
+  body:
+    let found: opt<Login> = try query_opt(db, "SELECT id, password_hash, admin FROM accounts WHERE email = ?", [address])
+    match found:
+      some(account):
+        if not verify_password(password, account.password_hash):
+          return err(WrongPassword)
+        let mut roles: list<str> = []
+        if account.admin:
+          roles = push(roles, "admin")
+        let token: str = try start_session(db, account.id, roles)
+        return ok(Session(token: token))
+      none:
+        return err(WrongPassword)
+
+pub fn account(db: Db, id: i64) -> Account | err(NotFound, DbError)
+  reads: db
+  body:
+    let found: Account = try query_one(db, "SELECT id, email FROM accounts WHERE id = ?", [id])
+    return ok(found)
+
+pub fn everyone(db: Db) -> list<Account> | err(DbError)
+  reads: db
+  body:
+    let found: list<Account> = try query(db, "SELECT id, email FROM accounts ORDER BY id", [])
+    return ok(found)

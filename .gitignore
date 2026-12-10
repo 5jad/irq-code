@@ -30,3 +30,5 @@ bench/runs/
 __pycache__/
 bench/web/node/node_modules/
 bench/web/runs/
+crates/irq-cli/data/
+examples/web/*/data/

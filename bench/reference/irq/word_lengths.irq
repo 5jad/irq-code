@@ -1,0 +1,8 @@
+mod word_lengths
+
+pub fn word_lengths(xs: list<str>) -> list<u64>
+  body:
+    let mut out: list<u64> = []
+    for x in xs:
+      out = push(out, len(x))
+    return out

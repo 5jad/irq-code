@@ -51,17 +51,32 @@ fn emit_prelude(tags: BTreeSet<String>, db: bool, uploads: bool, out: &mut Strin
     out.push_str(
         "pub enum IrqTrap { Overflow, DivisionByZero, ContractViolation, OutOfBounds }\n\n",
     );
+    // A declared error: its name, and the message of `err(Name, message)`.
+    // `IrqError::Name` is a constant without a message, so runtime code and
+    // patterns name errors as if `IrqError` were a plain enum.
+    let tags: Vec<String> = tags.into_iter().collect();
     out.push_str("#[derive(Debug, Clone, Copy, PartialEq, Eq)]\n");
-    writeln!(
-        out,
-        "pub enum IrqError {{ {} }}\n",
-        tags.into_iter().collect::<Vec<_>>().join(", ")
-    )
-    .unwrap();
+    writeln!(out, "pub enum IrqErrorKind {{ {} }}\n", tags.join(", ")).unwrap();
+    out.push_str("#[derive(Clone, PartialEq, Eq)]\npub struct IrqError { pub kind: IrqErrorKind, pub message: Option<String> }\n");
+    out.push_str("impl ::std::fmt::Debug for IrqError {\n    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result { ::std::fmt::Debug::fmt(&self.kind, f) }\n}\n");
+    out.push_str("#[allow(non_upper_case_globals, dead_code)]\nimpl IrqError {\n");
+    for tag in &tags {
+        writeln!(
+            out,
+            "    pub const {tag}: IrqError = IrqError {{ kind: IrqErrorKind::{tag}, message: None }};"
+        )
+        .unwrap();
+    }
+    out.push_str("    /// `\"message\":\"...\"` after a comma, or nothing.\n    fn message_json(&self) -> String { match &self.message { Some(m) => { let mut s = String::from(\",\\\"message\\\":\"); __rt_json_str(m, &mut s); s } None => String::new() } }\n");
+    out.push_str("}\n\n");
     out.push_str(FS_RUNTIME);
     out.push_str(JSON_RUNTIME);
     out.push_str(IO_RUNTIME);
     out.push_str(HTML_RUNTIME);
+    out.push_str(TEXT_RUNTIME);
+    out.push_str(TIME_RUNTIME);
+    out.push_str(DEC_RUNTIME);
+    out.push_str(DEC_TYPE);
     if db {
         out.push_str(DB_RUNTIME);
     }
@@ -105,6 +120,41 @@ fn __rt_irq_delete_upload(id: &str) -> Result<(), IrqError> {
 }
 "#;
 
+/// Text built-ins: positions count characters, as `len` and `slice` do.
+const TEXT_RUNTIME: &str = r#"
+#[allow(dead_code)]
+fn __rt_index_of(s: &str, part: &str) -> Option<u64> {
+    s.find(part).map(|at| s[..at].chars().count() as u64)
+}
+#[allow(dead_code)]
+fn __rt_replace(s: &str, from: &str, to: &str) -> String {
+    if from.is_empty() { s.to_string() } else { s.replace(from, to) }
+}
+"#;
+
+/// Exact decimals (`dec`), shared with the reference interpreter.
+const DEC_RUNTIME: &str = include_str!("dec_runtime.rs");
+
+/// `dec` as a Rust type: millionths in an i128, ordered like numbers.
+const DEC_TYPE: &str = r#"
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct IrqDec(pub i128);
+impl ::std::fmt::Display for IrqDec {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        f.write_str(&__rt_dec_to_str(self.0))
+    }
+}
+impl IrqJson for IrqDec {
+    fn irq_json(&self, out: &mut String) { out.push_str(&__rt_dec_to_str(self.0)); }
+    fn irq_from_json(v: &IrqJsonValue) -> Option<Self> {
+        match v { IrqJsonValue::Int(t) | IrqJsonValue::Real(t) => __rt_dec_parse(t).map(IrqDec), _ => None }
+    }
+}
+"#;
+
+/// Times: formatting and parsing, shared with the reference interpreter.
+const TIME_RUNTIME: &str = include_str!("time_runtime.rs");
+
 /// The HTML builder, shared with the reference interpreter.
 const HTML_RUNTIME: &str = include_str!("html_runtime.rs");
 
@@ -119,6 +169,13 @@ pub fn needs_database(modules: &[Module]) -> bool {
 const DB_RUNTIME: &str = r#"
 #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct IrqDb;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct IrqHttp;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct IrqMail;
+
+/// Queues a message for this request (see http_runtime.rs).
+#[allow(dead_code)]
+fn __rt_irq_send_mail(to: &str, subject: &str, text: &str) -> Result<(), IrqError> {
+    if __rt_mail_send(to, subject, text) { Ok(()) } else { Err(IrqError::InvalidMail) }
+}
 
 /// Who sent the request: built by the server from the session, never by IRQ code.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -180,6 +237,11 @@ impl IrqDbColumn for String {
     fn irq_to_db(&self) -> Option<IrqDbValue> { Some(IrqDbValue::Text(self.clone())) }
 }
 impl IrqDbRow for String { fn irq_from_row(_c: &[String], v: &[IrqDbValue]) -> Option<Self> { if v.len() != 1 { return None; } <String as IrqDbColumn>::irq_from_db(&v[0]) } }
+impl IrqDbColumn for IrqDec {
+    fn irq_from_db(v: &IrqDbValue) -> Option<Self> { match v { IrqDbValue::Text(s) => __rt_dec_parse(s).map(IrqDec), IrqDbValue::Int(n) => Some(IrqDec(__rt_dec_from_int(i128::from(*n)))), _ => None } }
+    fn irq_to_db(&self) -> Option<IrqDbValue> { Some(IrqDbValue::Text(__rt_dec_to_str(self.0))) }
+}
+impl IrqDbRow for IrqDec { fn irq_from_row(_c: &[String], v: &[IrqDbValue]) -> Option<Self> { if v.len() != 1 { return None; } <IrqDec as IrqDbColumn>::irq_from_db(&v[0]) } }
 impl<T: IrqDbColumn> IrqDbColumn for Option<T> {
     fn irq_from_db(v: &IrqDbValue) -> Option<Self> { match v { IrqDbValue::Null => Some(None), other => T::irq_from_db(other).map(Some) } }
     fn irq_to_db(&self) -> Option<IrqDbValue> { match self { None => Some(IrqDbValue::Null), Some(v) => v.irq_to_db() } }
@@ -294,7 +356,7 @@ const JSON_RUNTIME: &str = r#"/// JSON runtime behind `encode_json`/`decode_json
 /// interpreter (crates/irq-interp/src/json.rs); differential tests compare them.
 #[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq)]
-pub enum IrqJsonValue { Null, Bool(bool), Int(String), Real, Str(String), Arr(Vec<IrqJsonValue>), Obj(Vec<(String, IrqJsonValue)>) }
+pub enum IrqJsonValue { Null, Bool(bool), Int(String), Real(String), Str(String), Arr(Vec<IrqJsonValue>), Obj(Vec<(String, IrqJsonValue)>) }
 
 #[allow(dead_code)]
 pub trait IrqJson: Sized {
@@ -524,7 +586,8 @@ impl __RtJsonParser {
             if !matches!(self.peek(), Some('0'..='9')) { return None; }
             self.digits();
         }
-        Some(if real { IrqJsonValue::Real } else { IrqJsonValue::Int(self.chars[start..self.pos].iter().collect()) })
+        let text: String = self.chars[start..self.pos].iter().collect();
+        Some(if real { IrqJsonValue::Real(text) } else { IrqJsonValue::Int(text) })
     }
     fn hex4(&mut self) -> Option<u32> {
         let digits: String = self.chars.get(self.pos..self.pos + 4)?.iter().collect();
@@ -766,7 +829,7 @@ fn __rt_list_dir(dir: &IrqDir, path: &str) -> Result<Vec<String>, IrqError> {
 fn __rt_path_exists(dir: &IrqDir, path: &str) -> Result<bool, IrqError> {
     match __rt_resolve(dir, path, true) {
         Ok(target) => Ok(std::fs::symlink_metadata(&target).is_ok()),
-        Err(IrqError::NotFound) => Ok(false),
+        Err(e) if e.kind == IrqErrorKind::NotFound => Ok(false),
         Err(e) => Err(e),
     }
 }
@@ -790,7 +853,7 @@ type DbIds = Option<BTreeSet<String>>;
 fn uses_db(modules: &[&Module]) -> DbIds {
     let native = |f: &irq_hir::Function| {
         let mut found = f.parameters.iter().any(
-            |(_, t)| matches!(t, Type::Cap(c) if c == "Db" || c == "CurrentUser" || c == "Http"),
+            |(_, t)| matches!(t, Type::Cap(c) if c == "Db" || c == "CurrentUser" || c == "Http" || c == "Mail"),
         );
         irq_hir::visit_expressions(f, &mut |e| {
             if let ExpressionKind::Intrinsic { name, .. } = &e.kind
@@ -818,7 +881,7 @@ fn uses_db(modules: &[&Module]) -> DbIds {
 fn db_scalar(ty: &Type) -> bool {
     matches!(
         ty,
-        Type::I32 | Type::I64 | Type::U32 | Type::U64 | Type::Bool | Type::Str
+        Type::I32 | Type::I64 | Type::U32 | Type::U64 | Type::Bool | Type::Str | Type::Dec
     )
 }
 
@@ -1170,6 +1233,9 @@ fn runner(
                 "match args[{at}].as_str() {{ \"true\" => true, \"false\" => false, _ => __rt_usage(\"argument `{name}` must be true or false\") }}"
             ),
             Type::Str => format!("args[{at}].clone()"),
+            Type::Dec => format!(
+                "IrqDec(__rt_dec_parse(&args[{at}]).unwrap_or_else(|| __rt_usage(\"argument `{name}` must be a decimal such as 12.5\")))"
+            ),
             Type::Unit => format!(
                 "if args[{at}] == \"()\" {{ () }} else {{ __rt_usage(\"argument `{name}` must be ()\") }}"
             ),
@@ -1177,16 +1243,15 @@ fn runner(
             Type::Dir => format!(
                 "IrqDir::grant(&args[{at}]).unwrap_or_else(|m| __rt_usage(&format!(\"argument `{name}`: {{m}}\")))"
             ),
-            Type::Error
-            | Type::Html
-            | Type::Redirect
-            | Type::Upload
-            | Type::Download
-            | Type::List(_)
-            | Type::Struct(_)
-            | Type::Enum(_)
-            | Type::Opt(_)
-            | Type::Map(..) => {
+            // Lists, structs, enums, maps and `opt` come as JSON, read like
+            // `decode_json` (`'[1, 2]'`, `'{"x": 1}'`, `null`).
+            Type::List(_) | Type::Struct(_) | Type::Enum(_) | Type::Opt(_) | Type::Map(..) => {
+                format!(
+                    "__rt_json_decode::<{}>(&args[{at}]).unwrap_or_else(|_| __rt_usage(\"argument `{name}` must be JSON of its type, as `decode_json` reads it\"))",
+                    rust_type(ty)
+                )
+            }
+            Type::Error | Type::Html | Type::Redirect | Type::Upload | Type::Download => {
                 return Err(CodegenError(format!(
                     "`irq run` cannot pass a `{}` argument; call this function from another IRQ function",
                     irq_type(ty)
@@ -1208,13 +1273,13 @@ fn runner(
     if binary {
         // A command-line program: its own output only; status on stderr and exit code.
         if function.is_fallible() {
-            out.push_str("    match outcome {\n        Ok(Ok(_)) => {}\n        Ok(Err(error)) => { eprintln!(\"error: {:?}\", error); std::process::exit(1); }\n        Err(trap) => { eprintln!(\"trap: {:?}\", trap); std::process::exit(3); }\n    }\n");
+            out.push_str("    match outcome {\n        Ok(Ok(_)) => {}\n        Ok(Err(error)) => { match &error.message { Some(m) => eprintln!(\"error: {:?}: {}\", error, m), None => eprintln!(\"error: {:?}\", error) } std::process::exit(1); }\n        Err(trap) => { eprintln!(\"trap: {:?}\", trap); std::process::exit(3); }\n    }\n");
         } else {
             out.push_str("    match outcome {\n        Ok(_) => {}\n        Err(trap) => { eprintln!(\"trap: {:?}\", trap); std::process::exit(3); }\n    }\n");
         }
     } else if function.is_fallible() {
         out.push_str(
-            "    match outcome {\n        Ok(Ok(value)) => { println!(\"{{\\\"status\\\":\\\"ok\\\",\\\"value\\\":{}}}\", __RtJson::json(&value)); }\n        Ok(Err(error)) => { println!(\"{{\\\"status\\\":\\\"err\\\",\\\"error\\\":\\\"{:?}\\\"}}\", error); std::process::exit(1); }\n        Err(trap) => { println!(\"{{\\\"status\\\":\\\"trap\\\",\\\"trap\\\":\\\"{:?}\\\"}}\", trap); std::process::exit(3); }\n    }\n",
+            "    match outcome {\n        Ok(Ok(value)) => { println!(\"{{\\\"status\\\":\\\"ok\\\",\\\"value\\\":{}}}\", __RtJson::json(&value)); }\n        Ok(Err(error)) => { println!(\"{{\\\"status\\\":\\\"err\\\",\\\"error\\\":\\\"{:?}\\\"{}}}\", error, error.message_json()); std::process::exit(1); }\n        Err(trap) => { println!(\"{{\\\"status\\\":\\\"trap\\\",\\\"trap\\\":\\\"{:?}\\\"}}\", trap); std::process::exit(3); }\n    }\n",
         );
     } else {
         out.push_str(
@@ -1265,6 +1330,7 @@ impl __RtJson for i64 { fn json(&self) -> String { self.to_string() } }
 impl __RtJson for u32 { fn json(&self) -> String { self.to_string() } }
 impl __RtJson for u64 { fn json(&self) -> String { self.to_string() } }
 impl __RtJson for bool { fn json(&self) -> String { self.to_string() } }
+impl __RtJson for IrqDec { fn json(&self) -> String { self.to_string() } }
 impl __RtJson for () { fn json(&self) -> String { "null".to_string() } }
 /// JSON object keys are strings: a str key as itself, an integer key as its digits.
 trait __RtKey { fn key(&self) -> String; }
@@ -1420,8 +1486,16 @@ fn emit_block(body: &[Statement], depth: usize, out: &mut String) -> Result<(), 
             Statement::ReturnOk(value) => {
                 writeln!(out, "{pad}return Ok(Ok({}));", emit_expr(value)?).unwrap();
             }
-            Statement::ReturnErr(ErrorValue::Tag(tag)) => {
+            Statement::ReturnErr(ErrorValue::Tag(tag, None)) => {
                 writeln!(out, "{pad}return Ok(Err(IrqError::{tag}));").unwrap();
+            }
+            Statement::ReturnErr(ErrorValue::Tag(tag, Some(message))) => {
+                writeln!(
+                    out,
+                    "{pad}return Ok(Err(IrqError {{ kind: IrqErrorKind::{tag}, message: Some({}) }}));",
+                    emit_expr(message)?
+                )
+                .unwrap();
             }
             Statement::ReturnErr(ErrorValue::Binding(name)) => {
                 writeln!(out, "{pad}return Ok(Err(__irq_{name}));").unwrap();
@@ -1477,6 +1551,22 @@ fn emit_block(body: &[Statement], depth: usize, out: &mut String) -> Result<(), 
                     emit_block(&arm.body, depth + 2, out)?;
                     writeln!(out, "{pad}    }}").unwrap();
                 }
+                writeln!(out, "{pad}}}").unwrap();
+            }
+            Statement::MatchEnum { scrutinee, arms } if scrutinee.ty == Type::Error => {
+                writeln!(out, "{pad}match ({}).kind {{", emit_expr(scrutinee)?).unwrap();
+                for arm in arms {
+                    writeln!(out, "{pad}    IrqErrorKind::{} => {{", arm.variant).unwrap();
+                    emit_block(&arm.body, depth + 2, out)?;
+                    writeln!(out, "{pad}    }}").unwrap();
+                }
+                // IrqError holds every error of the program; the checker proved
+                // this value is one of the arms.
+                writeln!(
+                    out,
+                    "{pad}    _ => unreachable!(\"checked: the error is one of the arms\"),"
+                )
+                .unwrap();
                 writeln!(out, "{pad}}}").unwrap();
             }
             Statement::MatchEnum { scrutinee, arms } => {
@@ -1581,6 +1671,7 @@ fn emit_expr(expr: &Expression) -> Result<String, CodegenError> {
     match &expr.kind {
         ExpressionKind::Unit => Ok("()".into()),
         ExpressionKind::Integer(n) => Ok(format!("{n}{}", rust_type(&expr.ty))),
+        ExpressionKind::Decimal(n) => Ok(format!("IrqDec({n}i128)")),
         ExpressionKind::Boolean(v) => Ok(v.to_string()),
         ExpressionKind::String(v) => Ok(format!("String::from({v:?})")),
         ExpressionKind::Map(entries) => {
@@ -1668,6 +1759,10 @@ fn emit_expr(expr: &Expression) -> Result<String, CodegenError> {
                         | Type::Download
                         | Type::List(_)
                         | Type::Struct(_)
+                        | Type::Opt(_)
+                        | Type::Map(..)
+                        | Type::Enum(_)
+                        | Type::Error
                         | Type::Dir
                 )
             {
@@ -1707,6 +1802,9 @@ fn emit_expr(expr: &Expression) -> Result<String, CodegenError> {
             op: UnaryOp::Negate,
             value,
         } => {
+            if expr.ty == Type::Dec {
+                return Ok(format!("IrqDec(-({}).0)", emit_expr(value)?));
+            }
             if let ExpressionKind::Integer(magnitude) = value.kind {
                 if expr.ty == Type::I32 && magnitude == 2_147_483_648 {
                     return Ok("i32::MIN".into());
@@ -1734,6 +1832,26 @@ fn emit_binary(
     let r = emit_expr(right)?;
     if left.ty == Type::Str && op == BinaryOp::Add {
         return Ok(format!("format!(\"{{}}{{}}\", {l}, {r})"));
+    }
+    // `dec` arithmetic: exact, rounded half to even, trapping on overflow.
+    if left.ty == Type::Dec {
+        let call = match op {
+            BinaryOp::Add => Some("__rt_dec_add"),
+            BinaryOp::Subtract => Some("__rt_dec_sub"),
+            BinaryOp::Multiply => Some("__rt_dec_mul"),
+            BinaryOp::Divide => Some("__rt_dec_div"),
+            _ => None,
+        };
+        if let Some(call) = call {
+            let zero = if op == BinaryOp::Divide {
+                "if __tmp_r.0 == 0 { return Err(IrqTrap::DivisionByZero); } "
+            } else {
+                ""
+            };
+            return Ok(format!(
+                "{{ let __tmp_l: IrqDec = {l}; let __tmp_r: IrqDec = {r}; {zero}IrqDec({call}(__tmp_l.0, __tmp_r.0).ok_or(IrqTrap::Overflow)?) }}"
+            ));
+        }
     }
     let method = match op {
         BinaryOp::Add => Some("checked_add"),
@@ -1781,6 +1899,7 @@ fn irq_type(ty: &Type) -> String {
         Type::Map(key, value) => format!("map<{}, {}>", irq_type(key), irq_type(value)),
         Type::Dir => "Dir".into(),
         Type::Str => "str".into(),
+        Type::Dec => "dec".into(),
         Type::Html => "Html".into(),
         Type::Redirect => "Redirect".into(),
         Type::Error => "error".into(),
@@ -1795,6 +1914,7 @@ fn rust_type(ty: &Type) -> String {
         Type::I64 => "i64".into(),
         Type::U32 => "u32".into(),
         Type::U64 => "u64".into(),
+        Type::Dec => "IrqDec".into(),
         Type::Bool => "bool".into(),
         Type::Str | Type::Html | Type::Redirect | Type::Upload | Type::Download => "String".into(),
         Type::Error => "IrqError".into(),
@@ -1926,6 +2046,12 @@ fn emit_intrinsic(name: &str, args: &[Expression], ty: &Type) -> Result<String, 
         "save_upload" => format!("__rt_upload_save({})", emit_borrow(&args[1])?),
         "download" => format!("__rt_irq_download({})", emit_borrow(&args[1])?),
         "delete_upload" => format!("__rt_irq_delete_upload({})", emit_borrow(&args[1])?),
+        "send_mail" => format!(
+            "__rt_irq_send_mail({}, {}, {})",
+            emit_borrow(&args[1])?,
+            emit_borrow(&args[2])?,
+            emit_borrow(&args[3])?
+        ),
         "script" => format!("__rt_html_script({})", emit_borrow(&args[0])?),
         "fragment" => format!("({}).concat()", emit_borrow(&args[0])?),
         "page" => format!(
@@ -1954,6 +2080,91 @@ fn emit_intrinsic(name: &str, args: &[Expression], ty: &Type) -> Result<String, 
             emit_borrow(&args[0])?
         ),
         "to_str" => format!("({}).to_string()", emit_expr(&args[0])?),
+        "contains" | "starts_with" | "ends_with" => format!(
+            "({}).{name}(({}).as_str())",
+            emit_borrow(&args[0])?,
+            emit_borrow(&args[1])?
+        ),
+        "index_of" => format!(
+            "__rt_index_of({}, {})",
+            emit_borrow(&args[0])?,
+            emit_borrow(&args[1])?
+        ),
+        "replace" => format!(
+            "__rt_replace({}, {}, {})",
+            emit_borrow(&args[0])?,
+            emit_borrow(&args[1])?,
+            emit_borrow(&args[2])?
+        ),
+        "trim" => format!("({}).trim().to_string()", emit_borrow(&args[0])?),
+        "format_time" => format!(
+            "__rt_format_time({}, ({}).as_str())",
+            emit_expr(&args[0])?,
+            emit_borrow(&args[1])?
+        ),
+        "parse_time" => format!(
+            "__rt_parse_time(({}).as_str(), ({}).as_str()).ok_or(IrqError::InvalidTime)",
+            emit_borrow(&args[0])?,
+            emit_borrow(&args[1])?
+        ),
+        "weekday" => format!("__rt_weekday({})", emit_expr(&args[0])?),
+        "error_message" => format!(
+            "({}).message.clone().unwrap_or_default()",
+            emit_borrow(&args[0])?
+        ),
+        "upper" => format!("({}).to_uppercase()", emit_borrow(&args[0])?),
+        "lower" => format!("({}).to_lowercase()", emit_borrow(&args[0])?),
+        "join" => format!(
+            "({}).join(({}).as_str())",
+            emit_borrow(&args[0])?,
+            emit_borrow(&args[1])?
+        ),
+        "sort" => format!(
+            "{{ let mut __tmp_list: {} = {}; __tmp_list.sort(); __tmp_list }}",
+            rust_type(ty),
+            emit_expr(&args[0])?
+        ),
+        "reverse" => format!(
+            "{{ let mut __tmp_list: {} = {}; __tmp_list.reverse(); __tmp_list }}",
+            rust_type(ty),
+            emit_expr(&args[0])?
+        ),
+        "min" | "max" => format!(
+            "::std::cmp::{name}::<{}>({}, {})",
+            rust_type(ty),
+            emit_expr(&args[0])?,
+            emit_expr(&args[1])?
+        ),
+        "abs" if args[0].ty == Type::Dec => format!(
+            "Ok::<IrqDec, IrqError>(IrqDec(({}).0.abs()))",
+            emit_expr(&args[0])?
+        ),
+        "abs" => format!(
+            "({}).checked_abs().ok_or(IrqError::Overflow)",
+            emit_expr(&args[0])?
+        ),
+        "to_dec" => format!(
+            "IrqDec(__rt_dec_from_int(({}) as i128))",
+            emit_expr(&args[0])?
+        ),
+        "int_part" => format!(
+            "<i64 as ::std::convert::TryFrom<i128>>::try_from(__rt_dec_int_part(({}).0)).map_err(|_| IrqError::Overflow)",
+            emit_expr(&args[0])?
+        ),
+        "parse_dec" => format!(
+            "__rt_dec_parse(({}).as_str()).map(IrqDec).ok_or(IrqError::InvalidNumber)",
+            emit_borrow(&args[0])?
+        ),
+        "round_dec" => format!(
+            "IrqDec(__rt_dec_round(({}).0, {}))",
+            emit_expr(&args[0])?,
+            emit_expr(&args[1])?
+        ),
+        "format_dec" => format!(
+            "__rt_dec_format(({}).0, {})",
+            emit_expr(&args[0])?,
+            emit_expr(&args[1])?
+        ),
         "split" => format!(
             "{{ let __tmp_s: &String = {}; let __tmp_sep: String = {}; if __tmp_sep.is_empty() {{ __tmp_s.chars().map(|c| c.to_string()).collect::<Vec<String>>() }} else {{ __tmp_s.split(__tmp_sep.as_str()).map(String::from).collect::<Vec<String>>() }} }}",
             emit_borrow(&args[0])?,

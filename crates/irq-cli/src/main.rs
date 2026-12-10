@@ -27,6 +27,10 @@ fn main() -> ExitCode {
     if command == "web" {
         return web_command(&args);
     }
+    if matches!(command, "--version" | "version") && args.len() == 2 {
+        println!("irq {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
     if command == "prompt" && args.len() == 2 {
         print!("{LLM_GUIDE}");
         return ExitCode::SUCCESS;
@@ -44,7 +48,7 @@ fn main() -> ExitCode {
             &[Diagnostic::error(
                 codes::INVALID_USAGE,
                 "usage_error",
-                "usage: irq <check|check-project|emit-rust|fmt|fix|verify|test> <file.irq|project-dir> | irq build [--bin] <file.irq> <output> | irq run <file.irq> <function> [args...] | irq interpret <file.irq> <function> [args...] | irq emit-rust-project <dir> | irq run-project <dir> <module> <function> [args...] | irq web <check|routes|build|serve> <app> ... | irq prompt | irq lsp",
+                "usage: irq <check|check-project|emit-rust|fmt|fix|verify|test> <file.irq|project-dir> | irq build [--bin] <file.irq> <output> | irq run <file.irq> <function> [args...] | irq interpret <file.irq> <function> [args...] | irq emit-rust-project <dir> | irq run-project <dir> <module> <function> [args...] | irq web <check|routes|build|serve> <app> ... | irq prompt | irq lsp | irq --version",
             )],
             &SourceMap::default(),
         );
@@ -721,9 +725,27 @@ fn interpret(module: &irq_hir::Module, function: &str, args: &[String]) -> ExitC
                 _ => return usage(format!("argument `{name}` must be true or false")),
             },
             irq_hir::Type::Str => Value::Str(raw.clone()),
+            irq_hir::Type::Dec => match irq_interp::dec::__rt_dec_parse(raw) {
+                Some(v) => Value::Dec(v),
+                None => return usage(format!("argument `{name}` must be a decimal such as 12.5")),
+            },
+            irq_hir::Type::List(_)
+            | irq_hir::Type::Struct(_)
+            | irq_hir::Type::Enum(_)
+            | irq_hir::Type::Opt(_)
+            | irq_hir::Type::Map(..) => {
+                match irq_interp::decode_json(raw, ty, std::slice::from_ref(module), 0) {
+                    Some(value) => value,
+                    None => {
+                        return usage(format!(
+                            "argument `{name}` must be JSON of its type, as `decode_json` reads it"
+                        ));
+                    }
+                }
+            }
             _ => {
                 return usage(format!(
-                    "argument `{name}`: only integers, bool and str can be passed"
+                    "argument `{name}`: this type cannot be passed on the command line"
                 ));
             }
         };
@@ -734,49 +756,13 @@ fn interpret(module: &irq_hir::Module, function: &str, args: &[String]) -> ExitC
         }
         values.push(value);
     }
+    // The JSON `irq run` prints (the same encoder as `encode_json`); a
+    // capability, which has no JSON, is `null`.
     fn json(value: &Value) -> String {
         match value {
-            Value::Int(n) => n.to_string(),
-            Value::Bool(b) => b.to_string(),
-            Value::Str(s) => format!("{s:?}"),
-            Value::Unit => "null".into(),
-            Value::List(items) => {
-                format!("[{}]", items.iter().map(json).collect::<Vec<_>>().join(","))
-            }
-            Value::Struct(fields) => format!(
-                "{{{}}}",
-                fields
-                    .iter()
-                    .map(|(n, v)| format!("{n:?}:{}", json(v)))
-                    .collect::<Vec<_>>()
-                    .join(",")
-            ),
-            Value::Error(tag) => format!("{tag:?}"),
-            Value::Map(entries) => format!(
-                "{{{}}}",
-                entries
-                    .iter()
-                    .map(|(k, v)| {
-                        let key = match k {
-                            Value::Str(s) => format!("{s:?}"),
-                            other => format!("\"{}\"", json(other)),
-                        };
-                        format!("{key}:{}", json(v))
-                    })
-                    .collect::<Vec<_>>()
-                    .join(",")
-            ),
-            Value::Opt(Some(value)) => json(value),
-            Value::Cap(_) => "null".into(),
-            Value::Opt(None) => "null".into(),
-            Value::Enum {
-                variant,
-                payload: None,
-            } => format!("{variant:?}"),
-            Value::Enum {
-                variant,
-                payload: Some(payload),
-            } => format!("{{{variant:?}:{}}}", json(payload)),
+            Value::Cap(_) | Value::Opt(None) => "null".into(),
+            Value::Opt(Some(inner)) => json(inner),
+            other => irq_interp::encode_json(other),
         }
     }
     match irq_interp::call(module, function, values, 100_000_000) {
@@ -784,8 +770,14 @@ fn interpret(module: &irq_hir::Module, function: &str, args: &[String]) -> ExitC
             println!("{{\"status\":\"ok\",\"value\":{}}}", json(&value));
             ExitCode::SUCCESS
         }
-        Outcome::Err(tag) => {
-            println!("{{\"status\":\"err\",\"error\":{tag:?}}}");
+        Outcome::Err(failure) => {
+            let message = failure.message.map_or_else(String::new, |m| {
+                format!(",\"message\":{}", irq_interp::encode_json(&Value::Str(m)))
+            });
+            println!(
+                "{{\"status\":\"err\",\"error\":{:?}{message}}}",
+                failure.tag
+            );
             ExitCode::from(1)
         }
         Outcome::Trap(Trap::Unsupported(what)) => {
@@ -1040,7 +1032,7 @@ fn web_command(args: &[String]) -> ExitCode {
             &[Diagnostic::error(
                 codes::INVALID_USAGE,
                 "usage_error",
-                "usage: irq web check <app> | irq web routes <app> | irq web build <app> <output> | irq web serve <app> [--port N] [--host ADDRESS] | irq web dev <app> [--port N] [--host ADDRESS] [--db FILE] [--uploads DIR] | irq web map <app> [feature] | irq web explain <app> <METHOD> <url> | irq web test <app> [--cover] | irq web audit <app> [--markdown] | irq web openapi <app> | irq web new <dir> | irq web add feature <app> <name> | irq web add route <app> <feature/path> [method]",
+                "usage: irq web check <app> | irq web routes <app> | irq web build <app> <output> | irq web serve <app> [--port N] [--host ADDRESS] | irq web dev <app> [--port N] [--host ADDRESS] [--db FILE] [--uploads DIR] | irq web job <app> <name> [--db FILE] | irq web map <app> [feature] | irq web explain <app> <METHOD> <url> | irq web test <app> [--cover] | irq web audit <app> [--markdown] | irq web openapi <app> | irq web new <dir> | irq web add feature <app> <name> | irq web add route <app> <feature/path> [method]",
             )],
             &SourceMap::default(),
         );
@@ -1095,6 +1087,7 @@ fn web_command(args: &[String]) -> ExitCode {
         "build" => args.len() == 5,
         "serve" => args.len() >= 4,
         "dev" => args.len() >= 4,
+        "job" => args.len() == 5 || (args.len() == 7 && args[5] == "--db"),
         "map" => args.len() == 4 || args.len() == 5,
         "explain" => args.len() == 6,
         "test" => args.len() == 4 || (args.len() == 5 && args[4] == "--cover"),
@@ -1108,6 +1101,29 @@ fn web_command(args: &[String]) -> ExitCode {
     let root = Path::new(root);
     if sub == "dev" {
         return web_dev(root, &args[4..]).unwrap_or_else(|()| usage());
+    }
+    if sub == "job" {
+        let db = args.get(6).map(PathBuf::from);
+        return match irq_web::dev::run_job_once(root, &args[4], db) {
+            Ok(Ok(())) => {
+                println!(
+                    "{{\"status\":\"ok\",\"kind\":\"web_job\",\"job\":{:?}}}",
+                    args[4]
+                );
+                ExitCode::SUCCESS
+            }
+            Ok(Err(why)) => {
+                println!(
+                    "{{\"status\":\"failed\",\"kind\":\"web_job\",\"job\":{:?},\"why\":{why:?}}}",
+                    args[4]
+                );
+                ExitCode::FAILURE
+            }
+            Err(problems) => {
+                web_diagnostics(root, &problems);
+                ExitCode::FAILURE
+            }
+        };
     }
     let app = match irq_web::load(root) {
         Ok(app) => app,
@@ -1301,7 +1317,7 @@ fn web_build(app: &irq_web::WebApp, output: &Path) -> Result<(), ExitCode> {
 }
 
 /// `Cargo.toml` of a server with a database: SQLite comes from rusqlite.
-const SERVER_MANIFEST: &str = "[package]\nname = \"irq_server\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\n\n[dependencies]\nrusqlite = { version = \"=0.39.0\", features = [\"bundled\"] }\nargon2 = \"=0.6.0\"\nsha2 = \"=0.11.2\"\ngetrandom = \"=0.4.3\"\nureq = { version = \"=3.5.2\", default-features = false, features = [\"rustls\"] }\npostgres = { version = \"=0.19.14\", optional = true }\ntokio-postgres-rustls = { version = \"=0.14.0\", features = [\"ring\", \"webpki-roots\"], optional = true }\n\n[features]\npostgres = [\"dep:postgres\", \"dep:tokio-postgres-rustls\"]\n\n[profile.release]\nopt-level = 2\n\n[workspace]\n";
+const SERVER_MANIFEST: &str = "[package]\nname = \"irq_server\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\n\n[dependencies]\nrusqlite = { version = \"=0.39.0\", features = [\"bundled\"] }\nargon2 = \"=0.6.0\"\nsha2 = \"=0.11.2\"\ngetrandom = \"=0.4.3\"\nureq = { version = \"=3.5.2\", default-features = false, features = [\"rustls\"] }\nrustls = { version = \"=0.23.46\", default-features = false, features = [\"ring\", \"std\", \"tls12\", \"logging\"] }\nwebpki-roots = \"=1.0.12\"\npostgres = { version = \"=0.19.14\", optional = true }\ntokio-postgres-rustls = { version = \"=0.14.0\", features = [\"ring\", \"webpki-roots\"], optional = true }\n\n[features]\npostgres = [\"dep:postgres\", \"dep:tokio-postgres-rustls\"]\n\n[profile.release]\nopt-level = 2\n\n[workspace]\n";
 
 /// The exact dependency versions of that build (they compile with this
 /// project's minimum Rust). `--locked` makes cargo use them.

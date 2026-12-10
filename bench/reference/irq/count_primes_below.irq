@@ -1,0 +1,23 @@
+mod count_primes_below
+
+pub fn count_primes_below(n: u32) -> u32
+  body:
+    if n < 3:
+      return 0
+    let limit: u64 = to_u64(n)
+    let mut composite: list<bool> = []
+    let mut k: u64 = 0
+    while k < limit:
+      composite = push(composite, false)
+      k = k + 1
+    let mut count: u32 = 0
+    let mut i: u64 = 2
+    while i < len(composite):
+      if not get(composite, i):
+        count = count + 1
+        let mut j: u64 = i * i
+        while j < len(composite):
+          composite = set(composite, j, true)
+          j = j + i
+      i = i + 1
+    return count

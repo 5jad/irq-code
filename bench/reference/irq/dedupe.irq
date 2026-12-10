@@ -1,0 +1,11 @@
+mod dedupe
+
+pub fn dedupe(xs: list<i64>) -> list<i64>
+  body:
+    let mut seen: map<i64, bool> = {}
+    let mut out: list<i64> = []
+    for x in xs:
+      if not has(seen, x):
+        seen = put(seen, x, true)
+        out = push(out, x)
+    return out

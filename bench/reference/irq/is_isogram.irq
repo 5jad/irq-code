@@ -1,0 +1,12 @@
+mod is_isogram
+
+pub fn is_isogram(s: str) -> bool
+  body:
+    let mut seen: str = ""
+    for c in split(s, ""):
+      if (c >= "a" and c <= "z") or (c >= "A" and c <= "Z"):
+        let small: str = lower(c)
+        if contains(seen, small):
+          return false
+        seen = seen + small
+    return true

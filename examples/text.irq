@@ -1,0 +1,46 @@
+mod text
+
+# Text built-ins: search, change, order. Positions count characters.
+
+pub fn search(s: str) -> str
+  body:
+    let mut out: str = ""
+    if contains(s, "عالم"):
+      out = out + "contains "
+    if starts_with(s, "مرحبا"):
+      out = out + "starts "
+    if ends_with(s, "!"):
+      out = out + "ends "
+    match index_of(s, "عالم"):
+      some(at):
+        out = out + "at=" + to_str(at)
+      none:
+        out = out + "none"
+    return out
+
+pub fn tidy(s: str) -> str
+  body:
+    let words: list<str> = split(trim(s), " ")
+    return join(words, "-") + "|" + upper("abc") + lower("ÄB") + "|" + replace(s, " ", "")
+
+pub fn ordered(csv: str) -> str
+  body:
+    let words: list<str> = sort(split(csv, ","))
+    let numbers: list<i64> = reverse(sort([3, -1, 20, 7]))
+    let mut out: str = join(words, ",")
+    for n in numbers:
+      out = out + " " + to_str(n)
+    if "apple" < "banana" and "b" > "a" and "z" >= "z":
+      out = out + " ordered"
+    return out + " " + to_str(min(4, 9)) + to_str(max(4, 9)) + min("pear", "fig")
+
+pub fn magnitude(n: i64) -> i64 | err(Overflow)
+  body:
+    let m: i64 = try abs(n)
+    return ok(m)
+
+test "text built-ins"
+  body:
+    assert(search("مرحبا عالم!") == "contains starts ends at=6")
+    assert(tidy("  a b c ") == "a-b-c|ABCäb|abc")
+    assert(ordered("pear,apple,fig") == "apple,fig,pear 20 7 3 -1 ordered 49fig")

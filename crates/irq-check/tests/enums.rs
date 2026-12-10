@@ -134,7 +134,7 @@ fn enums_are_matched_not_read_and_not_ordered() {
     );
     assert_rejects(
         &with_shape("fn f(a: Shape) -> bool\n  body:\n    return a < Empty\n"),
-        "ordered comparison requires matching integer types",
+        "ordered comparison requires two values of one integer type",
     );
     assert_rejects(
         &with_shape(

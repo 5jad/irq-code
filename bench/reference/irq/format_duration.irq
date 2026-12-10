@@ -1,0 +1,13 @@
+mod format_duration
+
+fn two_digits(n: u64) -> str
+  body:
+    if n < 10:
+      return "0" + to_str(n)
+    return to_str(n)
+
+pub fn format_duration(seconds: u64) -> str
+  body:
+    let hours: u64 = seconds / 3600
+    let minutes: u64 = seconds % 3600 / 60
+    return to_str(hours) + ":" + two_digits(minutes) + ":" + two_digits(seconds % 60)

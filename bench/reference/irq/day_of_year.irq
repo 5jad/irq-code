@@ -1,0 +1,24 @@
+mod day_of_year
+
+fn month_length(year: u32, month: u32) -> u32
+  body:
+    if month == 2:
+      if year % 4 == 0 and (year % 100 != 0 or year % 400 == 0):
+        return 29
+      return 28
+    if month == 4 or month == 6 or month == 9 or month == 11:
+      return 30
+    return 31
+
+pub fn day_of_year(year: u32, month: u32, day: u32) -> u32 | err(InvalidDate)
+  body:
+    if year < 1 or year > 9999 or month < 1 or month > 12:
+      return err(InvalidDate)
+    if day < 1 or day > month_length(year, month):
+      return err(InvalidDate)
+    let mut total: u32 = day
+    let mut m: u32 = 1
+    while m < month:
+      total = total + month_length(year, m)
+      m = m + 1
+    return ok(total)

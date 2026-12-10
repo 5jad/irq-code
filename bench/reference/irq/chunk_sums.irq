@@ -1,0 +1,19 @@
+mod chunk_sums
+
+pub fn chunk_sums(xs: list<i64>, size: u64) -> list<i64> | err(InvalidSize, Overflow)
+  body:
+    if size == 0:
+      return err(InvalidSize)
+    let mut out: list<i64> = []
+    let mut total: i64 = 0
+    let mut count: u64 = 0
+    for x in xs:
+      total = try checked_add(total, x)
+      count = count + 1
+      if count == size:
+        out = push(out, total)
+        total = 0
+        count = 0
+    if count > 0:
+      out = push(out, total)
+    return ok(out)

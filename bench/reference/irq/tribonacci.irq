@@ -1,0 +1,20 @@
+mod tribonacci
+
+pub fn tribonacci(n: u32) -> u64 | err(Overflow)
+  body:
+    if n < 2:
+      return ok(0)
+    if n == 2:
+      return ok(1)
+    let mut a: u64 = 0
+    let mut b: u64 = 0
+    let mut c: u64 = 1
+    let mut k: u32 = 2
+    while k < n:
+      let ab: u64 = try checked_add(a, b)
+      let next: u64 = try checked_add(ab, c)
+      a = b
+      b = c
+      c = next
+      k = k + 1
+    return ok(c)

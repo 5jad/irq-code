@@ -1,0 +1,9 @@
+mod is_text_palindrome
+
+pub fn is_text_palindrome(s: str) -> bool
+  body:
+    let mut kept: list<str> = []
+    for c in split(s, ""):
+      if (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or (c >= "0" and c <= "9"):
+        kept = push(kept, lower(c))
+    return kept == reverse(kept)

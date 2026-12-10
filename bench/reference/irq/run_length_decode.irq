@@ -1,0 +1,42 @@
+mod run_length_decode
+
+pub fn run_length_decode(s: str) -> str | err(InvalidFormat, TooLong)
+  body:
+    # Check the whole form first, adding up the counts (capped just above the limit).
+    let mut counts: list<u64> = []
+    let mut letters: list<str> = []
+    let mut count: u64 = 0
+    let mut digits: u64 = 0
+    let mut total: u64 = 0
+    for c in split(s, ""):
+      match index_of("0123456789", c):
+        some(d):
+          if digits == 0 and d == 0:
+            return err(InvalidFormat)
+          count = count * 10 + d
+          if count > 10000:
+            count = 10001
+          digits = digits + 1
+        none:
+          if digits == 0:
+            return err(InvalidFormat)
+          counts = push(counts, count)
+          letters = push(letters, c)
+          total = total + count
+          if total > 10000:
+            total = 10001
+          count = 0
+          digits = 0
+    if digits > 0:
+      return err(InvalidFormat)
+    if total > 10000:
+      return err(TooLong)
+    let mut out: str = ""
+    let mut i: u64 = 0
+    while i < len(counts) and i < len(letters):
+      let mut k: u64 = 0
+      while k < get(counts, i):
+        out = out + get(letters, i)
+        k = k + 1
+      i = i + 1
+    return ok(out)

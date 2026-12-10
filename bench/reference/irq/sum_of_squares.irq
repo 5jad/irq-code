@@ -1,0 +1,22 @@
+mod sum_of_squares
+
+# n(n+1)(2n+1)/6, dividing the factors before multiplying so no step overflows early.
+pub fn sum_of_squares(n: u64) -> u64 | err(Overflow)
+  body:
+    let mut x: u64 = n
+    let mut y: u64 = try checked_add(n, 1)
+    let double: u64 = try checked_mul(n, 2)
+    let mut z: u64 = try checked_add(double, 1)
+    if x % 2 == 0:
+      x = x / 2
+    else:
+      y = y / 2
+    if x % 3 == 0:
+      x = x / 3
+    else if y % 3 == 0:
+      y = y / 3
+    else:
+      z = z / 3
+    let xy: u64 = try checked_mul(x, y)
+    let total: u64 = try checked_mul(xy, z)
+    return ok(total)

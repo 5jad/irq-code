@@ -9,7 +9,7 @@
 //! Errors are collected with recovery: a malformed statement is reported and
 //! skipped together with its nested block, so one run reports independent errors.
 
-use crate::{ExprParser, MAX_BLOCK_DEPTH, ParseError, error, valid_ident};
+use crate::{ExprParser, MAX_BLOCK_DEPTH, ParseError, error, valid_field_name, valid_ident};
 use irq_ast::{
     EnumArm, EnumDef, Expression, Function, Module, Parameter, Statement, Stmt, StructDef, Variant,
 };
@@ -62,6 +62,7 @@ fn parse_named(source: &str, unit_name: Option<&str>) -> Result<Module, Vec<Pars
         pos: 0,
         errors: Vec::new(),
         unit_name,
+        expression_spans: Default::default(),
     };
     let module = parser.module();
     let mut errors = parser.errors;
@@ -159,6 +160,8 @@ struct Parser<'s, 't> {
     errors: Vec<ParseError>,
     /// Set for a web feature file: the module is named by its folder.
     unit_name: Option<&'s str>,
+    /// Expression node spans of the statements being parsed (see `Stmt::expressions`).
+    expression_spans: std::cell::RefCell<Vec<(usize, usize)>>,
 }
 
 impl<'t> Parser<'_, 't> {
@@ -237,11 +240,13 @@ impl<'t> Parser<'_, 't> {
             tokens: owned,
             pos: 0,
             depth: 0,
+            spans: Vec::new(),
         };
         let expr = parser.expression(0)?;
         if !matches!(parser.peek(), TokenKind::Eof) {
             return Err(parser.err(crate::trailing_token_message(parser.peek())));
         }
+        self.expression_spans.borrow_mut().extend(parser.spans);
         Ok(expr)
     }
 
@@ -338,6 +343,7 @@ impl<'t> Parser<'_, 't> {
         }
 
         let mut functions = Vec::new();
+        let mut consts: Vec<String> = Vec::new();
         let mut structs = Vec::new();
         let mut enums = Vec::new();
         let mut tests = Vec::new();
@@ -355,6 +361,8 @@ impl<'t> Parser<'_, 't> {
                 && matches!(line.tokens.get(1).map(|t| &t.kind), Some(TokenKind::Ident(k)) if k == "struct");
             let public_enum = matches!(head, TokenKind::Ident(k) if k == "pub")
                 && matches!(line.tokens.get(1).map(|t| &t.kind), Some(TokenKind::Ident(k)) if k == "enum");
+            let public_const = matches!(head, TokenKind::Ident(k) if k == "pub")
+                && matches!(line.tokens.get(1).map(|t| &t.kind), Some(TokenKind::Ident(k)) if k == "const");
             let result = if matches!(head, TokenKind::Ident(k) if k == "use") {
                 Err(at(
                     span,
@@ -364,6 +372,11 @@ impl<'t> Parser<'_, 't> {
                 self.struct_decl().map(|s| structs.push(s))
             } else if matches!(head, TokenKind::Ident(k) if k == "enum") || public_enum {
                 self.enum_decl().map(|e| enums.push(e))
+            } else if matches!(head, TokenKind::Ident(k) if k == "const") || public_const {
+                self.const_decl(&consts).map(|(name, f)| {
+                    consts.push(name);
+                    functions.push(f);
+                })
             } else if matches!(head, TokenKind::Ident(k) if k == "fn" || k == "pub") {
                 self.function().map(|f| functions.push(f))
             } else if matches!(head, TokenKind::Ident(k) if k == "test") {
@@ -371,7 +384,7 @@ impl<'t> Parser<'_, 't> {
             } else {
                 Err(at(
                     span,
-                    "expected `fn name(...) -> Type`, `struct Name`, `enum Name` or `test \"name\"`",
+                    "expected `fn name(...) -> Type`, `struct Name`, `enum Name`, `const NAME: Type = value` or `test \"name\"`",
                 ))
             };
             if let Err(e) = result {
@@ -390,14 +403,85 @@ impl<'t> Parser<'_, 't> {
                 self.src,
             ));
         }
-        Some(Module {
+        let mut module = Module {
             name,
             uses,
             structs,
             enums,
             functions,
             tests,
-        })
+        };
+        for (line, message) in crate::consts::resolve(&mut module, &consts) {
+            self.errors.push(at_line(line, &message, self.src));
+        }
+        Some(module)
+    }
+
+    /// `const NAME: Type = literal` or `pub const ...`: `(NAME, its function)`.
+    fn const_decl(
+        &mut self,
+        earlier: &[String],
+    ) -> Result<(String, irq_ast::Function), ParseError> {
+        let line = &self.lines[self.pos];
+        let span = line.span();
+        let number = line.number;
+        let toks = line.tokens;
+        let shape = || at(span, "a constant is written `const NAME: Type = value`");
+        let public = matches!(&toks[0].kind, TokenKind::Ident(k) if k == "pub");
+        let start = usize::from(public);
+        if public && !self.spaced(&toks[0], &toks[1]) {
+            return Err(shape());
+        }
+        let (Some(kw), Some(name_tok), Some(colon), Some(ty_start)) = (
+            toks.get(start),
+            toks.get(start + 1),
+            toks.get(start + 2),
+            toks.get(start + 3),
+        ) else {
+            return Err(shape());
+        };
+        let TokenKind::Ident(name) = &name_tok.kind else {
+            return Err(shape());
+        };
+        if !self.spaced(kw, name_tok)
+            || !matches!(colon.kind, TokenKind::Colon)
+            || !self.adjacent(name_tok, colon)
+            || !self.spaced(colon, ty_start)
+        {
+            return Err(shape());
+        }
+        if !crate::consts::valid_name(name) {
+            return Err(at(
+                span,
+                &format!(
+                    "a constant's name is UPPER_SNAKE_CASE, such as `MAX_ITEMS`, not `{name}`"
+                ),
+            ));
+        }
+        if earlier.contains(name) {
+            return Err(at(span, &format!("duplicate constant `{name}`")));
+        }
+        let (ty, next) = self.parse_type(toks, start + 3).ok_or_else(shape)?;
+        let eq = toks.get(next).ok_or_else(shape)?;
+        let value_start = toks.get(next + 1).ok_or_else(shape)?;
+        if !matches!(eq.kind, TokenKind::Eq)
+            || !self.spaced(&toks[next - 1], eq)
+            || !self.spaced(eq, value_start)
+        {
+            return Err(shape());
+        }
+        let value = self.expression(&toks[next + 1..], eq.span)?;
+        if !crate::consts::literal(&value) {
+            return Err(at(
+                span,
+                "a constant's value is a literal: a number, text, `true`, `false` or a list of them",
+            ));
+        }
+        self.pos += 1;
+        Ok((
+            name.clone(),
+            crate::consts::function(public, name, &ty, value, number, (span.start, span.end)),
+        ))
     }
 
     /// `test "name"` followed by a `body:` section (no other sections).
@@ -521,7 +605,7 @@ impl<'t> Parser<'_, 't> {
                     let TokenKind::Ident(field_name) = &name_tok.kind else {
                         return Err(shape_error());
                     };
-                    if !valid_ident(field_name) {
+                    if !valid_field_name(field_name) {
                         return Err(shape_error());
                     }
                     (field_name.clone(), self.whole_type(ty, field_span)?)
@@ -655,7 +739,7 @@ impl<'t> Parser<'_, 't> {
                 .filter(|t| matches!(t.kind, TokenKind::Colon) && self.adjacent(name_tok, t))
                 .ok_or_else(shape)?;
             let ty_start = toks.get(j + 2).ok_or_else(shape)?;
-            if !self.spaced(colon, ty_start) || !valid_ident(field_name) {
+            if !self.spaced(colon, ty_start) || !valid_field_name(field_name) {
                 return Err(shape());
             }
             let (ty, next) = self.parse_type(toks, j + 2).ok_or_else(shape)?;
@@ -1305,6 +1389,7 @@ impl<'t> Parser<'_, 't> {
             _ => "",
         };
         let ends_with_colon = matches!(toks[toks.len() - 1].kind, TokenKind::Colon);
+        let first_span = self.expression_spans.borrow().len();
         let header = |k: &str| head == k && toks.len() > 1 && self.spaced(&toks[0], &toks[1]);
         let kind = if head == "else" {
             return Err(at(
@@ -1331,11 +1416,20 @@ impl<'t> Parser<'_, 't> {
             self.pos += 1;
             self.simple(toks, span)?
         };
+        let expressions = self.take_spans(first_span);
         Ok(Stmt {
             line: number,
             span: (span.start, span.end),
+            expressions,
             kind,
         })
+    }
+
+    /// The expression spans recorded since `first`, which belong to one statement.
+    fn take_spans(&self, first: usize) -> Vec<(usize, usize)> {
+        let mut spans = self.expression_spans.borrow_mut();
+        let first = first.min(spans.len());
+        spans.drain(first..).collect()
     }
 
     fn if_statement(&mut self, indent: usize) -> Result<Statement, ParseError> {
@@ -1372,10 +1466,13 @@ impl<'t> Parser<'_, 't> {
                 && self.spaced(&nt[1], &nt[2])
                 && matches!(nt[nt.len() - 1].kind, TokenKind::Colon)
             {
+                let first_span = self.expression_spans.borrow().len();
                 let nested = self.if_statement(indent)?;
+                let expressions = self.take_spans(first_span);
                 else_body.push(Stmt {
                     line: else_line,
                     span: (else_span.start, else_span.end),
+                    expressions,
                     kind: nested,
                 });
             }
@@ -1588,7 +1685,12 @@ impl<'t> Parser<'_, 't> {
                 let mut well_formed = true;
                 for (index, tok) in target.iter().enumerate() {
                     match (&tok.kind, index % 2) {
-                        (TokenKind::Ident(n), 0) if valid_ident(n) => names.push(n.clone()),
+                        (TokenKind::Ident(n), 0) if index == 0 && valid_ident(n) => {
+                            names.push(n.clone())
+                        }
+                        (TokenKind::Ident(n), 0) if index > 0 && valid_field_name(n) => {
+                            names.push(n.clone())
+                        }
                         (TokenKind::Dot, 1) => {}
                         _ => well_formed = false,
                     }

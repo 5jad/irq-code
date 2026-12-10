@@ -1,0 +1,9 @@
+mod join_nonempty
+
+pub fn join_nonempty(xs: list<str>, sep: str) -> str
+  body:
+    let mut kept: list<str> = []
+    for x in xs:
+      if x != "":
+        kept = push(kept, x)
+    return join(kept, sep)

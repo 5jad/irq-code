@@ -1,0 +1,19 @@
+mod arith_range
+
+pub fn arith_range(start: i64, stop: i64, step: i64) -> list<i64> | err(InvalidStep, TooLong)
+  body:
+    if step == 0:
+      return err(InvalidStep)
+    let mut out: list<i64> = []
+    let mut v: i64 = start
+    while (step > 0 and v < stop) or (step < 0 and v > stop):
+      out = push(out, v)
+      if len(out) > 10000:
+        return err(TooLong)
+      match checked_add(v, step):
+        ok(next):
+          v = next
+        err(e):
+          # The next value is beyond i64, so beyond stop too.
+          return ok(out)
+    return ok(out)

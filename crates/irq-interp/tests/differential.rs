@@ -6,6 +6,9 @@ use serde_json::{Value as Json, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "support/program_gen.rs"]
+mod program_gen;
+
 const STEPS: u64 = 2_000_000;
 
 fn root() -> PathBuf {
@@ -40,6 +43,8 @@ fn to_value(json: &Json, ty: &Type) -> Value {
 fn to_json(value: &Value) -> Json {
     match value {
         Value::Int(n) => serde_json::from_str(&n.to_string()).unwrap(),
+        // As text, so large values are compared exactly, not as floats.
+        Value::Dec(v) => json!(irq_interp::dec::__rt_dec_to_str(*v)),
         Value::Bool(b) => json!(b),
         Value::Str(s) => json!(s),
         Value::Unit => Json::Null,
@@ -50,7 +55,7 @@ fn to_json(value: &Value) -> Json {
                 .map(|(n, v)| (n.clone(), to_json(v)))
                 .collect(),
         ),
-        Value::Error(tag) => json!(tag),
+        Value::Error(failure) => json!(failure.tag),
         Value::Map(entries) => Json::Object(
             entries
                 .iter()
@@ -80,12 +85,15 @@ fn to_json(value: &Value) -> Json {
 fn outcome_json(outcome: &Outcome) -> Json {
     match outcome {
         Outcome::Ok(v) => json!({ "ok": to_json(v) }),
-        Outcome::Err(tag) => json!({ "err": tag }),
+        Outcome::Err(failure) => match &failure.message {
+            Some(message) => json!({ "err": failure.tag, "message": message }),
+            None => json!({ "err": failure.tag }),
+        },
         Outcome::Trap(trap) => json!({ "trap": format!("{trap:?}") }),
     }
 }
 
-/// The interpreter reproduces the expected outcome of all 260 benchmark tests.
+/// The interpreter reproduces the expected outcome of all 755 benchmark tests.
 #[test]
 fn interpreter_matches_the_benchmark_oracle() {
     let tasks: Json =
@@ -117,7 +125,7 @@ fn interpreter_matches_the_benchmark_oracle() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 260);
+    assert_eq!(checked, 755);
 }
 
 // ------------------------------------------------------------ random inputs
@@ -151,7 +159,24 @@ fn random_value(ty: &Type, rng: &mut Rng) -> Option<Value> {
                     .collect(),
             ));
         }
+        Type::Dec => {
+            let max = irq_interp::dec::__RT_DEC_MAX;
+            let edges = [
+                max, -max, 0, 1, -1, 500_000, -1_500_000, 2_500_000, 1_000_000,
+            ];
+            let v = match rng.below(3) {
+                0 => edges[rng.below(edges.len() as u64) as usize],
+                1 => (rng.below(20_000_001) as i128) - 10_000_000,
+                _ => {
+                    (i128::from(rng.next()) * i128::from(rng.next() >> 1)) % (max + 1)
+                        * if rng.below(2) == 0 { 1 } else { -1 }
+                }
+            };
+            return Some(Value::Dec(v));
+        }
         Type::List(elem) => {
+            // Only lists of values this test can write (also when empty).
+            random_value(elem, rng)?;
             let n = rng.below(6);
             return (0..n)
                 .map(|_| random_value(elem, rng))
@@ -188,6 +213,7 @@ fn rust_literal(value: &Value, ty: &Type) -> String {
             }
         }
         (Value::Int(n), t) => format!("({n}{})", rust_type(t)),
+        (Value::Dec(v), _) => format!("IrqDec({v}i128)"),
         _ => unreachable!(),
     }
 }
@@ -200,6 +226,7 @@ fn rust_type(ty: &Type) -> String {
         Type::U64 => "u64".into(),
         Type::Bool => "bool".into(),
         Type::Str => "String".into(),
+        Type::Dec => "IrqDec".into(),
         Type::Unit => "()".into(),
         Type::List(e) => format!("Vec<{}>", rust_type(e)),
         _ => unreachable!(),
@@ -222,6 +249,7 @@ impl Out for i64 { fn out(&self) -> String { self.to_string() } }
 impl Out for u32 { fn out(&self) -> String { self.to_string() } }
 impl Out for u64 { fn out(&self) -> String { self.to_string() } }
 impl Out for bool { fn out(&self) -> String { self.to_string() } }
+impl Out for IrqDec { fn out(&self) -> String { format!("\"{}\"", self) } }
 impl Out for () { fn out(&self) -> String { "null".into() } }
 impl Out for String {
     fn out(&self) -> String {
@@ -250,7 +278,7 @@ impl<K: Key, V: Out> Out for ::std::collections::BTreeMap<K, V> { fn out(&self) 
 impl<T: Out> Out for Option<T> { fn out(&self) -> String { match self { Some(v) => v.out(), None => "null".into() } } }
 impl<T: Out> Out for Vec<T> { fn out(&self) -> String { format!("[{}]", self.iter().map(|v| v.out()).collect::<Vec<_>>().join(",")) } }
 fn ok<T: Out>(v: T) { println!("{{\"ok\":{}}}", v.out()); }
-fn err(e: IrqError) { println!("{{\"err\":\"{:?}\"}}", e); }
+fn err(e: IrqError) { println!("{{\"err\":\"{:?}\"{}}}", e, match &e.message { Some(m) => { let mut s = String::from(",\"message\":"); __rt_json_str(m, &mut s); s } None => String::new() }); }
 fn trap(t: IrqTrap) { println!("{{\"trap\":\"{:?}\"}}", t); }
 "#;
 
@@ -265,34 +293,78 @@ fn backend_agrees_with_the_interpreter_on_random_inputs() {
         .filter(|p| p.extension().is_some_and(|x| x == "irq"))
         .collect();
     files.sort();
-    let mut rng = Rng(0x00c0_ffee);
-    let work = std::env::temp_dir().join(format!("irq_interp_diff_{}", std::process::id()));
+    let modules: Vec<(String, Module)> = files
+        .iter()
+        .filter_map(|file| {
+            let source = std::fs::read_to_string(file).unwrap();
+            // File IO is outside the interpreter.
+            (!source.contains("Dir")).then(|| (file.display().to_string(), lower(&source)))
+        })
+        .collect();
+    let compared = agree(&modules, &mut Rng(0x00c0_ffee), 40, "files");
+    assert!(compared > 1_000, "only {compared} cases compared");
+    eprintln!("compared {compared} random cases");
+}
+
+/// Random whole programs: the checker accepts every one, and the compiled code and
+/// the interpreter agree on each of their functions.
+#[test]
+fn backend_agrees_with_the_interpreter_on_random_programs() {
+    let seed: u64 = std::env::var("IRQ_GEN_SEED")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0x1e5_c0de);
+    let count: usize = std::env::var("IRQ_GEN_PROGRAMS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(60);
+    let mut modules = Vec::new();
+    for index in 0..count {
+        let source = program_gen::program(seed.wrapping_add(index as u64), index);
+        if std::env::var_os("IRQ_GEN_SHOW").is_some() {
+            eprintln!("{source}");
+        }
+        let ast = irq_parser::parse(&source)
+            .unwrap_or_else(|e| panic!("program {index} does not parse: {e:?}\n{source}"));
+        if let Err(errors) = irq_check::check(&ast) {
+            panic!("program {index} is rejected: {errors:#?}\n{source}");
+        }
+        let module = irq_hir::lower(&ast).unwrap();
+        modules.push((
+            format!("seed {} program {index}", seed.wrapping_add(index as u64)),
+            module,
+        ));
+    }
+    let compared = agree(&modules, &mut Rng(seed | 1), 12, "programs");
+    assert!(compared > count * 10, "only {compared} cases compared");
+    eprintln!("compared {compared} cases on {count} random programs");
+}
+
+/// Runs every printable function of `modules` on random inputs, in the interpreter
+/// and compiled, and asserts that the outcomes agree. Returns the number compared.
+fn agree(modules: &[(String, Module)], rng: &mut Rng, per_function: usize, name: &str) -> usize {
+    let work = std::env::temp_dir().join(format!("irq_interp_diff_{name}_{}", std::process::id()));
     std::fs::create_dir_all(&work).unwrap();
-    // All files go into one Rust program (one module each) so rustc runs once.
+    // All modules go into one Rust program (one Rust module each) so rustc runs once.
     let mut program = String::new();
     let mut main = String::from("fn main() {\n");
     let mut expected: Vec<(String, Json)> = Vec::new();
-    for (index, file) in files.iter().enumerate() {
-        let source = std::fs::read_to_string(file).unwrap();
-        if source.contains("Dir") {
-            continue; // file IO is outside the interpreter
-        }
-        let module = lower(&source);
+    for (index, (label, module)) in modules.iter().enumerate() {
         let mut calls = String::new();
         for function in &module.functions {
             if !printable(&function.return_type) {
                 continue;
             }
-            for _ in 0..40 {
+            for _ in 0..per_function {
                 let Some(args) = function
                     .parameters
                     .iter()
-                    .map(|(_, ty)| random_value(ty, &mut rng))
+                    .map(|(_, ty)| random_value(ty, rng))
                     .collect::<Option<Vec<_>>>()
                 else {
                     break;
                 };
-                let outcome = call(&module, &function.name, args.clone(), STEPS);
+                let outcome = call(module, &function.name, args.clone(), STEPS);
                 if matches!(outcome, Outcome::Trap(Trap::StepLimit)) {
                     continue; // too long to run here; not a disagreement
                 }
@@ -309,10 +381,7 @@ fn backend_agrees_with_the_interpreter_on_random_inputs() {
                         "        match {call} {{ Ok(v) => ok(v), Err(t) => trap(t) }}\n"
                     ));
                 }
-                expected.push((
-                    format!("{}: {}", file.display(), call),
-                    outcome_json(&outcome),
-                ));
+                expected.push((format!("{label}: {call}"), outcome_json(&outcome)));
             }
         }
         if calls.is_empty() {
@@ -321,7 +390,7 @@ fn backend_agrees_with_the_interpreter_on_random_inputs() {
         program.push_str(&format!(
             "#[allow(dead_code, unused)]\nmod case_{index} {{\n"
         ));
-        program.push_str(&irq_codegen_rust::emit(&module).unwrap());
+        program.push_str(&irq_codegen_rust::emit(module).unwrap());
         program.push_str(HARNESS);
         program.push_str(&format!("    pub fn run() {{\n{calls}    }}\n}}\n"));
         main.push_str(&format!("    case_{index}::run();\n"));
@@ -359,6 +428,13 @@ fn backend_agrees_with_the_interpreter_on_random_inputs() {
         compared += 1;
     }
     let _ = std::fs::remove_dir_all(&work);
-    assert!(compared > 1_000, "only {compared} cases compared");
-    eprintln!("compared {compared} random cases");
+    let kinds = ["ok", "err", "trap"].map(|kind| {
+        let n = expected
+            .iter()
+            .filter(|(_, j)| j.get(kind).is_some())
+            .count();
+        format!("{n} {kind}")
+    });
+    eprintln!("{name}: {}", kinds.join(", "));
+    compared
 }

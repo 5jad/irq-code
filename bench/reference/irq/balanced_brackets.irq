@@ -1,0 +1,24 @@
+mod balanced_brackets
+
+pub fn balanced_brackets(s: str) -> bool
+  body:
+    # The open brackets waiting for their partner, innermost last.
+    let mut stack: str = ""
+    for c in split(s, ""):
+      if c == "(" or c == "[" or c == "{":
+        stack = stack + c
+      else if c == ")" or c == "]" or c == "}":
+        let mut open: str = "{"
+        if c == ")":
+          open = "("
+        else if c == "]":
+          open = "["
+        let n: u64 = len(stack)
+        if n == 0 or not ends_with(stack, open):
+          return false
+        match slice(stack, 0, n - 1):
+          ok(rest):
+            stack = rest
+          err(e):
+            return false
+    return stack == ""

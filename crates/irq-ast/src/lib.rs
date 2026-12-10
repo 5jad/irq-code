@@ -57,6 +57,7 @@ pub fn with_tests(module: &Module) -> Module {
             body.push(Stmt {
                 line,
                 span: (0, 0),
+                expressions: Vec::new(),
                 kind: Statement::Return(Expression::Unit),
             });
         }
@@ -106,6 +107,7 @@ pub fn calls_in(body: &[Stmt]) -> Vec<(String, usize)> {
             | Expression::Ok(value)
             | Expression::Try(value)
             | Expression::Some(value)
+            | Expression::Err(_, Some(value))
             | Expression::Field { value, .. } => expr(value, line, out),
             Expression::Binary { left, right, .. } => {
                 expr(left, line, out);
@@ -123,10 +125,11 @@ pub fn calls_in(body: &[Stmt]) -> Vec<(String, usize)> {
             }
             Expression::Unit
             | Expression::Integer(_)
+            | Expression::Decimal(_)
             | Expression::Boolean(_)
             | Expression::String(_)
             | Expression::Name(_)
-            | Expression::Err(_)
+            | Expression::Err(_, None)
             | Expression::None => {}
         }
     }
@@ -391,7 +394,70 @@ pub struct Stmt {
     /// UTF-8 byte range of the statement's first line (its header for compound
     /// statements); `(0, 0)` when unknown.
     pub span: (usize, usize),
+    /// UTF-8 byte ranges of every node of the statement's own expression (not those of
+    /// nested blocks), in the order of [`post_order`]; empty when unknown.
+    pub expressions: Vec<(usize, usize)>,
     pub kind: Statement,
+}
+
+impl Statement {
+    /// The statement's own expression (a header's, for compound statements).
+    pub fn expression(&self) -> Option<&Expression> {
+        match self {
+            Statement::Let { value, .. }
+            | Statement::Assign { value, .. }
+            | Statement::SetField { value, .. }
+            | Statement::Return(value)
+            | Statement::Expr(value) => Some(value),
+            Statement::If { condition, .. } | Statement::While { condition, .. } => Some(condition),
+            Statement::For { iterable, .. } => Some(iterable),
+            Statement::Match { scrutinee, .. } | Statement::MatchEnum { scrutinee, .. } => {
+                Some(scrutinee)
+            }
+            Statement::Break | Statement::Continue => None,
+        }
+    }
+}
+
+/// Every node of an expression, children before their parent, left to right: the order
+/// in which the parser records `Stmt::expressions`.
+pub fn post_order<'a>(e: &'a Expression, out: &mut Vec<&'a Expression>) {
+    match e {
+        Expression::Call {
+            arguments: items, ..
+        }
+        | Expression::List(items) => {
+            items.iter().for_each(|i| post_order(i, out));
+        }
+        Expression::Unary { value, .. }
+        | Expression::Ok(value)
+        | Expression::Try(value)
+        | Expression::Some(value)
+        | Expression::Err(_, Some(value))
+        | Expression::Field { value, .. } => post_order(value, out),
+        Expression::Binary { left, right, .. } => {
+            post_order(left, out);
+            post_order(right, out);
+        }
+        Expression::Map(entries) => {
+            for (k, v) in entries {
+                post_order(k, out);
+                post_order(v, out);
+            }
+        }
+        Expression::Construct { fields, .. } => {
+            fields.iter().for_each(|(_, v)| post_order(v, out));
+        }
+        Expression::Unit
+        | Expression::Integer(_)
+        | Expression::Decimal(_)
+        | Expression::Boolean(_)
+        | Expression::String(_)
+        | Expression::Name(_)
+        | Expression::Err(_, None)
+        | Expression::None => {}
+    }
+    out.push(e);
 }
 
 /// Statements compare by meaning and line; the byte span is position metadata.
@@ -469,6 +535,8 @@ pub struct EnumArm {
 pub enum Expression {
     Unit,
     Integer(i128),
+    /// A `dec` literal, in millionths (`12.5` is 12_500_000).
+    Decimal(i128),
     Boolean(bool),
     String(String),
     Name(String),
@@ -487,8 +555,9 @@ pub enum Expression {
     },
     /// `ok(value)`: only valid as the value of `return` in a fallible function.
     Ok(Box<Expression>),
-    /// `err(Tag)` or `err(binding)`: only valid as the value of `return` in a fallible function.
-    Err(String),
+    /// `err(Tag)`, `err(Tag, message)` or `err(binding)`: only valid as the
+    /// value of `return` in a fallible function. The message is a `str`.
+    Err(String, Option<Box<Expression>>),
     /// `try call(...)`: unwraps a fallible call or propagates its error.
     Try(Box<Expression>),
     /// `some(value)`: an `opt<T>` that holds a value.
@@ -578,6 +647,29 @@ pub const INTRINSICS: &[(&str, &[&str])] = &[
     ("push", &[]),
     ("to_str", &[]),
     ("split", &[]),
+    ("contains", &[]),
+    ("starts_with", &[]),
+    ("ends_with", &[]),
+    ("index_of", &[]),
+    ("replace", &[]),
+    ("trim", &[]),
+    ("upper", &[]),
+    ("lower", &[]),
+    ("join", &[]),
+    ("sort", &[]),
+    ("reverse", &[]),
+    ("min", &[]),
+    ("max", &[]),
+    ("abs", &["Overflow"]),
+    ("format_time", &[]),
+    ("to_dec", &[]),
+    ("int_part", &["Overflow"]),
+    ("parse_dec", &["InvalidNumber"]),
+    ("round_dec", &[]),
+    ("format_dec", &[]),
+    ("parse_time", &["InvalidTime"]),
+    ("weekday", &[]),
+    ("error_message", &[]),
     ("get", &["OutOfBounds"]),
     ("set", &["OutOfBounds"]),
     ("char_at", &["OutOfBounds"]),
@@ -625,6 +717,7 @@ pub const INTRINSICS: &[(&str, &[&str])] = &[
     ("save_upload", &[]),
     ("download", &["NotFound"]),
     ("delete_upload", &["NotFound"]),
+    ("send_mail", &["InvalidMail"]),
     ("redirect", &[]),
     ("sign_in", &[]),
     ("sign_out", &[]),
@@ -810,6 +903,7 @@ pub const NATIVE_INTRINSICS: &[&str] = &[
     "end_session",
     "http_get",
     "http_post",
+    "send_mail",
 ];
 
 /// Database built-ins: `(db, "literal SQL", [params])`.
@@ -833,6 +927,7 @@ pub const CAPABILITIES: &[&str] = &[
     "Secrets",
     "Http",
     "Uploads",
+    "Mail",
 ];
 
 pub fn is_capability(ty: &str) -> bool {
@@ -859,6 +954,8 @@ pub const BUILTIN_ERROR_TAGS: &[&str] = &[
     "IoError",
     "DbError",
     "HttpError",
+    "InvalidMail",
+    "InvalidTime",
 ];
 
 /// Resources a function may declare in `reads:`.
@@ -866,7 +963,7 @@ pub const READ_RESOURCES: &[&str] = &[
     "clock", "db", "env", "fs", "io", "net", "secrets", "uploads",
 ];
 /// Resources a function may declare in `writes:`.
-pub const WRITE_RESOURCES: &[&str] = &["db", "fs", "io", "net", "uploads"];
+pub const WRITE_RESOURCES: &[&str] = &["db", "fs", "io", "mail", "net", "uploads"];
 
 /// Effects of an intrinsic: `(reads, writes)` resources.
 pub fn intrinsic_effects(name: &str) -> (&'static [&'static str], &'static [&'static str]) {
@@ -884,6 +981,7 @@ pub fn intrinsic_effects(name: &str) -> (&'static [&'static str], &'static [&'st
         "execute" | "insert" | "start_session" | "end_session" => (&[], &["db"]),
         "download" => (&["uploads"], &[]),
         "save_upload" | "delete_upload" => (&[], &["uploads"]),
+        "send_mail" => (&[], &["mail"]),
         _ => (&[], &[]),
     }
 }

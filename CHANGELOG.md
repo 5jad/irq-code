@@ -3,7 +3,84 @@
 Versions before 1.0 may change the language; each entry links the normative change.
 The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
-## Unreleased
+## 0.9.0 — 2026-12-10
+
+The first public preview. The language may still change before 1.0, and the benchmark
+that decides 1.0 has not been run on real models yet ([`docs/release-1.0.md`](https://github.com/5jad/irq-code/blob/main/docs/release-1.0.md)).
+
+- **Releases:** prebuilt `irq` binaries for Linux, macOS and Windows on each version tag,
+  with SHA-256 checksums; `irq --version`; license files (MIT OR Apache-2.0).
+- **Benchmark:** 100 tasks and 755 edge-case tests (was 35 and 260), with independent
+  reference solutions in IRQ, Python and Rust that all pass 755/755. The Rust harness
+  now escapes control characters in strings.
+- **Testing:** random whole programs (locals, loops, lists, maps, `opt`, `dec`, structs,
+  enums, fallible calls) are checked and run in both the interpreter and the compiled
+  backend, which must agree.
+- **Diagnostics:** a type error points at the expression that caused it (the wrong
+  argument, the unknown name or call) instead of the whole statement, in `irq check`
+  JSON spans and in editors. The parser records a span for every expression node.
+- **Error messages:** `return err(Name, "message")` attaches a message (any `str`) to an
+  error, and `error_message(e)` reads it in an `err(e)` arm. `try` and a re-raised
+  `err(e)` keep it, `irq run` prints `"message"` next to `"error"`, and web error
+  responses include it.
+- **Constants:** `const NAME: Type = literal` and `pub const` at the top level, used by
+  name or as `module.NAME` from a module that `use`s it. A constant is a function of
+  the module, so the checker, both backends and project interfaces handle it unchanged.
+- **Formatter:** a comment right above a top-level item stays with it (the blank line goes
+  before the comment), and constants may stand on consecutive lines. A test now keeps
+  every example and benchmark reference in `irq fmt` form.
+
+- **Editors:** `irq lsp` checks a project file with the project's other modules, so
+  `use` resolves; definition and hover reach the other files, and a change re-checks
+  the open files that use it.
+
+- **Field names:** a struct or variant field may be named with a reserved word (`body`,
+  `match`, `for`), so JSON names fit; variables and functions still may not.
+- **Command-line arguments:** `irq run` and `irq interpret` take lists, structs, enums,
+  maps and `opt` as JSON, read like `decode_json`.
+- **Fix:** `irq interpret` wrote control characters in its JSON output as `\u{1}`, which is
+  not JSON; it now uses the same encoder as `encode_json` (`\u0001`).
+
+- **Exact decimals:** the `dec` type for money and rates: literals like `19.99`, exact
+  `+` `-` and comparisons, `*` `/` rounded half to even at 6 places, `Overflow` and
+  `DivisionByZero` traps. `to_dec`, `int_part`, `parse_dec`, `round_dec`, `format_dec`,
+  `to_str`, `abs`, `min`, `max`. One runtime file serves the interpreter and compiled
+  code. In JSON a `dec` is a number read exactly; in irq-web it can be a form, query or
+  path value and a `TEXT` column. `tests.http.toml` accepts decimal numbers.
+
+- **Matching an error:** the `e` of `err(e)` can be matched by name (`match e:` with one
+  arm per error, in the callee's order), compiled and interpreted alike.
+
+- **Times:** `format_time(ms, pattern)`, `parse_time(text, pattern)` (fails with
+  `InvalidTime` unless the text matches and names a real date) and `weekday(ms)`, on
+  `i64` milliseconds since 1970 UTC. One file serves the interpreter and compiled code;
+  every day from year 1 to 9999 is checked to read back as written.
+
+- **Text, order and numbers:** `contains`, `starts_with`, `ends_with`, `index_of` (a
+  character position, `opt<u64>`), `replace`, `trim`, `upper`, `lower` and `join`; `<`
+  `<=` `>` `>=` on strings (by character code); `sort` and `reverse` for lists; `min`,
+  `max`, and `abs` (`Overflow` only for the smallest value). A literal argument takes its
+  type from the context (`let xs: list<i64> = sort([3, 1])`, `min(4, n)`). The names are
+  now built-ins, so a function of the same name must be renamed (the project example's
+  `abs` became `magnitude`).
+
+- **Fix:** compiled code moved an `opt`, `map` or enum variable into a `match`, so using
+  the variable after the `match` did not compile (`irq web build` of a site that matched
+  on an optional form field). Such variables are now cloned like strings and lists.
+- **Example:** `examples/web/irq-site`, the IRQ company website: Arabic pages, a contact
+  form that saves and mails messages, an admin area, and a daily digest job.
+
+- **Mail:** `send_mail(mail, to, subject, text)` with the `Mail` capability. One plain
+  address per call, no header can be injected, and mail is written to the outbox only
+  when the request succeeds. A sender thread delivers the outbox by SMTP over TLS
+  (`[mail] smtp`, user and password from environment variables named in irq.toml), with
+  retries and `sent/`/`failed/` folders; without `smtp`, mail stays in the outbox.
+  `tests.http.toml` checks mail with `expect.mails`; `irq web audit` lists routes that
+  send mail.
+- **Jobs:** `[jobs.<name>] run = "feature.function" every = "1h"` runs a service function
+  on a schedule, in one transaction, never overlapping itself, in both servers.
+  `irq web job <app> <name>` runs one once; a test case runs one with `job = "name"`.
+  `examples/web/photos` mails on upload and sends a daily report.
 
 - **File uploads and downloads:** a `Payload` field of type `Upload` takes a file from a
   `multipart/form-data` form; `save_upload`, `download`, `delete_upload` and

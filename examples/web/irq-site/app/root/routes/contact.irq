@@ -1,0 +1,53 @@
+use shared
+use messages
+
+pub struct Query
+  sent: opt<bool>
+  error: opt<str>
+
+pub struct Payload
+  name: str
+  email: str
+  phone: opt<str>
+  message: str
+
+# GET /contact: the form, with a word on the last try.
+pub fn get(query: Query) -> Html
+  auth: none
+  body:
+    let mut parts: list<Html> = [element("p", {"class": "lead"}, [text("اكتب لنا عن مشروعك أو سؤالك، وسنرد عليك في أقرب وقت.")])]
+    match query.sent:
+      some(sent):
+        if sent:
+          parts = push(parts, shared.notice("ok", "وصلت رسالتك، شكراً لك. سنتواصل معك قريباً."))
+      none:
+        parts = parts
+    match query.error:
+      some(field):
+        parts = push(parts, shared.notice("error", messages.problem(field)))
+      none:
+        parts = parts
+    let name: Html = element("label", {}, [text("الاسم"), element("input", {"type": "text", "name": "name", "required": "", "maxlength": "100", "autocomplete": "name"}, [])])
+    let email: Html = element("label", {}, [text("البريد الإلكتروني"), element("input", {"type": "email", "name": "email", "required": "", "dir": "ltr", "autocomplete": "email"}, [])])
+    let phone: Html = element("label", {}, [text("الهاتف (اختياري)"), element("input", {"type": "tel", "name": "phone", "maxlength": "30", "dir": "ltr", "autocomplete": "tel"}, [])])
+    let message: Html = element("label", {}, [text("رسالتك"), element("textarea", {"name": "message", "required": "", "maxlength": "5000"}, [])])
+    let send: Html = element("button", {"type": "submit", "class": "button primary"}, [text("إرسال")])
+    parts = push(parts, element("form", {"method": "post", "action": "/contact", "class": "contact"}, [name, email, phone, message, send]))
+    return shared.frame("تواصل معنا", "/contact", [shared.section("تواصل معنا", parts)])
+
+# POST /contact: keeps the message (and mails it), then back to the form.
+pub fn post(payload: Payload, secrets: Secrets, mail: Mail, db: Db) -> Redirect | err(InvalidMail, DbError)
+  auth: none
+  reads: secrets
+  writes: db, mail
+  body:
+    let wrong: str = messages.wrong_field(payload.name, payload.email, payload.phone, payload.message)
+    if wrong != "":
+      return ok(redirect("/contact?error=" + wrong))
+    match messages.draft(payload.name, payload.email, payload.phone, payload.message):
+      ok(d):
+        let kept: messages.Message = try messages.add(secrets, mail, db, d)
+        return ok(redirect("/contact?sent=true"))
+      err(e):
+        return ok(redirect("/contact?error=message"))
+

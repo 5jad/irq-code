@@ -1,0 +1,12 @@
+mod is_sorted
+
+pub fn is_sorted(xs: list<i64>) -> bool
+  body:
+    let mut first: bool = true
+    let mut previous: i64 = 0
+    for x in xs:
+      if not first and x < previous:
+        return false
+      previous = x
+      first = false
+    return true

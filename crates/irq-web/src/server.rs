@@ -35,6 +35,9 @@ fn rust_scalar(ty: &str) -> &'static str {
 fn parse_scalar(raw: &str, ty: &str, on_error: &str) -> String {
     match ty {
         "str" => format!("{raw}.to_string()"),
+        "dec" => {
+            format!("match __rt_dec_parse(&{raw}) {{ Some(v) => IrqDec(v), None => {on_error} }}")
+        }
         "bool" => format!(
             "match {raw}.as_str() {{ \"true\" => true, \"false\" => false, _ => {on_error} }}"
         ),
@@ -246,7 +249,7 @@ fn emit_handler(index: usize, route: &Route, out: &mut String) {
     } else {
         writeln!(
             out,
-            "    match {call} {{\n        Ok(Ok(v)) => {{ let _ = &v; {ok} }}\n        Ok(Err(e)) => __RtResponse::error(__status_{f}(e), &format!(\"{{:?}}\", e), None),\n        Err(t) => __rt_trap(&format!(\"{{:?}}\", t), \"{label}\"),\n    }}\n}}\n"
+            "    match {call} {{\n        Ok(Ok(v)) => {{ let _ = &v; {ok} }}\n        Ok(Err(e)) => __RtResponse::failure(__status_{f}(&e), &format!(\"{{:?}}\", e), e.message.as_deref()),\n        Err(t) => __rt_trap(&format!(\"{{:?}}\", t), \"{label}\"),\n    }}\n}}\n"
         )
         .unwrap();
     }
@@ -274,14 +277,14 @@ pub fn emit_server(app: &WebApp, modules: &[irq_hir::Module]) -> Result<String, 
             .iter()
             .map(|n| {
                 format!(
-                    "IrqError::{n} => __irqm_{0}::__irqe_Error::__irqv_{n}",
+                    "IrqErrorKind::{n} => __irqm_{0}::__irqe_Error::__irqv_{n}",
                     feature.name
                 )
             })
             .collect();
         writeln!(
             out,
-            "#[allow(unreachable_patterns)]\nfn __status_{0}(e: IrqError) -> u16 {{\n    let v = match e {{ {1}, _ => return 500 }};\n    match __irqm_{0}::__irq_status(v) {{ Ok(code) if (400..=599).contains(&code) => code as u16, _ => 500 }}\n}}\n",
+            "#[allow(unreachable_patterns)]\nfn __status_{0}(e: &IrqError) -> u16 {{\n    let v = match e.kind {{ {1}, _ => return 500 }};\n    match __irqm_{0}::__irq_status(v) {{ Ok(code) if (400..=599).contains(&code) => code as u16, _ => 500 }}\n}}\n",
             feature.name,
             arms.join(", ")
         )
@@ -326,6 +329,11 @@ pub fn emit_server(app: &WebApp, modules: &[irq_hir::Module]) -> Result<String, 
         ));
     }
     let statics = embedded.join(", ");
+    // Mail: who sends and where messages wait (see http_runtime.rs).
+    let mail = match (&app.mail.from, crate::needs_mail(modules)) {
+        (Some(from), true) => format!("__rt_set_mail({from:?}, {:?});", app.mail.outbox),
+        _ => String::new(),
+    };
     // Only an app that takes files gets an uploads folder.
     let uploads = if irq_codegen_rust::needs_uploads(modules) {
         format!(
@@ -344,7 +352,7 @@ pub fn emit_server(app: &WebApp, modules: &[irq_hir::Module]) -> Result<String, 
     };
     writeln!(
         out,
-        "fn __rt_settings() {{ __rt_configure(__RtConfig {{ max_body: {}, timeout_ms: {}, max_connections: {}, cors: vec![{}] }}); __rt_set_static(vec![{}]); {} }}",
+        "fn __rt_settings() {{ __rt_configure(__RtConfig {{ max_body: {}, timeout_ms: {}, max_connections: {}, cors: vec![{}] }}); __rt_set_static(vec![{}]); {} {} }}",
         app.web.max_body_bytes,
         app.web.timeout_ms,
         app.web.max_connections,
@@ -355,7 +363,8 @@ pub fn emit_server(app: &WebApp, modules: &[irq_hir::Module]) -> Result<String, 
             .collect::<Vec<_>>()
             .join(", "),
         statics,
-        uploads
+        uploads,
+        mail
     )
     .unwrap();
     writeln!(
@@ -368,6 +377,60 @@ pub fn emit_server(app: &WebApp, modules: &[irq_hir::Module]) -> Result<String, 
             .join(", ")
     )
     .unwrap();
+    // Jobs: one function each, the same steps as `dev::run_job`.
+    let mut jobs = Vec::new();
+    for (i, job) in app.jobs.iter().enumerate() {
+        let function = crate::job_function(app, job).ok_or_else(|| {
+            format!(
+                "[jobs.{}]: no function {}.{}",
+                job.name, job.feature, job.function
+            )
+        })?;
+        let args: Vec<String> = function
+            .parameters
+            .iter()
+            .map(|p| format!("Irq{}", p.ty))
+            .collect();
+        let uses_db = function.parameters.iter().any(|p| p.ty == "Db");
+        let ok = if function.errors.is_empty() {
+            "Ok(_)"
+        } else {
+            "Ok(Ok(_))"
+        };
+        let outcome = if function.errors.is_empty() {
+            "match __result { Ok(_) => Ok(()), Err(t) => Err(format!(\"{:?}\", t)) }"
+        } else {
+            "match __result { Ok(Ok(_)) => Ok(()), Ok(Err(e)) => Err(match &e.message { Some(m) => format!(\"{:?}: {}\", e, m), None => format!(\"{:?}\", e) }), Err(t) => Err(format!(\"{:?}\", t)) }"
+        };
+        writeln!(
+            out,
+            "fn __job_{i}() -> Result<(), String> {{\n    __rt_request_finish(false);\n    {}let __result = {}({});\n    let __ok = matches!(__result, {ok});\n    {}__rt_request_finish(__ok);\n    {outcome}\n}}",
+            if uses_db { "if let Err(e) = __rt_db_begin(true) { return Err(format!(\"database: {}\", e)); }\n    " } else { "" },
+            function_path(&job.feature, &job.function),
+            args.join(", "),
+            if uses_db { "if !__rt_db_end(__ok) { __rt_request_finish(false); return Err(\"database: the commit failed\".to_string()); }\n    " } else { "" },
+        )
+        .unwrap();
+        jobs.push(format!(
+            "({:?}, {}, __job_{i} as fn() -> Result<(), String>)",
+            job.name, job.every_seconds
+        ));
+    }
+    writeln!(
+        out,
+        "fn __rt_jobs() {{ __rt_jobs_start(vec![{}]); }}",
+        jobs.join(", ")
+    )
+    .unwrap();
+    // The SMTP sender, when irq.toml says how mail leaves.
+    let sender = match (&app.mail.smtp, &app.mail.from, crate::needs_mail(modules)) {
+        (Some(smtp), Some(from), true) => format!(
+            "if let Some(outbox) = __rt_mail_outbox() {{ __rt_mail_start_sender({smtp:?}, {:?}, {:?}, {from:?}, &outbox.to_string_lossy()); }}",
+            app.mail.user_secret, app.mail.password_secret
+        ),
+        _ => String::new(),
+    };
+    writeln!(out, "fn __rt_mail() {{ {sender} }}").unwrap();
     if database {
         let migrations: Vec<String> = app
             .migrations
@@ -439,6 +502,8 @@ fn main() {
         }
     }
     __rt_http_set_allow(&__HTTP_ALLOW.iter().map(|h| h.to_string()).collect::<Vec<_>>());
+    __rt_mail();
+    __rt_jobs();
     let router: std::sync::Arc<__RtRouter> = std::sync::Arc::new(__route);
     __rt_listen(&host, port, router);
 }
@@ -448,6 +513,7 @@ const MAIN: &str = "
 fn main() {
     __rt_check_secrets();
     __rt_settings();
+    __rt_jobs();
     let router: std::sync::Arc<__RtRouter> = std::sync::Arc::new(__route);
     __rt_main(__DEFAULT_PORT, router);
 }

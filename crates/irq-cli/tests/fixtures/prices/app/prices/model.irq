@@ -1,0 +1,4 @@
+pub struct Item
+  id: i64
+  name: str
+  price: dec
