@@ -120,16 +120,7 @@ impl ExprParser<'_> {
                 n.parse()
                     .map_err(|_| self.err("integer literal is out of range"))?,
             ),
-            TokenKind::Decimal(text) => {
-                let digits = text.split_once('.').map_or(0, |(_, p)| p.len());
-                if digits > 6 {
-                    return Err(self.err("a `dec` literal has at most 6 digits after the point"));
-                }
-                Expression::Decimal(
-                    dec::__rt_dec_parse(&text)
-                        .ok_or_else(|| self.err("`dec` literal is out of range (at most 10^20)"))?,
-                )
-            }
+            TokenKind::Decimal(text) => self.decimal(&text)?,
             TokenKind::Ident(ref n) if n == "true" => Expression::Boolean(true),
             TokenKind::Ident(ref n) if n == "false" => Expression::Boolean(false),
             TokenKind::String(value) => Expression::String(value),
@@ -141,122 +132,27 @@ impl ExprParser<'_> {
                 Expression::Try(Box::new(self.expression(11)?))
             }
             TokenKind::Ident(ref n) if n == "ok" && matches!(self.peek(), TokenKind::LParen) => {
-                self.take();
-                let value = self.expression(0)?;
-                if !matches!(self.take(), TokenKind::RParen) {
-                    return Err(self.err("expected `)` after `ok(value`"));
-                }
-                Expression::Ok(Box::new(value))
+                Expression::Ok(Box::new(self.wrapped("ok")?))
             }
             TokenKind::Ident(ref n) if n == "some" && matches!(self.peek(), TokenKind::LParen) => {
-                self.take();
-                let value = self.expression(0)?;
-                if !matches!(self.take(), TokenKind::RParen) {
-                    return Err(self.err("expected `)` after `some(value`"));
-                }
-                Expression::Some(Box::new(value))
+                Expression::Some(Box::new(self.wrapped("some")?))
             }
             TokenKind::Ident(ref n) if n == "none" => Expression::None,
             TokenKind::Ident(ref n) if n == "err" && matches!(self.peek(), TokenKind::LParen) => {
-                self.take();
-                let tag = match self.take() {
-                    TokenKind::Ident(tag) if valid_ident(&tag) => tag,
-                    _ => return Err(self.err("expected an error name inside `err(...)`")),
-                };
-                // `err(Name, message)`: a `str` that says what went wrong.
-                let message = if matches!(self.peek(), TokenKind::Comma) {
-                    let comma = self.tokens[self.pos].span;
-                    self.take();
-                    let next = self.tokens[self.pos].span;
-                    self.require_spaces(comma.end, next.start, "expected a space after `,`")?;
-                    Some(Box::new(self.expression(0)?))
-                } else {
-                    None
-                };
-                if !matches!(self.take(), TokenKind::RParen) {
-                    return Err(self.err("expected `)` after `err(Name` or `err(Name, message`"));
-                }
-                Expression::Err(tag, message)
+                self.err_value()?
             }
-            TokenKind::Ident(ref n) if is_reserved(n) => {
-                return Err(self.err(&format!("reserved word `{n}` cannot be used as a name")));
-            }
+            TokenKind::Ident(ref n) if is_reserved(n) => return Err(self.reserved(n)),
             // `x => body`: a closure's parameter and its one-expression body.
             TokenKind::Ident(param) if matches!(self.peek(), TokenKind::FatArrow) => {
-                if !valid_ident(&param) {
-                    return Err(self.err(&format!("`{param}` is not a valid parameter name")));
-                }
-                self.take();
-                Expression::Lambda {
-                    param,
-                    body: Box::new(self.expression(0)?),
-                }
+                self.lambda(param)?
             }
             TokenKind::Ident(n) => Expression::Name(n),
             TokenKind::Minus => Expression::Unary {
                 op: UnaryOp::Negate,
                 value: Box::new(self.expression(11)?),
             },
-            TokenKind::LBracket => {
-                let mut elements = Vec::new();
-                if !matches!(self.peek(), TokenKind::RBracket) {
-                    loop {
-                        elements.push(self.expression(0)?);
-                        if matches!(self.peek(), TokenKind::Comma) {
-                            let comma = self.tokens[self.pos].span;
-                            self.take();
-                            let next = self.tokens[self.pos].span;
-                            self.require_spaces(
-                                comma.end,
-                                next.start,
-                                "expected a space after `,`",
-                            )?;
-                            continue;
-                        }
-                        break;
-                    }
-                }
-                if !matches!(self.take(), TokenKind::RBracket) {
-                    return Err(self.err("expected `]` to close the list"));
-                }
-                Expression::List(elements)
-            }
-            TokenKind::LBrace => {
-                let mut entries = Vec::new();
-                if !matches!(self.peek(), TokenKind::RBrace) {
-                    loop {
-                        let key = self.expression(0)?;
-                        if !matches!(self.peek(), TokenKind::Colon) {
-                            return Err(self.err("a map entry is written `key: value`"));
-                        }
-                        let colon = self.tokens[self.pos].span;
-                        if self.tokens[self.pos - 1].span.end != colon.start {
-                            return Err(self.err("write `key: value` with no space before `:`"));
-                        }
-                        self.take();
-                        let next = self.tokens[self.pos].span;
-                        self.require_spaces(colon.end, next.start, "expected a space after `:`")?;
-                        let value = self.expression(0)?;
-                        entries.push((key, value));
-                        if matches!(self.peek(), TokenKind::Comma) {
-                            let comma = self.tokens[self.pos].span;
-                            self.take();
-                            let next = self.tokens[self.pos].span;
-                            self.require_spaces(
-                                comma.end,
-                                next.start,
-                                "expected a space after `,`",
-                            )?;
-                            continue;
-                        }
-                        break;
-                    }
-                }
-                if !matches!(self.take(), TokenKind::RBrace) {
-                    return Err(self.err("expected `}` to close the map"));
-                }
-                Expression::Map(entries)
-            }
+            TokenKind::LBracket => self.list_literal()?,
+            TokenKind::LBrace => self.map_literal()?,
             TokenKind::LParen => {
                 if matches!(self.peek(), TokenKind::RParen) {
                     // `()` is one word: no space inside.
@@ -320,54 +216,7 @@ impl ExprParser<'_> {
                     }
                 };
                 self.take();
-                let mut arguments = Vec::new();
-                let mut named: Vec<(String, Expression)> = Vec::new();
-                if !matches!(self.peek(), TokenKind::RParen) {
-                    loop {
-                        // `name: value` arguments construct a struct value.
-                        let is_named = matches!(self.peek(), TokenKind::Ident(_))
-                            && matches!(
-                                self.tokens.get(self.pos + 1).map(|t| &t.kind),
-                                Some(TokenKind::Colon)
-                            );
-                        if is_named {
-                            let TokenKind::Ident(field) = self.take() else {
-                                unreachable!("checked above")
-                            };
-                            let colon = self.tokens[self.pos].span;
-                            self.take();
-                            let next = self.tokens[self.pos].span;
-                            self.require_spaces(
-                                colon.end,
-                                next.start,
-                                "expected a space after `:`",
-                            )?;
-                            named.push((field, self.expression(0)?));
-                        } else {
-                            arguments.push(self.expression(0)?);
-                        }
-                        if !named.is_empty() && !arguments.is_empty() {
-                            return Err(self.err(
-                                "use either all `name: value` arguments (to build a struct) or none",
-                            ));
-                        }
-                        if matches!(self.peek(), TokenKind::Comma) {
-                            let comma = self.tokens[self.pos].span;
-                            self.take();
-                            let next = self.tokens[self.pos].span;
-                            self.require_spaces(
-                                comma.end,
-                                next.start,
-                                "expected a space after `,`",
-                            )?;
-                            continue;
-                        }
-                        break;
-                    }
-                }
-                if !matches!(self.take(), TokenKind::RParen) {
-                    return Err(self.err("expected `)` after function arguments"));
-                }
+                let (arguments, named) = self.call_arguments()?;
                 lhs = if named.is_empty() {
                     Expression::Call { callee, arguments }
                 } else {
@@ -437,6 +286,179 @@ impl ExprParser<'_> {
             self.mark(start);
         }
         Ok(lhs)
+    }
+
+    // The branches below are their own functions, so the frame of `expression_inner`
+    // (one per nesting level) stays small: deep nesting must hit the depth limit, not
+    // the thread's stack.
+    #[inline(never)]
+    fn decimal(&self, text: &str) -> Result<Expression, ParseError> {
+        let digits = text.split_once('.').map_or(0, |(_, p)| p.len());
+        if digits > 6 {
+            return Err(self.err("a `dec` literal has at most 6 digits after the point"));
+        }
+        Ok(Expression::Decimal(dec::__rt_dec_parse(text).ok_or_else(
+            || self.err("`dec` literal is out of range (at most 10^20)"),
+        )?))
+    }
+
+    /// The value inside `ok(...)` or `some(...)`, after the word.
+    #[inline(never)]
+    fn wrapped(&mut self, word: &str) -> Result<Expression, ParseError> {
+        self.take();
+        let value = self.expression(0)?;
+        if !matches!(self.take(), TokenKind::RParen) {
+            return Err(self.err(&format!("expected `)` after `{word}(value`")));
+        }
+        Ok(value)
+    }
+
+    /// `err(Name)` or `err(Name, message)`, after the word.
+    #[inline(never)]
+    fn err_value(&mut self) -> Result<Expression, ParseError> {
+        self.take();
+        let tag = match self.take() {
+            TokenKind::Ident(tag) if valid_ident(&tag) => tag,
+            _ => return Err(self.err("expected an error name inside `err(...)`")),
+        };
+        // `err(Name, message)`: a `str` that says what went wrong.
+        let message = if matches!(self.peek(), TokenKind::Comma) {
+            let comma = self.tokens[self.pos].span;
+            self.take();
+            let next = self.tokens[self.pos].span;
+            self.require_spaces(comma.end, next.start, "expected a space after `,`")?;
+            Some(Box::new(self.expression(0)?))
+        } else {
+            None
+        };
+        if !matches!(self.take(), TokenKind::RParen) {
+            return Err(self.err("expected `)` after `err(Name` or `err(Name, message`"));
+        }
+        Ok(Expression::Err(tag, message))
+    }
+
+    #[inline(never)]
+    fn reserved(&self, word: &str) -> ParseError {
+        self.err(&format!("reserved word `{word}` cannot be used as a name"))
+    }
+
+    /// `param => body`, with the `=>` next.
+    #[inline(never)]
+    fn lambda(&mut self, param: String) -> Result<Expression, ParseError> {
+        if !valid_ident(&param) {
+            return Err(self.err(&format!("`{param}` is not a valid parameter name")));
+        }
+        self.take();
+        Ok(Expression::Lambda {
+            param,
+            body: Box::new(self.expression(0)?),
+        })
+    }
+
+    #[inline(never)]
+    fn list_literal(&mut self) -> Result<Expression, ParseError> {
+        let mut elements = Vec::new();
+        if !matches!(self.peek(), TokenKind::RBracket) {
+            loop {
+                elements.push(self.expression(0)?);
+                if matches!(self.peek(), TokenKind::Comma) {
+                    let comma = self.tokens[self.pos].span;
+                    self.take();
+                    let next = self.tokens[self.pos].span;
+                    self.require_spaces(comma.end, next.start, "expected a space after `,`")?;
+                    continue;
+                }
+                break;
+            }
+        }
+        if !matches!(self.take(), TokenKind::RBracket) {
+            return Err(self.err("expected `]` to close the list"));
+        }
+        Ok(Expression::List(elements))
+    }
+
+    #[inline(never)]
+    fn map_literal(&mut self) -> Result<Expression, ParseError> {
+        let mut entries = Vec::new();
+        if !matches!(self.peek(), TokenKind::RBrace) {
+            loop {
+                let key = self.expression(0)?;
+                if !matches!(self.peek(), TokenKind::Colon) {
+                    return Err(self.err("a map entry is written `key: value`"));
+                }
+                let colon = self.tokens[self.pos].span;
+                if self.tokens[self.pos - 1].span.end != colon.start {
+                    return Err(self.err("write `key: value` with no space before `:`"));
+                }
+                self.take();
+                let next = self.tokens[self.pos].span;
+                self.require_spaces(colon.end, next.start, "expected a space after `:`")?;
+                let value = self.expression(0)?;
+                entries.push((key, value));
+                if matches!(self.peek(), TokenKind::Comma) {
+                    let comma = self.tokens[self.pos].span;
+                    self.take();
+                    let next = self.tokens[self.pos].span;
+                    self.require_spaces(comma.end, next.start, "expected a space after `,`")?;
+                    continue;
+                }
+                break;
+            }
+        }
+        if !matches!(self.take(), TokenKind::RBrace) {
+            return Err(self.err("expected `}` to close the map"));
+        }
+        Ok(Expression::Map(entries))
+    }
+
+    /// The arguments of a call after its `(`, through the `)`: positional, or all
+    /// `name: value`.
+    #[inline(never)]
+    #[allow(clippy::type_complexity)]
+    fn call_arguments(
+        &mut self,
+    ) -> Result<(Vec<Expression>, Vec<(String, Expression)>), ParseError> {
+        let mut arguments = Vec::new();
+        let mut named: Vec<(String, Expression)> = Vec::new();
+        if !matches!(self.peek(), TokenKind::RParen) {
+            loop {
+                // `name: value` arguments construct a struct value.
+                let is_named = matches!(self.peek(), TokenKind::Ident(_))
+                    && matches!(
+                        self.tokens.get(self.pos + 1).map(|t| &t.kind),
+                        Some(TokenKind::Colon)
+                    );
+                if is_named {
+                    let TokenKind::Ident(field) = self.take() else {
+                        unreachable!("checked above")
+                    };
+                    let colon = self.tokens[self.pos].span;
+                    self.take();
+                    let next = self.tokens[self.pos].span;
+                    self.require_spaces(colon.end, next.start, "expected a space after `:`")?;
+                    named.push((field, self.expression(0)?));
+                } else {
+                    arguments.push(self.expression(0)?);
+                }
+                if !named.is_empty() && !arguments.is_empty() {
+                    return Err(self.err(
+                        "use either all `name: value` arguments (to build a struct) or none",
+                    ));
+                }
+                if matches!(self.peek(), TokenKind::Comma) {
+                    let comma = self.tokens[self.pos].span;
+                    self.take();
+                    let next = self.tokens[self.pos].span;
+                    self.require_spaces(comma.end, next.start, "expected a space after `,`")?;
+                    continue;
+                }
+                break;
+            }
+        }
+        if !matches!(self.take(), TokenKind::RParen) {
+            return Err(self.err("expected `)` after function arguments"));
+        }
+        Ok((arguments, named))
     }
 
     fn require_spaces(&self, start: usize, end: usize, message: &str) -> Result<(), ParseError> {
