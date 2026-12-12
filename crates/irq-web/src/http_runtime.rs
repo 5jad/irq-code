@@ -142,6 +142,44 @@ fn __rt_static(method: &str, path: &str) -> __RtResponse {
     }
 }
 
+/// An error answer as a page, for a browser: `static/errors/<status>.html`
+/// when the app has one, else a short page of its own (with `static/site.css`
+/// when there is one). Other answers, and errors that are already a page or a
+/// file, are returned as they are. Headers such as `Allow` and `Retry-After` stay.
+pub(crate) fn __rt_error_page(mut response: __RtResponse) -> __RtResponse {
+    let is_json = !response.headers.iter().any(|(n, _)| n == "Content-Type");
+    if response.status < 400 || response.bytes.is_some() || !is_json {
+        return response;
+    }
+    let url = format!("/static/errors/{}.html", response.status);
+    let (custom, has_css) = {
+        let files = __RT_STATIC.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            files.iter().find(|f| f.url == url).cloned(),
+            files.iter().any(|f| f.url == "/static/site.css"),
+        )
+    };
+    let body = match custom {
+        Some(file) => String::from_utf8_lossy(&file.bytes).into_owned(),
+        None => {
+            let reason = __rt_reason(response.status);
+            let css = if has_css {
+                "<link rel=\"stylesheet\" href=\"/static/site.css\">"
+            } else {
+                ""
+            };
+            format!(
+                "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{status} {reason}</title>{css}</head><body><main><h1>{status}</h1><p>{reason}</p><p><a href=\"/\">Home</a></p></main></body></html>",
+                status = response.status
+            )
+        }
+    };
+    let mut page = __RtResponse::html(response.status, body);
+    page.allow = response.allow.take();
+    page.headers.append(&mut response.headers);
+    page
+}
+
 pub(crate) struct __RtResponse {
     pub(crate) status: u16,
     pub(crate) body: String,
@@ -525,6 +563,7 @@ fn __rt_serve(stream: &mut std::net::TcpStream, router: &__RtRouter) -> (String,
     let mut preflight = false;
     let mut if_none_match: Option<String> = None;
     let mut forwarded: Option<String> = None;
+    let mut wants_html = false;
     for line in lines {
         let (name, value) = match line.split_once(':') {
             Some(pair) => pair,
@@ -561,6 +600,8 @@ fn __rt_serve(stream: &mut std::net::TcpStream, router: &__RtRouter) -> (String,
             "access-control-request-method" => preflight = true,
             "if-none-match" => if_none_match = Some(value.to_string()),
             "x-forwarded-for" => forwarded = Some(value.to_string()),
+            // A browser opening a page; `fetch` and API clients do not ask for HTML.
+            "accept" => wants_html = value.to_ascii_lowercase().contains("text/html"),
             "authorization" => {
                 bearer = value
                     .strip_prefix("Bearer ")
@@ -661,6 +702,10 @@ fn __rt_serve(stream: &mut std::net::TcpStream, router: &__RtRouter) -> (String,
             .push(("Access-Control-Allow-Origin".into(), origin));
         response.headers.push(("Vary".into(), "Origin".into()));
     }
+    // A browser that opened a URL sees a page, not JSON, for an error.
+    if wants_html {
+        response = __rt_error_page(response);
+    }
     // A file the browser already has: `304`, without the file.
     if response.bytes.is_some()
         && if_none_match.is_some_and(|tags| {
@@ -704,6 +749,11 @@ where
     // The app's `static/` folder answers every URL under `/static/`; no route can.
     if path.starts_with("/static/") {
         return __rt_static(method, path);
+    }
+    // Browsers and crawlers ask for these at the root: `static/favicon.ico`
+    // and `static/robots.txt` answer them.
+    if path == "/favicon.ico" || path == "/robots.txt" {
+        return __rt_static(method, &format!("/static{path}"));
     }
     let trimmed = if path.len() > 1 {
         path.trim_end_matches('/')

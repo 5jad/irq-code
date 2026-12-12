@@ -2145,6 +2145,66 @@ fn static_files_and_styled_pages_are_served_alike_by_both_servers() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A browser that opens a URL (`Accept: text/html`) gets an error as a page:
+/// `static/errors/<status>.html` when the app has one, else a short page of the
+/// server's own; API clients still get JSON. `/favicon.ico` and `/robots.txt`
+/// are the files of `static/`. Both servers answer alike.
+#[test]
+fn browsers_get_error_pages_and_root_files_from_static() {
+    let dir = temp_dir("errorpages");
+    let app = dir.join("app");
+    copy_tree(&shop(), &app);
+    std::fs::create_dir_all(app.join("static/errors")).unwrap();
+    std::fs::write(app.join("static/site.css"), "body {}\n").unwrap();
+    std::fs::write(app.join("static/favicon.ico"), [0u8, 0, 1, 0]).unwrap();
+    let missing = "<!doctype html><title>Lost</title><p>No such page</p>\n";
+    std::fs::write(app.join("static/errors/404.html"), missing).unwrap();
+    let binary = dir.join(format!("shop{}", std::env::consts::EXE_SUFFIX));
+    let built = irq()
+        .args(["web", "build"])
+        .arg(&app)
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&built.stdout),
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let built = start(&binary);
+    let dev = start_dev(&app);
+    for port in [built.port, dev.port] {
+        let browser = "Accept: text/html,application/xhtml+xml,*/*;q=0.8\r\n";
+        let (status, head, body) = raw_bytes(port, &format!("GET /nope HTTP/1.1\r\n{browser}\r\n"));
+        assert_eq!(status, 404, "{head}");
+        assert_eq!(
+            header(&head, "Content-Type"),
+            Some("text/html; charset=utf-8")
+        );
+        assert_eq!(String::from_utf8_lossy(&body), missing);
+        // An API client asks for no HTML: the same error is JSON.
+        let (status, head, body) = raw_bytes(port, "GET /nope HTTP/1.1\r\n\r\n");
+        assert_eq!(status, 404, "{head}");
+        assert_eq!(body, b"{\"error\":\"NotFound\"}");
+        // No page for 405: the server's own, styled by site.css; `Allow` stays.
+        let (status, head, body) =
+            raw_bytes(port, &format!("DELETE /health HTTP/1.1\r\n{browser}\r\n"));
+        let body = String::from_utf8_lossy(&body);
+        assert_eq!(status, 405, "{head}");
+        assert!(header(&head, "Allow").is_some(), "{head}");
+        assert!(body.contains("<h1>405</h1>"), "{body}");
+        assert!(body.contains("/static/site.css"), "{body}");
+        let (status, head, body) = raw_bytes(port, "GET /favicon.ico HTTP/1.1\r\n\r\n");
+        assert_eq!(status, 200, "{head}");
+        assert_eq!(header(&head, "Content-Type"), Some("image/x-icon"));
+        assert_eq!(body, [0u8, 0, 1, 0]);
+        assert_eq!(raw_bytes(port, "GET /robots.txt HTTP/1.1\r\n\r\n").0, 404);
+    }
+    drop((built, dev));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn static_files_and_their_links_are_checked() {
     let page = |path: &str| {
@@ -2172,6 +2232,27 @@ fn static_files_and_their_links_are_checked() {
             ("app/items/routes/index.irq", GET_OK),
         ],
         "does not start with `.`",
+    );
+    assert_rejects(
+        &[
+            ("static/about.html", "<p>hi</p>"),
+            ("app/items/routes/index.irq", GET_OK),
+        ],
+        "other pages are routes",
+    );
+    assert_rejects(
+        &[
+            ("static/errors/200.html", "<p>ok</p>"),
+            ("app/items/routes/index.irq", GET_OK),
+        ],
+        "other pages are routes",
+    );
+    assert!(
+        check(&[
+            ("static/errors/500.html", "<p>sorry</p>"),
+            ("app/items/routes/index.irq", GET_OK),
+        ])
+        .is_empty()
     );
     assert_rejects(
         &[("app/items/routes/index.irq", &page("/static/missing.css"))],

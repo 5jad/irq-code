@@ -5,6 +5,10 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **irq-web: error pages for browsers.** A request with `Accept: text/html` gets an error
+  as a page: `static/errors/<status>.html` when the app has one, else a short page of the
+  server's own. API clients still get JSON. `/favicon.ico` and `/robots.txt` are served
+  from `static/` ([web.md](docs/web.md#error-pages)).
 - **irq-web: a rate limit on public writes.** A route with `auth: none` that is not a GET
   (a login, a sign-up, a form) takes `public_writes_per_minute` requests a minute from each
   client (default 20), then answers 429 with `Retry-After`. Built servers only; `dev`
