@@ -1,0 +1,48 @@
+mod bounds
+
+# `T: Ordered` allows `<` `<=` `>` `>=`, `sort`, `min`, `max` and a `sort_by` key on a `T`.
+# `T: Number` also allows `+` `-` `*` and `sum`. The call decides `T`, and it must meet
+# the constraint: an integer type, `dec` (or, for `Ordered`, `str`).
+fn largest<T: Ordered>(xs: list<T>, fallback: T) -> T
+  body:
+    let mut best: T = fallback
+    for x in xs:
+      if x > best:
+        best = x
+    return best
+
+fn clamp<T: Ordered>(x: T, low: T, high: T) -> T
+  body:
+    return max(low, min(x, high))
+
+fn total<T: Number>(xs: list<T>) -> T
+  body:
+    return sum(xs)
+
+fn weighted<T: Number>(xs: list<T>, weight: T) -> list<T>
+  body:
+    return map(xs, x => x * weight + x)
+
+pub fn biggest(xs: list<i32>) -> i32
+  body:
+    return largest(xs, -1000)
+
+pub fn last_word(words: list<str>) -> str
+  body:
+    return largest(words, "")
+
+pub fn percent(x: i64) -> i64
+  body:
+    return clamp(x, 0, 100)
+
+pub fn total_u32(xs: list<u32>) -> u32
+  body:
+    return total(xs)
+
+pub fn scaled(xs: list<i64>, weight: i64) -> i64
+  body:
+    return total(weighted(xs, weight))
+
+pub fn bill(prices: list<dec>) -> dec
+  body:
+    return total(weighted(prices, 0.5))

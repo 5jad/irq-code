@@ -5,6 +5,12 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **Constraints on type parameters.** `fn largest<T: Ordered>(...)` may use `<` `<=` `>` `>=`,
+  `sort`, `min`, `max` and a `sort_by` key on a `T`; `fn total<T: Number>(...)` may also use
+  `+` `-` `*` and `sum`. Calls must give an integer type or `dec` (`Ordered`: also `str`).
+  Overflow traps by the real type in both the interpreter and the Rust backend
+  ([guide](docs/guide.md#constraints-t-ordered-and-t-number)).
+
 - **Closures for lists.** `filter(xs, x => cond)`, `map(xs, x => value)`, `any`, `every`,
   `first_where` and `sort_by` take a closure `x => expression` as their last argument;
   `sum(xs)` adds a list. A closure reads the locals around it, changes none and cannot use

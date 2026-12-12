@@ -103,7 +103,7 @@ fn a_generic_body_knows_nothing_about_its_type_parameters() {
         ("    return a + b\n", "arithmetic"),
         (
             "    if a < b:\n      return a\n    return b\n",
-            "ordered comparison",
+            "`<` on `T` needs a constraint",
         ),
         ("    return a.name\n", "field"),
         (

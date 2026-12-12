@@ -162,6 +162,8 @@ fn run(
         steps_left: steps,
         depth: 0,
         db,
+        types: Vec::new(),
+        arg_types: None,
     };
     match machine.call(function, args) {
         Ok(Ok(value)) => Outcome::Ok(value),
@@ -222,6 +224,11 @@ struct Machine<'m, 'h> {
     steps_left: u64,
     depth: usize,
     db: Option<&'h mut dyn DbHost>,
+    /// For each running call, the type each type parameter stands for (`T` = `i32`):
+    /// overflow of `a + b` on a `T: Number` depends on it.
+    types: Vec<HashMap<String, Type>>,
+    /// The argument types of the call about to start, set at a call site.
+    arg_types: Option<Vec<Type>>,
 }
 
 const MAX_DEPTH: usize = 2_000;
@@ -249,6 +256,36 @@ fn range(ty: &Type) -> Option<(i128, i128)> {
         Type::U32 => Some((0, u32::MAX.into())),
         Type::U64 => Some((0, u64::MAX.into())),
         _ => None,
+    }
+}
+
+/// Records what each type parameter in `param` stands for, matching it against `actual`.
+fn bind_param_types(param: &Type, actual: &Type, out: &mut HashMap<String, Type>) {
+    match (param, actual) {
+        (Type::Param(name), _) => {
+            out.entry(name.clone()).or_insert_with(|| actual.clone());
+        }
+        (Type::List(p), Type::List(a)) | (Type::Opt(p), Type::Opt(a)) => {
+            bind_param_types(p, a, out);
+        }
+        (Type::Map(pk, pv), Type::Map(ak, av)) => {
+            bind_param_types(pk, ak, out);
+            bind_param_types(pv, av, out);
+        }
+        _ => {}
+    }
+}
+
+fn substitute(ty: &Type, bindings: &HashMap<String, Type>) -> Type {
+    match ty {
+        Type::Param(name) => bindings.get(name).cloned().unwrap_or_else(|| ty.clone()),
+        Type::List(inner) => Type::List(Box::new(substitute(inner, bindings))),
+        Type::Opt(inner) => Type::Opt(Box::new(substitute(inner, bindings))),
+        Type::Map(k, v) => Type::Map(
+            Box::new(substitute(k, bindings)),
+            Box::new(substitute(v, bindings)),
+        ),
+        other => other.clone(),
     }
 }
 
@@ -367,6 +404,15 @@ impl<'m, 'h> Machine<'m, 'h> {
         if self.depth >= MAX_DEPTH {
             return Err(Trap::StepLimit);
         }
+        let mut bindings = HashMap::new();
+        if let Some(types) = self.arg_types.take()
+            && !module_fn.type_params.is_empty()
+        {
+            for ((_, param), actual) in module_fn.parameters.iter().zip(&types) {
+                bind_param_types(param, actual, &mut bindings);
+            }
+        }
+        self.types.push(bindings);
         self.depth += 1;
         let mut env: Env = module_fn
             .parameters
@@ -396,7 +442,16 @@ impl<'m, 'h> Machine<'m, 'h> {
             Ok(outcome)
         })();
         self.depth -= 1;
+        self.types.pop();
         result
+    }
+
+    /// `ty` with the running call's type parameters replaced by what they stand for.
+    fn concrete(&self, ty: &Type) -> Type {
+        let Some(bindings) = self.types.last().filter(|b| !b.is_empty()) else {
+            return ty.clone();
+        };
+        substitute(ty, bindings)
     }
 
     /// Evaluates an expression that cannot propagate a declared error (contracts).
@@ -660,6 +715,7 @@ impl<'m, 'h> Machine<'m, 'h> {
                 callee, arguments, ..
             } => {
                 let args = self.args(arguments, env)?;
+                self.arg_types = Some(arguments.iter().map(|a| self.concrete(&a.ty)).collect());
                 Ok(self.call(callee, args)?)
             }
             ExpressionKind::Builtin { name, left, right } => {
@@ -714,6 +770,7 @@ impl<'m, 'h> Machine<'m, 'h> {
                 fallible: false,
             } => {
                 let args = self.args(arguments, env)?;
+                self.arg_types = Some(arguments.iter().map(|a| self.concrete(&a.ty)).collect());
                 match self.call(callee, args)? {
                     Ok(value) => value,
                     Err(_) => unreachable!("an infallible function returned an error"),
@@ -856,6 +913,7 @@ impl<'m, 'h> Machine<'m, 'h> {
             _ => {}
         }
         let r = self.expr(right, env)?;
+        let ty = self.concrete(&expr.ty);
         Ok(match op {
             BinaryOp::And | BinaryOp::Or => Value::Bool(boolean(&r)),
             BinaryOp::Equal => Value::Bool(l == r),
@@ -864,10 +922,8 @@ impl<'m, 'h> Machine<'m, 'h> {
             BinaryOp::LessEqual => Value::Bool(order(&l, &r).is_le()),
             BinaryOp::Greater => Value::Bool(order(&l, &r).is_gt()),
             BinaryOp::GreaterEqual => Value::Bool(order(&l, &r).is_ge()),
-            BinaryOp::Add if expr.ty == Type::Str => {
-                Value::Str(format!("{}{}", string(&l), string(&r)))
-            }
-            _ if expr.ty == Type::Dec => {
+            BinaryOp::Add if ty == Type::Str => Value::Str(format!("{}{}", string(&l), string(&r))),
+            _ if ty == Type::Dec => {
                 let (Value::Dec(a), Value::Dec(b)) = (&l, &r) else {
                     unreachable!("checked: dec arithmetic on dec values")
                 };
@@ -887,11 +943,11 @@ impl<'m, 'h> Machine<'m, 'h> {
                     BinaryOp::Add => a + b,
                     BinaryOp::Subtract => a - b,
                     BinaryOp::Multiply => a.checked_mul(b).unwrap_or(i128::MAX),
-                    BinaryOp::Divide => divide(a, b, &expr.ty, false)?,
-                    BinaryOp::Remainder => divide(a, b, &expr.ty, true)?,
+                    BinaryOp::Divide => divide(a, b, &ty, false)?,
+                    BinaryOp::Remainder => divide(a, b, &ty, true)?,
                     _ => unreachable!(),
                 };
-                if !fits(v, &expr.ty) {
+                if !fits(v, &ty) {
                     return Err(Trap::Overflow.into());
                 }
                 Value::Int(v)
@@ -1118,6 +1174,8 @@ impl<'m, 'h> Machine<'m, 'h> {
         ty: &Type,
         env: &mut Env,
     ) -> Result<Result<Value, Failure>, Exit> {
+        let resolved = self.concrete(ty);
+        let ty = &resolved;
         // `get(xs, i)` and `len(xs)` read a local list without copying it.
         if let Some(ExpressionKind::Local(list)) = args.first().map(|a| &a.kind)
             && matches!(name, "get" | "len")

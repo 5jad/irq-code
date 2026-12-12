@@ -18,10 +18,13 @@ fn parses_type_parameters_in_order() {
 #[test]
 fn rejects_malformed_type_parameter_lists() {
     for (line, needle) in [
-        ("fn f< T>(a: T) -> T", "fn name<T, U>(...)"),
-        ("fn f<T,U>(a: T, b: U) -> T", "fn name<T, U>(...)"),
-        ("fn f<T,  U>(a: T, b: U) -> T", "fn name<T, U>(...)"),
-        ("fn f<>(a: i64) -> i64", "fn name<T, U>(...)"),
+        ("fn f< T>(a: T) -> T", "fn name<T, U: Ordered>(...)"),
+        ("fn f<T,U>(a: T, b: U) -> T", "fn name<T, U: Ordered>(...)"),
+        (
+            "fn f<T,  U>(a: T, b: U) -> T",
+            "fn name<T, U: Ordered>(...)",
+        ),
+        ("fn f<>(a: i64) -> i64", "fn name<T, U: Ordered>(...)"),
         ("fn f<T>>(a: T) -> T", "expected `(`"),
         ("fn f<T> (a: T) -> T", "expected `(`"),
         ("fn f <T>(a: T) -> T", "expected `(`"),

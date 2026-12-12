@@ -213,6 +213,8 @@ pub struct Function {
     pub public: bool,
     /// Type parameters (`T` in `fn first<T>`); their uses are `Type::Param`.
     pub type_params: Vec<String>,
+    /// Built-in constraints on type parameters: `("T", "Ordered")` for `<T: Ordered>`.
+    pub bounds: Vec<(String, String)>,
     pub parameters: Vec<(String, Type)>,
     pub return_type: Type,
     /// Declared error tags; empty for an infallible function.
@@ -601,6 +603,7 @@ pub fn lower_with(module: &ast::Module, imports: &[ast::Interface]) -> Result<Mo
                 name: f.name.clone(),
                 public: f.public,
                 type_params: f.type_params.clone(),
+                bounds: f.bounds.clone(),
                 parameters,
                 return_type,
                 errors: f.errors.clone(),

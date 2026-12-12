@@ -40,6 +40,8 @@ type Env = HashMap<String, (String, bool)>;
 pub struct Signature {
     /// Type parameters of a generic function (`T` in `fn first<T>`); empty otherwise.
     pub type_params: Vec<String>,
+    /// Built-in constraints on type parameters: `("T", "Ordered")` for `<T: Ordered>`.
+    pub bounds: Vec<(String, String)>,
     pub params: Vec<String>,
     pub ret: String,
     pub errors: Vec<String>,
@@ -74,6 +76,8 @@ pub struct Ctx {
     /// Type parameters of the enclosing generic function: types that are known to
     /// exist but say nothing about their values.
     pub type_params: Vec<String>,
+    /// Built-in constraints on type parameters: `("T", "Ordered")` for `<T: Ordered>`.
+    pub bounds: Vec<(String, String)>,
 }
 
 /// The type string used for an `err(name)` binding in a match arm.
@@ -171,6 +175,7 @@ fn check_module(module: &Module, imports: &[Interface]) -> Result<(), Vec<CheckE
         }
         let signature = Signature {
             type_params: f.type_params.clone(),
+            bounds: f.bounds.clone(),
             params: f.parameters.iter().map(|p| p.ty.clone()).collect(),
             ret: f.return_type.clone(),
             errors: f.errors.clone(),
@@ -299,6 +304,7 @@ fn check_module(module: &Module, imports: &[Interface]) -> Result<(), Vec<CheckE
                     qualified,
                     Signature {
                         type_params: item.type_params.clone(),
+                        bounds: item.bounds.clone(),
                         params: item.params.clone(),
                         ret: item.ret.clone(),
                         errors: item.errors.clone(),
@@ -324,6 +330,7 @@ fn check_module(module: &Module, imports: &[Interface]) -> Result<(), Vec<CheckE
         errors: Vec::new(),
         in_bounds: std::cell::RefCell::new(Vec::new()),
         type_params: Vec::new(),
+        bounds: Vec::new(),
     };
     check_structs(module, &ctx, &mut errors);
     check_enums(module, &ctx, &mut errors);
@@ -334,6 +341,7 @@ fn check_module(module: &Module, imports: &[Interface]) -> Result<(), Vec<CheckE
             continue;
         }
         ctx.type_params = f.type_params.clone();
+        ctx.bounds = f.bounds.clone();
         if !supported_type(&f.return_type, &ctx) {
             errors.push(err(
                 codes::TYPE_UNSUPPORTED,
@@ -577,6 +585,32 @@ fn check_type_params(f: &Function, ctx: &Ctx) -> Result<(), String> {
         return Err("`main` is where a program starts, so it cannot be generic".into());
     }
     Ok(())
+}
+
+/// The constraint on type parameter `ty` of the function being checked, if any.
+fn bound_of<'c>(ty: &str, ctx: &'c Ctx) -> Option<&'c str> {
+    ctx.bounds
+        .iter()
+        .find(|(p, _)| p == ty)
+        .map(|(_, b)| b.as_str())
+}
+
+/// Values that `<`, `sort`, `min`/`max` and a `sort_by` key can order.
+fn ordered_type(ty: &str, ctx: &Ctx) -> bool {
+    integer_type(ty) || ty == "str" || ty == "dec" || bound_of(ty, ctx).is_some()
+}
+
+/// Values that `sum` can add.
+fn number_type(ty: &str, ctx: &Ctx) -> bool {
+    integer_type(ty) || ty == "dec" || bound_of(ty, ctx) == Some("Number")
+}
+
+/// Whether `ty`, the type a call gives to a parameter with `bound`, meets it.
+fn meets_bound(ty: &str, bound: &str, ctx: &Ctx) -> bool {
+    match bound {
+        "Number" => number_type(ty, ctx),
+        _ => ordered_type(ty, ctx),
+    }
 }
 
 fn supported_type(ty: &str, ctx: &Ctx) -> bool {
@@ -2069,7 +2103,7 @@ fn intrinsic(
         "sort_by" => {
             let (ty, elem) = list_arg()?;
             let key = closure(name, arguments, &elem, env, ctx)?;
-            if !integer_type(&key) && key != "str" && key != "bool" && key != "dec" {
+            if !ordered_type(&key, ctx) && key != "bool" {
                 return Err(at(
                     &arguments[1],
                     format!(
@@ -2081,7 +2115,7 @@ fn intrinsic(
         }
         "sum" => {
             let (ty, elem) = list_arg()?;
-            if !integer_type(&elem) && elem != "dec" {
+            if !number_type(&elem, ctx) {
                 return Err(format!(
                     "`sum` adds a list of integers or `dec`, found `{ty}`"
                 ));
@@ -2451,8 +2485,7 @@ fn intrinsic(
         }
         "sort" | "reverse" => {
             let ty = infer(&arguments[0], env, ctx)?;
-            let orderable =
-                list_element(&ty).is_some_and(|e| integer_type(e) || e == "str" || e == "bool");
+            let orderable = list_element(&ty).is_some_and(|e| ordered_type(e, ctx) || e == "bool");
             if name == "sort" && !orderable {
                 return Err(format!(
                     "`sort` orders a list of integers, `str` or `bool`, found `{ty}`; sort rows in SQL with ORDER BY"
@@ -2478,7 +2511,7 @@ fn intrinsic(
                 infer(a, env, ctx)?
             };
             expect(0, &ty)?;
-            if !integer_type(&ty) && ty != "str" && ty != "dec" {
+            if !ordered_type(&ty, ctx) {
                 return Err(format!(
                     "`{name}` compares integers, `dec` or `str`, found `{ty}`"
                 ));
@@ -2616,6 +2649,18 @@ fn instantiate(
                 "cannot tell which type `{param}` of `{callee}` is here; pass an argument whose type is known (a variable, not a bare `[]`, `none` or number), or store the result in a typed `let`"
             ));
         };
+        if let Some((_, bound)) = sig.bounds.iter().find(|(p, _)| p == param)
+            && !meets_bound(ty, bound, ctx)
+        {
+            return Err(format!(
+                "`{callee}` needs `{param}: {bound}`, and `{ty}` is not {}",
+                if bound == "Number" {
+                    "a number (an integer type or `dec`)"
+                } else {
+                    "ordered (an integer type, `dec` or `str`)"
+                }
+            ));
+        }
         if !element_type(ty, ctx) {
             return Err(format!(
                 "`{callee}` cannot take `{ty}` as `{param}`: a type parameter stands for a value type (a number, `bool`, `str`, `dec`, a struct, an enum, a list, a map or an `opt`)"
@@ -3061,6 +3106,27 @@ fn infer_node(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, 
                     if *op == BinaryOp::Add && l == "str" && r == "str" {
                         return Ok("str".into());
                     }
+                    let bounded = [&l, &r]
+                        .into_iter()
+                        .find(|t| bound_of(t, ctx).is_some())
+                        .cloned();
+                    if let Some(param) = bounded {
+                        return if l != r {
+                            Err(format!(
+                                "`{l}` and `{r}` do not mix: a `{param}` only combines with another `{param}`"
+                            ))
+                        } else if bound_of(&param, ctx) != Some("Number") {
+                            Err(format!(
+                                "arithmetic on `{param}` needs `{param}: Number` (it is `{param}: Ordered`)"
+                            ))
+                        } else if matches!(op, BinaryOp::Divide | BinaryOp::Remainder) {
+                            Err(format!(
+                                "`/` and `%` on a `{param}: Number` would differ between integers and `dec`; only `+`, `-` and `*` are allowed"
+                            ))
+                        } else {
+                            Ok(l)
+                        };
+                    }
                     if l == "dec" && r == "dec" {
                         if *op == BinaryOp::Remainder {
                             return Err(
@@ -3128,8 +3194,12 @@ fn infer_node(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, 
                 | BinaryOp::LessEqual
                 | BinaryOp::Greater
                 | BinaryOp::GreaterEqual => {
-                    if l == r && (integer_type(&l) || l == "str" || l == "dec") {
+                    if l == r && ordered_type(&l, ctx) {
                         Ok("bool".into())
+                    } else if ctx.type_params.contains(&l) && l == r {
+                        Err(format!(
+                            "`<` on `{l}` needs a constraint: write `<{l}: Ordered>` after the function name"
+                        ))
                     } else {
                         Err(format!(
                             "ordered comparison requires two values of one integer type, `dec` or `str`, found `{l}` and `{r}`"
@@ -3533,7 +3603,7 @@ fn infer_expected_node(
             }
         }
         if callee == "sort"
-            && !list_element(expected).is_some_and(|e| integer_type(e) || e == "str" || e == "bool")
+            && !list_element(expected).is_some_and(|e| ordered_type(e, signatures) || e == "bool")
         {
             return Err(format!(
                 "`sort` orders a list of integers, `str` or `bool`, found `{expected}`"

@@ -651,8 +651,8 @@ fn count_of<T>(xs: list<T>, wanted: T) -> u64
 - The body is checked **once**, without knowing what `T` is. A value of type `T` can be
   stored, passed, returned, put in a `list<T>`, `opt<T>` or `map<K, T>`, compared with
   `==`/`!=`, and given to `encode_json`. Anything else (arithmetic, `<`, fields, `match` on
-  variants) is an error, because it would not work for every `T`. There are no bounds such
-  as "`T` is a number".
+  variants) is an error, because it would not work for every `T`, unless a constraint
+  (below) allows it.
 - **Calls decide `T` from their arguments:** `first(names)` with `names: list<str>` gives
   `opt<str>`. Arguments that take their type from context (`[]`, `none`, a number) do not
   decide it; they are checked once the other arguments have: in `count_of(xs, 3)`, `xs`
@@ -668,6 +668,37 @@ fn count_of<T>(xs: list<T>, wanted: T) -> u64
   function from one.
 - A `pub` generic function can be used from other modules like any other (`util.first(xs)`).
 - Generic structs and enums do not exist yet.
+
+#### Constraints: `T: Ordered` and `T: Number`
+
+```irq
+mod bounded
+
+fn largest<T: Ordered>(xs: list<T>, fallback: T) -> T
+  body:
+    let mut best: T = fallback
+    for x in xs:
+      if x > best:
+        best = x
+    return best
+
+fn total<T: Number>(xs: list<T>) -> T
+  body:
+    return sum(xs)
+```
+
+| Constraint | Also allows on a `T` | The call's `T` must be |
+|---|---|---|
+| `T: Ordered` | `<` `<=` `>` `>=`, `sort`, `min`, `max`, a `sort_by` key | an integer type, `dec` or `str` |
+| `T: Number` | all of `Ordered`, and `+` `-` `*`, `sum` | an integer type or `dec` |
+
+- These two are the only constraints; there are no traits to write.
+- A `T` only mixes with another `T`: `x + 1` is an error, because `1` is not a `T`.
+- `/` and `%` are not allowed on a `T: Number`: integers and `dec` divide differently.
+- Overflow traps as it does for the concrete type: `total` of a `list<i32>` traps when the
+  sum leaves `i32`.
+- A function with `<U: Number>` may pass a `U` where `T: Ordered` or `T: Number` is needed;
+  with `<U: Ordered>` it may not call `total`.
 
 ---
 

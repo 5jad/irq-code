@@ -47,7 +47,7 @@ def generate() -> str:
     add('sp ::= " "+')
     add('function ::= ("pub fn " | "fn ") ident type-params? "(" (params | ws) ")" sp "->" sp return-type eol sections gap "  body:" eol block-4')
     add('type-params ::= "<" type-param (", " type-param)* ">"')
-    add('type-param ::= [A-Z] [A-Za-z0-9_]*')
+    add('type-param ::= [A-Z] [A-Za-z0-9_]* (": " ("Ordered" | "Number"))?')
     add('params ::= param ("," sp param)*')
     add('param ::= ident ":" sp type')
     add('return-type ::= type (sp "|" sp "err(" ws ident ws ("," sp ident ws)* ")")?')

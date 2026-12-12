@@ -77,6 +77,7 @@ fn emit_prelude(tags: BTreeSet<String>, db: bool, uploads: bool, out: &mut Strin
     out.push_str(TIME_RUNTIME);
     out.push_str(DEC_RUNTIME);
     out.push_str(DEC_TYPE);
+    out.push_str(NUMBER_RUNTIME);
     if db {
         out.push_str(DB_RUNTIME);
     }
@@ -136,6 +137,35 @@ fn __rt_replace(s: &str, from: &str, to: &str) -> String {
 const DEC_RUNTIME: &str = include_str!("dec_runtime.rs");
 
 /// `dec` as a Rust type: millionths in an i128, ordered like numbers.
+/// `T: Number` in a generic function: checked `+ - *` and a zero for `sum`. A concrete
+/// integer's own `checked_add` takes precedence, so only generic code reaches these.
+const NUMBER_RUNTIME: &str = r#"
+#[allow(dead_code)]
+pub trait IrqNumber: Sized + Copy {
+    fn irq_zero() -> Self;
+    fn checked_add(self, other: Self) -> Option<Self>;
+    fn checked_sub(self, other: Self) -> Option<Self>;
+    fn checked_mul(self, other: Self) -> Option<Self>;
+}
+macro_rules! __irq_number_int {
+    ($($t:ty),*) => {$(
+        impl IrqNumber for $t {
+            fn irq_zero() -> Self { 0 }
+            fn checked_add(self, other: Self) -> Option<Self> { <$t>::checked_add(self, other) }
+            fn checked_sub(self, other: Self) -> Option<Self> { <$t>::checked_sub(self, other) }
+            fn checked_mul(self, other: Self) -> Option<Self> { <$t>::checked_mul(self, other) }
+        }
+    )*};
+}
+__irq_number_int!(i32, i64, u32, u64);
+impl IrqNumber for IrqDec {
+    fn irq_zero() -> Self { IrqDec(0) }
+    fn checked_add(self, other: Self) -> Option<Self> { __rt_dec_add(self.0, other.0).map(IrqDec) }
+    fn checked_sub(self, other: Self) -> Option<Self> { __rt_dec_sub(self.0, other.0).map(IrqDec) }
+    fn checked_mul(self, other: Self) -> Option<Self> { __rt_dec_mul(self.0, other.0).map(IrqDec) }
+}
+"#;
+
 const DEC_TYPE: &str = r#"
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct IrqDec(pub i128);
@@ -1420,7 +1450,14 @@ fn emit_function(f: &Function, out: &mut String) -> Result<(), CodegenError> {
             "<{}>",
             f.type_params
                 .iter()
-                .map(|p| format!("IrqParam{p}: Clone + PartialEq + ::std::fmt::Debug + IrqJson"))
+                .map(|p| {
+                    let bound = match f.bounds.iter().find(|(q, _)| q == p) {
+                        Some((_, b)) if b == "Number" => " + PartialOrd + Ord + IrqNumber",
+                        Some(_) => " + PartialOrd + Ord",
+                        None => "",
+                    };
+                    format!("IrqParam{p}: Clone + PartialEq + ::std::fmt::Debug + IrqJson{bound}")
+                })
                 .collect::<Vec<_>>()
                 .join(", ")
         )
@@ -2066,10 +2103,10 @@ fn emit_intrinsic(name: &str, args: &[Expression], ty: &Type) -> Result<String, 
             } else {
                 "__tmp_sum.checked_add(__tmp_v).ok_or(IrqTrap::Overflow)?"
             };
-            let zero = if *ty == Type::Dec {
-                "IrqDec(0)".to_owned()
-            } else {
-                format!("0{element}")
+            let zero = match ty {
+                Type::Dec => "IrqDec(0)".to_owned(),
+                Type::Param(_) => format!("<{element} as IrqNumber>::irq_zero()"),
+                _ => format!("0{element}"),
             };
             format!(
                 "{{ let mut __tmp_sum: {element} = {zero}; for __tmp_v in {} {{ __tmp_sum = {step}; }} __tmp_sum }}",

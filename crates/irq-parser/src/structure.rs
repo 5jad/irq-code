@@ -949,6 +949,7 @@ impl<'t> Parser<'_, 't> {
         }
         // `fn name<T, U>(`: type parameters, no spaces except one after each comma.
         let mut type_params: Vec<String> = Vec::new();
+        let mut bounds: Vec<(String, String)> = Vec::new();
         let mut paren = i + 2;
         if let Some(lt) = toks.get(i + 2)
             && matches!(lt.kind, TokenKind::Lt)
@@ -957,7 +958,7 @@ impl<'t> Parser<'_, 't> {
             let list_error = || {
                 at(
                     span,
-                    "type parameters are written `fn name<T, U>(...)`: names, `, ` between them",
+                    "type parameters are written `fn name<T, U: Ordered>(...)`: names, each with an optional `: Ordered` or `: Number`, `, ` between them",
                 )
             };
             let mut k = i + 3;
@@ -983,6 +984,30 @@ impl<'t> Parser<'_, 't> {
                     return Err(at(span, &format!("duplicate type parameter `{param}`")));
                 }
                 type_params.push(param.clone());
+                // `T: Ordered` / `T: Number`: a built-in constraint.
+                if let Some(colon) = toks.get(k + 1)
+                    && matches!(colon.kind, TokenKind::Colon)
+                    && self.adjacent(tok, colon)
+                {
+                    let bound_tok = toks.get(k + 2).ok_or_else(list_error)?;
+                    let TokenKind::Ident(bound) = &bound_tok.kind else {
+                        return Err(list_error());
+                    };
+                    if self.gap(colon, bound_tok) != " " {
+                        return Err(list_error());
+                    }
+                    if !matches!(bound.as_str(), "Ordered" | "Number") {
+                        return Err(at(
+                            span,
+                            &format!(
+                                "`{bound}` is not a constraint; a type parameter can be `{param}: Ordered` (`<` `>`, `sort`, `min`, `max`) or `{param}: Number` (also `+` `-` `*`, `sum`)"
+                            ),
+                        ));
+                    }
+                    bounds.push((param.clone(), bound.clone()));
+                    k += 2;
+                }
+                let tok = &toks[k];
                 let sep = toks.get(k + 1).ok_or_else(list_error)?;
                 if !self.adjacent(tok, sep) {
                     return Err(list_error());
@@ -1154,6 +1179,7 @@ impl<'t> Parser<'_, 't> {
             signature,
             line: number,
             type_params,
+            bounds,
             parameters,
             return_type,
             errors,

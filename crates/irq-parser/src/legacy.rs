@@ -305,6 +305,7 @@ pub(crate) fn parse_inner(source: &str) -> Result<Module, ParseError> {
             signature: trimmed.to_owned(),
             line,
             type_params: Vec::new(),
+            bounds: Vec::new(),
             parameters,
             return_type,
             errors,

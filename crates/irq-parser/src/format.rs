@@ -160,7 +160,8 @@ fn format_line(source: &str, tokens: &[Token]) -> String {
 /// written without spaces (except one after a comma inside `map<K, V>`).
 fn type_tokens(tokens: &[Token]) -> Vec<bool> {
     let mut marks = vec![false; tokens.len()];
-    // `fn name<T, U>(`: the name, its type parameters and the `(` are written together.
+    // `fn name<T, U: Ordered>(`: the name, its type parameters and the `(` are written
+    // together.
     let head = usize::from(ident(&tokens[0]) == Some("pub"));
     if ident(&tokens[head]) == Some("fn")
         && matches!(
@@ -174,7 +175,7 @@ fn type_tokens(tokens: &[Token]) -> Vec<bool> {
             .position(|t| {
                 !matches!(
                     t.kind,
-                    TokenKind::Lt | TokenKind::Ident(_) | TokenKind::Comma
+                    TokenKind::Lt | TokenKind::Ident(_) | TokenKind::Comma | TokenKind::Colon
                 )
             })
             .map(|p| p + head + 2)
@@ -250,7 +251,8 @@ fn is_unary_minus(tokens: &[Token], i: usize) -> bool {
 fn space_between(tokens: &[Token], i: usize, in_type: &[bool]) -> bool {
     let (prev, next) = (&tokens[i - 1], &tokens[i]);
     if in_type[i - 1] && in_type[i] {
-        return matches!(prev.kind, TokenKind::Comma);
+        // One space after `,` and after the `:` of `<T: Ordered>`.
+        return matches!(prev.kind, TokenKind::Comma | TokenKind::Colon);
     }
     if is_unary_minus(tokens, i - 1) {
         return false;

@@ -74,6 +74,7 @@ pub fn with_tests(module: &Module) -> Module {
             signature: format!("test {:?}", test.name),
             line: test.line,
             type_params: Vec::new(),
+            bounds: Vec::new(),
             parameters: if test.fresh_db {
                 vec![Parameter {
                     name: "db".into(),
@@ -218,6 +219,8 @@ pub struct InterfaceFn {
     pub name: String,
     /// Type parameter names of a generic function (`T` in `fn first<T>`).
     pub type_params: Vec<String>,
+    /// Built-in constraints on type parameters: `("T", "Ordered")` for `<T: Ordered>`.
+    pub bounds: Vec<(String, String)>,
     pub params: Vec<String>,
     pub ret: String,
     pub errors: Vec<String>,
@@ -268,6 +271,7 @@ pub fn interface(module: &Module) -> Interface {
             .map(|f| InterfaceFn {
                 name: f.name.clone(),
                 type_params: f.type_params.clone(),
+                bounds: f.bounds.clone(),
                 params: f
                     .parameters
                     .iter()
@@ -361,6 +365,8 @@ pub struct Function {
     pub line: usize,
     /// `fn first<T>(...)`: type parameter names, in order. Empty for a plain function.
     pub type_params: Vec<String>,
+    /// Built-in constraints on type parameters: `("T", "Ordered")` for `<T: Ordered>`.
+    pub bounds: Vec<(String, String)>,
     pub parameters: Vec<Parameter>,
     /// The success value type (`T` in `-> T | err(...)`).
     pub return_type: String,

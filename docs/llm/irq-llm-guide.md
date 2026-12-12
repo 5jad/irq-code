@@ -198,8 +198,12 @@ let c: u64 = count_of(names, "Ada")    # names: list<str>, so T = str
 ```
 - A type parameter starts with an uppercase letter and appears in the parameters or return type.
 - In the body, a `T` value can only be stored, passed, returned, put in `list<T>`/`opt<T>`/
-  `map<str, T>`, compared with `==`/`!=` and given to `encode_json`. No `+`, `<`, fields
-  or `match` on it; no bounds like "T is a number". A map key cannot be `T`.
+  `map<str, T>`, compared with `==`/`!=` and given to `encode_json`. No fields or `match`
+  on it. A map key cannot be `T`.
+- Constraints (only these two): `<T: Ordered>` also allows `<` `<=` `>` `>=`, `sort`, `min`,
+  `max` and a `sort_by` key; `<T: Number>` also allows `+` `-` `*` (not `/` `%`) and `sum`.
+  A `T` mixes only with another `T` (`x + 1` is an error). The call's `T` must be an
+  integer type or `dec` (`Ordered`: also `str`).
 - Each call decides `T` from arguments with a known type; `[]`, `none` and numbers do not
   decide it. `count_of(xs, 3)` works (`xs` decides), `wrap(3)` alone does not: write
   `let w: opt<i64> = wrap(3)`. `T` is never `()`, `Dir` or `opt<...>` inside `opt<T>`.
