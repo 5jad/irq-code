@@ -880,7 +880,13 @@ The tasks app passes all its HTTP cases on PostgreSQL, and its built server answ
   required for a body; chunked bodies get 411.
 - A read and write timeout of `timeout_ms` (408), and at most `max_connections`
   concurrent connections (503).
-- HTTP/1.0 and HTTP/1.1 only (505). Each response closes the connection.
+- HTTP/1.0 and HTTP/1.1 only (505).
+- **Keep-alive.** An HTTP/1.1 connection stays open for the next request unless it sends
+  `Connection: close` (HTTP/1.0 only with `Connection: keep-alive`). An open connection
+  waits at most 5 seconds (or `timeout_ms`, if shorter) for its next request and carries
+  at most 100. When three quarters of `max_connections` are in use, each answer closes
+  its connection, so idle connections do not hold the places new clients need. Any
+  error before the body is read (400, 408, 413, 431 and so on) closes the connection.
 - **A rate limit on public writes** (built servers). A route with `auth: none` and a method other than
   GET (a login, a sign-up, a contact form) takes `public_writes_per_minute` requests a
   minute from each client (default 20). More get `429 {"error":"TooManyRequests"}` with
@@ -928,4 +934,4 @@ cors = ["https://app.example"]
 
 | Missing | Phase |
 | --- | --- |
-| keep-alive, TLS, HTTP/2 | after 1.0 (use a reverse proxy) |
+| TLS, HTTP/2 | after 1.0 (use a reverse proxy) |

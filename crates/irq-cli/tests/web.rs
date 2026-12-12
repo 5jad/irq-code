@@ -80,10 +80,27 @@ fn launch(mut command: Command) -> Server {
     Server { child, port }
 }
 
+/// The request with `Connection: close` after its first line, unless it names
+/// a `Connection` already: the helpers read the answer to the end of the stream,
+/// and an HTTP/1.1 connection otherwise stays open (keep-alive).
+fn closing(request: &[u8]) -> Vec<u8> {
+    let text = String::from_utf8_lossy(request).to_ascii_lowercase();
+    let head = text.split("\r\n\r\n").next().unwrap_or("");
+    match request.windows(2).position(|w| w == b"\r\n") {
+        Some(at) if !head.contains("\r\nconnection:") => {
+            let mut out = request[..at + 2].to_vec();
+            out.extend_from_slice(b"Connection: close\r\n");
+            out.extend_from_slice(&request[at + 2..]);
+            out
+        }
+        _ => request.to_vec(),
+    }
+}
+
 /// Sends raw bytes; returns (status, headers, body).
 fn raw(port: u16, request: &[u8]) -> (u16, String, String) {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    stream.write_all(request).unwrap();
+    stream.write_all(&closing(request)).unwrap();
     let mut response = String::new();
     stream.read_to_string(&mut response).unwrap();
     let (head, body) = response.split_once("\r\n\r\n").unwrap_or((&response, ""));
@@ -1273,6 +1290,68 @@ fn public_writes_are_rate_limited_per_client() {
     let _ = std::fs::remove_dir_all(&app);
 }
 
+/// One connection carries several requests (HTTP/1.1 keep-alive), including
+/// requests sent back to back before any answer; `Connection: close` and
+/// HTTP/1.0 close it after the answer.
+#[test]
+fn connections_stay_open_for_more_requests() {
+    let dir = temp_dir("keepalive");
+    let binary = dir.join(format!("shop{}", std::env::consts::EXE_SUFFIX));
+    let built = irq()
+        .args(["web", "build"])
+        .arg(shop())
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(built.status.success());
+    let built = start(&binary);
+    let dev = start_dev(&shop());
+    for port in [built.port, dev.port] {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
+        // One request, its whole answer by Content-Length, then the next.
+        stream.write_all(b"GET /health HTTP/1.1\r\n\r\n").unwrap();
+        let mut got = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let first = loop {
+            let n = stream.read(&mut chunk).unwrap();
+            assert!(n > 0, "closed after one request");
+            got.extend_from_slice(&chunk[..n]);
+            let text = String::from_utf8_lossy(&got).into_owned();
+            if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                let length: usize = header(head, "Content-Length").unwrap().parse().unwrap();
+                if body.len() >= length {
+                    break head.to_owned();
+                }
+            }
+        };
+        assert!(first.starts_with("HTTP/1.1 200"), "{first}");
+        assert_eq!(header(&first, "Connection"), Some("keep-alive"));
+        // Two more, sent together; the last asks to close.
+        let quote = "POST /orders/quote HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}";
+        stream
+            .write_all(
+                format!("{quote}GET /health HTTP/1.1\r\nConnection: close\r\n\r\n").as_bytes(),
+            )
+            .unwrap();
+        let mut rest = String::new();
+        stream.read_to_string(&mut rest).unwrap();
+        assert_eq!(rest.matches("HTTP/1.1 ").count(), 2, "{rest}");
+        assert!(rest.contains("Connection: close"), "{rest}");
+        assert!(rest.trim_end().ends_with('}'), "{rest}");
+        // HTTP/1.0 closes unless it asks.
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream.write_all(b"GET /health HTTP/1.0\r\n\r\n").unwrap();
+        let mut once = String::new();
+        stream.read_to_string(&mut once).unwrap();
+        assert_eq!(header(&once, "Connection"), Some("close"), "{once}");
+    }
+    drop((built, dev));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A tiny upstream service: answers every request with `{"echo":<body>}` (or
 /// `{"rate":3}` without a body), and 500 for `/broken`.
 fn upstream() -> u16 {
@@ -1992,7 +2071,7 @@ fn dev_server_takes_its_database_file_from_db() {
 /// Sends `request` and returns (status, head, body bytes).
 fn raw_bytes(port: u16, request: &str) -> (u16, String, Vec<u8>) {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    stream.write_all(request.as_bytes()).unwrap();
+    stream.write_all(&closing(request.as_bytes())).unwrap();
     let mut response = Vec::new();
     stream.read_to_end(&mut response).unwrap();
     let at = response
@@ -2329,7 +2408,7 @@ fn multipart(
 
 fn send_bytes(port: u16, request: &[u8]) -> (u16, String, Vec<u8>) {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    stream.write_all(request).unwrap();
+    stream.write_all(&closing(request)).unwrap();
     let mut response = Vec::new();
     stream.read_to_end(&mut response).unwrap();
     let at = response

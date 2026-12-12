@@ -407,10 +407,15 @@ fn __rt_write_as(stream: &mut std::net::TcpStream, r: &__RtResponse, head_only: 
     let length = r.bytes.as_ref().map_or(r.body.len(), |b| b.len());
     let has = |name: &str| r.headers.iter().any(|(n, _)| n == name);
     let mut head = format!(
-        "HTTP/1.1 {} {}\r\nContent-Length: {}\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\n",
+        "HTTP/1.1 {} {}\r\nContent-Length: {}\r\nConnection: {}\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\n",
         r.status,
         __rt_reason(r.status),
-        length
+        length,
+        if __RT_KEEP.with(|k| k.get()) {
+            "keep-alive"
+        } else {
+            "close"
+        }
     );
     if !has("Cache-Control") {
         head.push_str("Cache-Control: no-store\r\n");
@@ -428,19 +433,29 @@ fn __rt_write_as(stream: &mut std::net::TcpStream, r: &__RtResponse, head_only: 
         head.push_str(&format!("{name}: {value}\r\n"));
     }
     head.push_str("\r\n");
-    let _ = stream.write_all(head.as_bytes());
+    // One write and no delay: on a connection that stays open, a head and a
+    // body sent apart wait for the client's delayed ACK (Nagle).
+    let _ = stream.set_nodelay(true);
+    let mut out = head.into_bytes();
     if !head_only {
         match &r.bytes {
-            Some(bytes) => {
-                let _ = stream.write_all(bytes);
-            }
-            None => {
-                let _ = stream.write_all(r.body.as_bytes());
-            }
+            Some(bytes) => out.extend_from_slice(bytes),
+            None => out.extend_from_slice(r.body.as_bytes()),
         }
     }
+    let _ = stream.write_all(&out);
     let _ = stream.flush();
 }
+
+std::thread_local! {
+    /// Whether this connection stays open after the answer being written.
+    static __RT_KEEP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// How long an open connection waits for its next request, and how many
+/// requests one connection may carry.
+const __RT_IDLE_MS: u64 = 5000;
+const __RT_PER_CONNECTION: u32 = 100;
 
 std::thread_local! {
     /// Who sent the request this thread is answering (an IP address), for the
@@ -513,13 +528,29 @@ fn __rt_fail(stream: &mut std::net::TcpStream, status: u16, name: &str) -> (Stri
 }
 
 /// Reads and answers one request; returns (method, path, status) for the log.
-fn __rt_serve(stream: &mut std::net::TcpStream, router: &__RtRouter) -> (String, String, u16) {
+/// Reads and answers one request. `carry` holds bytes already read past the
+/// previous request on this connection, and keeps those past this one.
+/// `may_keep`: the connection may stay open after this answer (keep-alive);
+/// whether it does is `__RT_KEEP` once this returns. A connection that sends
+/// nothing in its idle time after a first request is closed without an answer
+/// (status 0).
+fn __rt_serve(
+    stream: &mut std::net::TcpStream,
+    router: &__RtRouter,
+    carry: &mut Vec<u8>,
+    first: bool,
+    may_keep: bool,
+) -> (String, String, u16) {
     use std::io::Read;
+    __RT_KEEP.with(|k| k.set(false));
     let config = __rt_config();
     let timeout = Some(std::time::Duration::from_millis(config.timeout_ms));
-    let _ = stream.set_read_timeout(timeout);
+    let idle = Some(std::time::Duration::from_millis(
+        config.timeout_ms.min(__RT_IDLE_MS),
+    ));
+    let _ = stream.set_read_timeout(if first { timeout } else { idle });
     let _ = stream.set_write_timeout(timeout);
-    let mut buf: Vec<u8> = Vec::new();
+    let mut buf: Vec<u8> = std::mem::take(carry);
     let mut chunk = [0u8; 4096];
     let head_end = loop {
         if let Some(at) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
@@ -530,7 +561,13 @@ fn __rt_serve(stream: &mut std::net::TcpStream, router: &__RtRouter) -> (String,
         }
         match stream.read(&mut chunk) {
             Ok(0) => return (String::new(), String::new(), 0),
-            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Ok(n) => {
+                if buf.is_empty() && !first {
+                    let _ = stream.set_read_timeout(timeout);
+                }
+                buf.extend_from_slice(&chunk[..n]);
+            }
+            Err(_) if buf.is_empty() && !first => return (String::new(), String::new(), 0),
             Err(_) => return __rt_fail(stream, 408, "RequestTimeout"),
         }
     };
@@ -564,6 +601,8 @@ fn __rt_serve(stream: &mut std::net::TcpStream, router: &__RtRouter) -> (String,
     let mut if_none_match: Option<String> = None;
     let mut forwarded: Option<String> = None;
     let mut wants_html = false;
+    // HTTP/1.1 keeps a connection open unless it says `close`; 1.0 only when asked.
+    let mut keep = parts[2] == "HTTP/1.1";
     for line in lines {
         let (name, value) = match line.split_once(':') {
             Some(pair) => pair,
@@ -600,6 +639,14 @@ fn __rt_serve(stream: &mut std::net::TcpStream, router: &__RtRouter) -> (String,
             "access-control-request-method" => preflight = true,
             "if-none-match" => if_none_match = Some(value.to_string()),
             "x-forwarded-for" => forwarded = Some(value.to_string()),
+            "connection" => {
+                let value = value.to_ascii_lowercase();
+                if value.split(',').any(|v| v.trim() == "close") {
+                    keep = false;
+                } else if value.split(',').any(|v| v.trim() == "keep-alive") {
+                    keep = true;
+                }
+            }
             // A browser opening a page; `fetch` and API clients do not ask for HTML.
             "accept" => wants_html = value.to_ascii_lowercase().contains("text/html"),
             "authorization" => {
@@ -635,7 +682,9 @@ fn __rt_serve(stream: &mut std::net::TcpStream, router: &__RtRouter) -> (String,
             Err(_) => return __rt_fail(stream, 408, "RequestTimeout"),
         }
     }
-    body.truncate(length);
+    // Bytes past this body are the next request on the connection.
+    *carry = body.split_off(length);
+    __RT_KEEP.with(|k| k.set(keep && may_keep));
     __rt_request_finish(false);
     let body = if multipart {
         let Some(config) = &uploads else {
@@ -814,9 +863,19 @@ pub(crate) fn __rt_listen(host: &str, port: u16, router: std::sync::Arc<__RtRout
         let active = active.clone();
         let router = router.clone();
         std::thread::spawn(move || {
-            let started = std::time::Instant::now();
-            let (method, path, status) = __rt_serve(&mut stream, &*router);
-            if status != 0 {
+            let mut carry = Vec::new();
+            for served in 0..__RT_PER_CONNECTION {
+                let started = std::time::Instant::now();
+                // Near the connection limit, each answer closes its connection,
+                // so idle ones do not hold the places new clients need.
+                let busy = active.load(std::sync::atomic::Ordering::SeqCst) * 4
+                    >= __rt_config().max_connections * 3;
+                let may_keep = served + 1 < __RT_PER_CONNECTION && !busy;
+                let (method, path, status) =
+                    __rt_serve(&mut stream, &*router, &mut carry, served == 0, may_keep);
+                if status == 0 {
+                    break;
+                }
                 let mut line = String::from("{\"method\":");
                 __rt_http_str(&method, &mut line);
                 line.push_str(",\"path\":");
@@ -826,7 +885,11 @@ pub(crate) fn __rt_listen(host: &str, port: u16, router: std::sync::Arc<__RtRout
                     started.elapsed().as_millis()
                 ));
                 eprintln!("{line}");
+                if !__RT_KEEP.with(|k| k.get()) {
+                    break;
+                }
             }
+            __RT_KEEP.with(|k| k.set(false));
             active.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         });
     }

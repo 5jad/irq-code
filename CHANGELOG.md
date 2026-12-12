@@ -5,6 +5,10 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **irq-web: keep-alive.** An HTTP/1.1 connection carries up to 100 requests, waiting at
+  most 5 seconds between them; near `max_connections` each answer closes its connection.
+  Each answer is one write with `TCP_NODELAY`. Locally `/health` went from about 10,000
+  to about 75,000 requests a second ([web.md](docs/web.md#what-the-server-enforces)).
 - **irq-web: error pages for browsers.** A request with `Accept: text/html` gets an error
   as a page: `static/errors/<status>.html` when the app has one, else a short page of the
   server's own. API clients still get JSON. `/favicon.ico` and `/robots.txt` are served
