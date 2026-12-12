@@ -11,12 +11,10 @@ fn sums_to(a: i64, b: i64, target: i64) -> bool
 
 pub fn pair_with_sum(xs: list<i64>, target: i64) -> list<u64> | err(NotFound)
   body:
-    let mut j: u64 = 0
-    while j < len(xs):
+    for j in range(0, len(xs)):
       let mut i: u64 = 0
       while i < j and i < len(xs):
         if sums_to(get(xs, i), get(xs, j), target):
           return ok([i, j])
         i = i + 1
-      j = j + 1
     return err(NotFound)
