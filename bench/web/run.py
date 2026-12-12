@@ -269,9 +269,33 @@ def source_lines(lang: str, app_dir: Path) -> int:
     return count
 
 
+def without_rate_limit(app_dir: Path, out_dir: Path) -> Path:
+    """A copy of the app whose built server takes any number of public writes.
+
+    A built server limits each client to `public_writes_per_minute` (20 by
+    default), and this runner is one client sending a whole app's cases in a
+    row. The limit is not what the cases measure, and FastAPI and Express have
+    none, so the copy raises it to the maximum.
+    """
+    copy = out_dir / "app"
+    shutil.copytree(app_dir, copy)
+    manifest = copy / "irq.toml"
+    lines = [line for line in manifest.read_text().splitlines()
+             if not line.strip().startswith("public_writes_per_minute")]
+    setting = "public_writes_per_minute = 10000"
+    if "[web]" in (line.strip() for line in lines):
+        at = [line.strip() for line in lines].index("[web]")
+        lines.insert(at + 1, setting)
+    else:
+        lines += ["", "[web]", setting]
+    manifest.write_text("\n".join(lines) + "\n")
+    return copy
+
+
 def build_irq(app_dir: Path, out_dir: Path) -> tuple[Path | None, str]:
     """`irq web build`: the compiled server, or None and the build's output."""
     binary = out_dir / ("server.exe" if os.name == "nt" else "server")
+    app_dir = without_rate_limit(app_dir, out_dir)
     done = subprocess.run([irq_binary(), "web", "build", str(app_dir.resolve()), str(binary)],
                           capture_output=True, text=True)
     if done.returncode != 0:
