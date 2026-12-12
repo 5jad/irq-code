@@ -1699,6 +1699,12 @@ When a program does not compile, every command prints:
   prints the fixed source to stdout and `{"status":"fix","applied":N,"remaining_errors":M}`
   to stderr. `irq fix --write file.irq` saves the result to the file instead and adds
   `"written":true` (or `false` when there was nothing to fix).
+- Habits of other languages get a fix too: `&&` → `and`, `||` → `or`, `!x` → `not x`,
+  `x += 1` → `x = x + 1` (also `-=` `*=` `/=` `%=`), `elif` → `else if`,
+  `True`/`False`/`None`/`null`/`nil` → `true`/`false`/`none`, `String`/`int`/`usize`/`boolean`
+  → `str`/`i64`/`u64`/`bool`, `for i in a..b:` → `for i in range(a, b):`, and a colon after a
+  signature is dropped. Each fix is one edit on one line; `irq fix` applies one and checks
+  again.
 - The full JSON Schema is [`diagnostic.schema.json`](diagnostic.schema.json).
 
 ### Error codes

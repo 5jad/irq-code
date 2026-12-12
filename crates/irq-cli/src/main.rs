@@ -6,6 +6,7 @@ use std::{
     process::{Command, ExitCode},
 };
 
+mod habits;
 mod lsp;
 
 use irq_diagnostics::{ByteSpan, Diagnostic, Label, SourceMap, codes, render_json};
@@ -161,7 +162,11 @@ fn main() -> ExitCode {
             let diagnostics: Vec<_> = errors
                 .into_iter()
                 .map(|error| {
-                    let diagnostic = Diagnostic::error(error.code, "parse_error", error.message);
+                    let fix = habits::any(&source, error.line, &error.message);
+                    let diagnostic = with_check_fix(
+                        Diagnostic::error(error.code, "parse_error", error.message),
+                        fix,
+                    );
                     match error.span {
                         Some(span) => diagnostic.with_label(Label::primary(
                             file_id,
@@ -192,9 +197,10 @@ fn main() -> ExitCode {
         let diagnostics: Vec<_> = errors
             .into_iter()
             .map(|error| {
+                let fix = check_fix(&source, &module, &error);
                 let diagnostic = with_check_fix(
                     Diagnostic::error(error.code, "type_error", error.message),
-                    error.fix,
+                    fix,
                 );
                 let function_line = module
                     .functions
@@ -397,6 +403,7 @@ fn analyze_project(root: &str) -> Result<(irq_project::Project, Vec<irq_hir::Mod
                 continue;
             }
         };
+        let text = source.clone();
         let file_id = sources.add_file(loaded.relative_path.to_string_lossy().into_owned(), source);
         let others: Vec<irq_ast::Interface> = interfaces
             .iter()
@@ -429,8 +436,8 @@ fn analyze_project(root: &str) -> Result<(irq_project::Project, Vec<irq_hir::Mod
             Err(errors) => {
                 diagnostics.extend(errors.into_iter().map(|error| {
                     let diagnostic = with_check_fix(
-                        Diagnostic::error(error.code, "type_error", error.message),
-                        error.fix,
+                        Diagnostic::error(error.code, "type_error", error.message.clone()),
+                        check_fix(&text, &loaded.module, &error),
                     );
                     let function_line = loaded
                         .module
@@ -512,6 +519,23 @@ fn with_check_fix(diagnostic: Diagnostic, fix: Option<irq_check::CheckFix>) -> D
 }
 
 /// Applies a fix when `find` occurs exactly once on its line. Returns the new source.
+/// The fix for a check error: the checker's own, or else a habit of another
+/// language on its line (or its function's line, for a signature).
+fn check_fix(
+    source: &str,
+    module: &irq_ast::Module,
+    error: &irq_check::CheckError,
+) -> Option<irq_check::CheckFix> {
+    error.fix.clone().or_else(|| {
+        let function_line = module
+            .functions
+            .iter()
+            .find(|f| f.name == error.function)
+            .map(|f| f.line);
+        habits::any(source, error.line.or(function_line)?, &error.message)
+    })
+}
+
 fn apply_fix(source: &str, fix: &irq_check::CheckFix) -> Option<String> {
     let mut lines: Vec<&str> = source.split_inclusive('\n').collect();
     let line = *lines.get(fix.line.checked_sub(1)?)?;
@@ -532,17 +556,23 @@ fn apply_fixes(source: &str, write: Option<&Path>) -> ExitCode {
     let mut applied = 0;
     let mut remaining = 0;
     for _ in 0..32 {
-        let errors = match irq_parser::parse(&current) {
-            Ok(module) => irq_check::check(&module).err().unwrap_or_default(),
-            Err(_) => {
-                remaining = 1;
-                break;
-            }
+        // Each error with its fix: the checker's, or a habit of another language.
+        let fixes: Vec<Option<irq_check::CheckFix>> = match irq_parser::parse_all(&current) {
+            Ok(module) => irq_check::check(&module)
+                .err()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|error| check_fix(&current, &module, &error))
+                .collect(),
+            Err(errors) => errors
+                .iter()
+                .map(|error| habits::any(&current, error.line, &error.message))
+                .collect(),
         };
-        remaining = errors.len();
-        let next = errors
+        remaining = fixes.len();
+        let next = fixes
             .iter()
-            .filter_map(|error| error.fix.as_ref())
+            .flatten()
             .find_map(|fix| apply_fix(&current, fix));
         match next {
             Some(fixed) => {

@@ -1692,3 +1692,42 @@ fn use_as_gives_a_module_a_short_name_in_one_file() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn fix_rewrites_habits_of_other_languages() {
+    let dir = std::env::temp_dir().join(format!("irq-habits-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("habits.irq");
+    std::fs::write(
+        &path,
+        "mod habits\n\npub fn f(n: int, flag: boolean) -> i64:\n  body:\n    let mut total: int = 0\n    let done: Bool = False\n    for i in 0..n:\n      if flag && !done:\n        total += i\n      elif n > 3 || done == True:\n        total -= 1\n    return total\n",
+    )
+    .unwrap();
+
+    // Each diagnostic carries its fix, parse errors as well as type errors.
+    let check = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .arg("check")
+        .arg(&path)
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&check.stdout).unwrap();
+    assert_eq!(report["diagnostics"][0]["fixes"][0]["find"], "!done");
+    assert_eq!(report["diagnostics"][0]["fixes"][0]["replace"], "not done");
+
+    let fixed = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .arg("fix")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(
+        fixed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fixed.stderr)
+    );
+    let source = String::from_utf8(fixed.stdout).unwrap();
+    assert_eq!(
+        source,
+        "mod habits\n\npub fn f(n: i64, flag: bool) -> i64\n  body:\n    let mut total: i64 = 0\n    let done: bool = false\n    for i in range(0, n):\n      if flag and not done:\n        total = total + i\n      else if n > 3 or done == true:\n        total = total - 1\n    return total\n"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

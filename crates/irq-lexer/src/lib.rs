@@ -299,7 +299,11 @@ pub fn lex(source: &str) -> Result<Vec<Token>, LexError> {
             } else {
                 single(c, &mut i, &mut col).ok_or_else(|| LexError {
                     code: codes::LEX_ERROR,
-                    message: format!("unexpected character: {c}"),
+                    message: if c == '!' {
+                        "`!` does not exist; write `not`".to_owned()
+                    } else {
+                        format!("unexpected character: {c}")
+                    },
                     span: Span {
                         start: byte_offsets[start],
                         end: byte_offsets[start + 1],

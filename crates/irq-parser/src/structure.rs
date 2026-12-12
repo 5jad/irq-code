@@ -2106,6 +2106,34 @@ impl<'t> Parser<'_, 't> {
                 return Ok(Statement::Expr(expr));
             }
         }
+        // Habits of other languages, each with the IRQ spelling.
+        let word = |i: usize| match toks.get(i).map(|t| &t.kind) {
+            Some(TokenKind::Ident(w)) => Some(w.as_str()),
+            _ => None,
+        };
+        if word(0) == Some("elif") {
+            return Err(at(span, "`elif` does not exist; write `else if`"));
+        }
+        if let (Some(name), Some(op), Some(TokenKind::Eq)) = (
+            word(0),
+            toks.get(1).map(|t| &t.kind),
+            toks.get(2).map(|t| &t.kind),
+        ) {
+            let op = match op {
+                TokenKind::Plus => Some("+"),
+                TokenKind::Minus => Some("-"),
+                TokenKind::Star => Some("*"),
+                TokenKind::Slash => Some("/"),
+                TokenKind::Percent => Some("%"),
+                _ => None,
+            };
+            if let Some(op) = op {
+                return Err(at(
+                    span,
+                    &format!("`{op}=` does not exist; write `{name} = {name} {op} ...`"),
+                ));
+            }
+        }
         Err(at(span, "unsupported statement in current parser subset"))
     }
 

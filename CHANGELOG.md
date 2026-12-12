@@ -5,6 +5,10 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **`irq fix` knows habits of other languages:** `&&`, `||`, `!x`, `+=`, `elif`,
+  `True`/`None`/`null`, `String`/`int`/`usize`, `for i in a..b:` and `fn f() -> T:` each
+  get a diagnostic that says the IRQ spelling and a machine fix
+  ([guide](docs/guide.md#20-diagnostics)).
 - **`use geometry as geo`** gives a module a shorter name in one file: `geo.area(...)`,
   `geo.Point`. That file writes it only as `geo.`, and no local may be named `geo`
   ([guide](docs/guide.md#15-modules-and-projects)).
