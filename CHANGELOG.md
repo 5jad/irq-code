@@ -5,6 +5,8 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+## 0.10.0 — 2026-12-12
+
 - **`irq fix` knows habits of other languages:** `&&`, `||`, `!x`, `+=`, `elif`,
   `True`/`None`/`null`, `String`/`int`/`usize`, `for i in a..b:` and `fn f() -> T:` each
   get a diagnostic that says the IRQ spelling and a machine fix
