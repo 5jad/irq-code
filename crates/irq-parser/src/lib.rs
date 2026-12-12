@@ -1175,6 +1175,7 @@ mod differential {
                 || l.contains("none")
                 || l.starts_with("test ")
                 || l.trim_start().starts_with("auth:")
+                || (l.contains("fn ") && l.split('(').next().is_some_and(|h| h.contains('<')))
         }) {
             return None;
         }

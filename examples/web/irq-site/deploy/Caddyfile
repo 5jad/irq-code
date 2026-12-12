@@ -1,0 +1,15 @@
+# /etc/caddy/Caddyfile: HTTPS for the site, with a certificate Caddy gets and renews.
+# Replace irq.example with the site's domain.
+irq.example, www.irq.example {
+	# Long-lived connections and compression are Caddy's job; the IRQ server
+	# answers one request per connection on 127.0.0.1 only.
+	encode gzip
+	# Browsers that have visited once use HTTPS only, for a year.
+	header Strict-Transport-Security "max-age=31536000"
+	reverse_proxy 127.0.0.1:8080
+	# Caddy puts the visitor's address last in X-Forwarded-For, which
+	# `behind_proxy = true` in irq.toml reads for the rate limit.
+	log {
+		output file /var/log/caddy/irq-site.log
+	}
+}

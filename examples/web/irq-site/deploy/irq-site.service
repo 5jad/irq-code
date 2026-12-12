@@ -1,0 +1,30 @@
+# /etc/systemd/system/irq-site.service
+[Unit]
+Description=IRQ company website
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=irq
+Group=irq
+# The database (data/irq_site.db) and the mail outbox (data/outbox) are
+# relative to this folder.
+WorkingDirectory=/srv/irq-site
+ExecStart=/srv/irq-site/irq-site --port 8080
+# CONTACT_INBOX (and SMTP_USER, SMTP_PASSWORD once mail is set up).
+EnvironmentFile=/etc/irq-site.env
+Restart=on-failure
+RestartSec=2
+
+# The server needs to write only its data folder.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ReadWritePaths=/srv/irq-site/data
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

@@ -2,20 +2,19 @@ name: IRQ release binaries
 
 # A version tag (v0.9.0, ...) builds `irq` for Linux, macOS and Windows, checks that each
 # binary runs and reports the tag's version, and publishes them as a GitHub release with
-# SHA-256 checksums. A release made on GitHub with a new tag gets the binaries attached.
+# SHA-256 checksums. A release made on GitHub ("Create a new release" with a new tag)
+# pushes the tag too, so the same run attaches the binaries to it. There is no `release`
+# trigger: it would start a second run for the same tag.
 # A manual run builds and checks the binaries without publishing.
 on:
   push:
     tags: ["v*"]
-  release:
-    types: [published]
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# A release made on GitHub can fire both events; run once per tag at a time (uploads
-# replace files, so a second run is harmless).
+# Run once per tag at a time if a tag is pushed again (uploads replace files).
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false

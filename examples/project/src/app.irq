@@ -25,3 +25,13 @@ pub fn far_corner() -> geo.Point
     p.x = 7
     p.y = -2
     return p
+
+pub fn origin_visits(xs: list<i64>, ys: list<i64>) -> u64 | err(OutOfBounds)
+  requires: len(xs) == len(ys)
+  body:
+    let mut points: list<geo.Point> = []
+    let mut i: u64 = 0
+    while i < len(xs):
+      points = push(points, geo.Point(x: get(xs, i), y: try get(ys, i)))
+      i = i + 1
+    return ok(math.count_equal(points, geo.origin()))

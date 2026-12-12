@@ -27,13 +27,13 @@ environment variable; mail waits in `data/outbox/` until `[mail] smtp` is set in
 answer.
 
 ```sh
-irq web test examples/web/irq-site                # 27 cases, plus the IRQ tests
+irq web test examples/web/irq-site                # 28 cases, plus the IRQ tests
 irq web build examples/web/irq-site ./irq-site    # one file, with the CSS and images inside
 CONTACT_INBOX=info@irq.example ./irq-site --port 8080
 ```
 
-In production, put it behind a reverse proxy for HTTPS (Caddy: `reverse_proxy
-127.0.0.1:8080`).
+In production it runs behind Caddy for HTTPS: [docs/deploy.md](../../../docs/deploy.md)
+walks through a server from nothing.
 
 ## What the framework guarantees here
 
@@ -47,7 +47,10 @@ In production, put it behind a reverse proxy for HTTPS (Caddy: `reverse_proxy
   from another site does not carry it.
 - A message is mailed only if it was saved, and the inbox address is a secret, never in
   the code.
-- `irq web audit examples/web/irq-site` lists what still deserves a look: the public
-  form and the logins should be rate-limited at the proxy.
+- Only one account exists: the first, the admin. After it, `POST /accounts` answers
+  `403 RegistrationClosed`.
+- The logins and the contact form take 20 requests a minute from each visitor, then
+  `429`; behind Caddy each visitor is counted by address (`behind_proxy = true`).
+- `irq web audit examples/web/irq-site` lists what still deserves a look.
 
 The texts are a starting point: edit them in `app/root/routes/*.irq`.

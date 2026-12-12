@@ -420,6 +420,25 @@ fn route_files_hold_only_methods_and_their_input_structs() {
     assert_rejects(
         &[(
             "app/items/routes/index.irq",
+            "pub fn get<T>(x: T) -> i64\n  auth: none\n  body:\n    return 1\n",
+        )],
+        "it cannot be generic",
+    );
+    assert!(
+        check(&[
+            ("app/items/routes/index.irq", "pub fn get() -> i64\n  auth: none\n  body:\n    return first_or([4, 5], 0)\n"),
+            (
+                "app/items/service.irq",
+                "pub fn first_or<T>(xs: list<T>, fallback: T) -> T\n  body:\n    let mut i: u64 = 0\n    while i < len(xs):\n      return get(xs, i)\n    return fallback\n",
+            ),
+        ])
+        .is_empty(),
+        "a route may call a generic service function: {:?}",
+        check(&[("app/items/routes/index.irq", GET_OK)])
+    );
+    assert_rejects(
+        &[(
+            "app/items/routes/index.irq",
             "pub struct Item\n  x: i64\n\npub fn get() -> i64\n  auth: none\n  body:\n    return 1\n",
         )],
         "defines only `Path`, `Query` and `Payload`",
@@ -1192,6 +1211,65 @@ fn settings_limits_cors_and_security_headers() {
         .map(|f| f["kind"].as_str().unwrap())
         .collect();
     assert_eq!(kinds, ["cors_origins"]);
+    let _ = std::fs::remove_dir_all(&app);
+}
+
+#[test]
+fn public_writes_are_rate_limited_per_client() {
+    let app = temp_dir("ratelimit");
+    copy_tree(&shop(), &app);
+    std::fs::write(
+        app.join("irq.toml"),
+        "[package]\nname = \"shop\"\n\n[web]\nport = 8080\npublic_writes_per_minute = 3\nbehind_proxy = true\n",
+    )
+    .unwrap();
+    let app_s = app.to_str().unwrap();
+    let binary = app.join(format!("shop{}", std::env::consts::EXE_SUFFIX));
+    let built = irq()
+        .args(["web", "build", app_s])
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stdout)
+    );
+    let built = start(&binary);
+    let dev = start_dev(&app);
+    let quote = |port: u16, client: &str| {
+        let text = format!(
+            "POST /orders/quote HTTP/1.1\r\nX-Forwarded-For: 203.0.113.9, {client}\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}"
+        );
+        raw(port, text.as_bytes())
+    };
+    // `irq web dev` serves one developer and their tools: it counts nothing.
+    for _ in 0..7 {
+        assert_ne!(quote(dev.port, "198.51.100.1").0, 429);
+    }
+    {
+        let port = built.port;
+        // Seven requests span at most two minutes, so one minute holds four:
+        // the first three always pass, and at least one is refused.
+        let answers: Vec<(u16, String, String)> =
+            (0..7).map(|_| quote(port, "198.51.100.1")).collect();
+        for (status, head, _) in &answers[..3] {
+            assert_ne!(*status, 429, "{head}");
+        }
+        let refused = answers
+            .iter()
+            .find(|(status, _, _)| *status == 429)
+            .expect("the fourth request in a minute is refused");
+        assert!(refused.1.contains("Retry-After: "), "{}", refused.1);
+        assert_eq!(refused.2, "{\"error\":\"TooManyRequests\"}");
+        // Another client behind the same proxy is counted on its own.
+        assert_ne!(quote(port, "198.51.100.2").0, 429);
+        // Reading is never limited.
+        for _ in 0..5 {
+            assert_eq!(raw(port, b"GET /health HTTP/1.1\r\n\r\n").0, 200);
+        }
+    }
+    drop((built, dev));
     let _ = std::fs::remove_dir_all(&app);
 }
 

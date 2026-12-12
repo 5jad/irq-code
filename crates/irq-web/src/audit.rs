@@ -7,8 +7,9 @@
 //!
 //! - **public writes**: `auth: none` routes that change data (sign-up is one;
 //!   are the others meant to be public?);
-//! - **sessions from public routes**: login endpoints; the framework has no
-//!   rate limit, so guessing passwords must be limited elsewhere;
+//! - **sessions from public routes**: login endpoints; each client may try
+//!   `public_writes_per_minute` times a minute, and behind a proxy the limit
+//!   needs `behind_proxy = true`;
 //! - **`trusted_html`**: every use (HTML sent without escaping);
 //! - **network**: routes that call other services (and which hosts);
 //! - **secrets**: routes that read one (the value must not reach a response);
@@ -233,7 +234,7 @@ pub fn audit(app: &WebApp, modules: &[Module]) -> Audit {
                 file: route.file.clone(),
                 line: Some(route.line),
                 message: if public_route {
-                    "anyone may call it and it sends mail: check who receives it, or it can be used to send mail to strangers; limit it at the proxy".into()
+                    format!("anyone may call it and it sends mail: check who receives it, or it can be used to send mail to strangers (each client may call it {} times a minute)", app.web.public_writes_per_minute)
                 } else {
                     "it sends mail: check who receives it and what the text holds".into()
                 },
@@ -251,7 +252,15 @@ pub fn audit(app: &WebApp, modules: &[Module]) -> Audit {
                 file: route.file.clone(),
                 line: Some(route.line),
                 message: if starts_session {
-                    "anyone may call it and it starts sessions (a login): limit attempts per client at the proxy, the framework has no rate limit".into()
+                    format!(
+                        "anyone may call it and it starts sessions (a login): each client may try {} times a minute (`public_writes_per_minute`){}",
+                        app.web.public_writes_per_minute,
+                        if app.web.behind_proxy {
+                            ""
+                        } else {
+                            "; behind a reverse proxy, set `behind_proxy = true` or every visitor counts as the proxy"
+                        }
+                    )
                 } else {
                     "anyone may call it (`auth: none`) and it changes data: is that meant to be public?".into()
                 },
@@ -329,6 +338,11 @@ pub fn audit(app: &WebApp, modules: &[Module]) -> Audit {
             "max_connections",
             app.web.max_connections as u64,
             defaults.max_connections as u64,
+        ),
+        (
+            "public_writes_per_minute",
+            app.web.public_writes_per_minute as u64,
+            defaults.public_writes_per_minute as u64,
         ),
     ] {
         if value > default {

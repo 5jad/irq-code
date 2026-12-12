@@ -1,4 +1,5 @@
-# Accounts own the `accounts` table. The first account is the admin.
+# Accounts own the `accounts` table. The first account is the admin, and it is
+# the only one: once it exists, registering is closed.
 
 struct Login
   id: i64
@@ -8,18 +9,19 @@ struct Login
 struct Found
   id: i64
 
-pub fn register(db: Db, address: Email, password: str) -> Account | err(EmailTaken, WeakPassword, DbError)
+pub fn register(db: Db, address: Email, password: str) -> Account | err(RegistrationClosed, EmailTaken, WeakPassword, DbError)
   reads: db
   writes: db
   body:
+    let first: opt<Found> = try query_opt(db, "SELECT id FROM accounts LIMIT 1", [])
+    if first != none:
+      return err(RegistrationClosed)
     if not strong_enough(password):
       return err(WeakPassword)
     let taken: opt<Found> = try query_opt(db, "SELECT id FROM accounts WHERE email = ?", [address])
     if taken != none:
       return err(EmailTaken)
-    let first: opt<Found> = try query_opt(db, "SELECT id FROM accounts LIMIT 1", [])
-    let admin: bool = first == none
-    let id: i64 = try insert(db, "INSERT INTO accounts (email, password_hash, admin) VALUES (?, ?, ?)", [address, hash_password(password), admin])
+    let id: i64 = try insert(db, "INSERT INTO accounts (email, password_hash, admin) VALUES (?, ?, ?)", [address, hash_password(password), true])
     return ok(Account(id: id, email: address.value))
 
 # An unknown email and a wrong password give the same error.

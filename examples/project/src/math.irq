@@ -11,6 +11,15 @@ pub fn safe_add(a: i64, b: i64) -> i64 | err(Overflow)
   body:
     return ok(try checked_add(a, b))
 
+# Generic: other modules call it with any list type (`math.count_equal(points, p)`).
+pub fn count_equal<T>(xs: list<T>, wanted: T) -> u64
+  body:
+    let mut n: u64 = 0
+    for x in xs:
+      if x == wanted:
+        n = n + 1
+    return n
+
 # Private: only usable inside `math`.
 fn square(x: i64) -> i64
   body:

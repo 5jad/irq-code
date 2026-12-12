@@ -9,6 +9,8 @@ pub fn status(error: Error) -> u32
         return 400
       NotFound:
         return 404
+      RegistrationClosed:
+        return 403
       WeakPassword:
         return 400
       WrongPassword:

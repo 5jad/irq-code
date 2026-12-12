@@ -2,8 +2,8 @@ pub struct Payload
   email: str
   password: str
 
-# POST /accounts registers an account.
-pub fn post(payload: Payload, db: Db) -> Account | err(InvalidEmail, EmailTaken, WeakPassword, DbError)
+# POST /accounts registers the admin: the first account, and the only one.
+pub fn post(payload: Payload, db: Db) -> Account | err(InvalidEmail, RegistrationClosed, EmailTaken, WeakPassword, DbError)
   auth: none
   reads: db
   writes: db

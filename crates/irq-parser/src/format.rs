@@ -159,6 +159,34 @@ fn format_line(source: &str, tokens: &[Token]) -> String {
 /// written without spaces (except one after a comma inside `map<K, V>`).
 fn type_tokens(tokens: &[Token]) -> Vec<bool> {
     let mut marks = vec![false; tokens.len()];
+    // `fn name<T, U>(`: the name, its type parameters and the `(` are written together.
+    let head = usize::from(ident(&tokens[0]) == Some("pub"));
+    if ident(&tokens[head]) == Some("fn")
+        && matches!(
+            tokens.get(head + 1).map(|t| &t.kind),
+            Some(TokenKind::Ident(_))
+        )
+        && matches!(tokens.get(head + 2).map(|t| &t.kind), Some(TokenKind::Lt))
+        && let Some(close) = tokens
+            .iter()
+            .skip(head + 2)
+            .position(|t| {
+                !matches!(
+                    t.kind,
+                    TokenKind::Lt | TokenKind::Ident(_) | TokenKind::Comma
+                )
+            })
+            .map(|p| p + head + 2)
+        && matches!(tokens[close].kind, TokenKind::Gt)
+        && matches!(
+            tokens.get(close + 1).map(|t| &t.kind),
+            Some(TokenKind::LParen)
+        )
+    {
+        marks[head + 1..=close + 1]
+            .iter_mut()
+            .for_each(|m| *m = true);
+    }
     let mut i = 0;
     while i < tokens.len() {
         let starts_type = matches!(ident(&tokens[i]), Some("list" | "opt" | "map"))

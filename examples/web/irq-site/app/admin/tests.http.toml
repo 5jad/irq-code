@@ -16,9 +16,14 @@ request = { method = "POST", path = "/accounts", body = { email = "admin@irq.exa
 expect = { status = 200, body = { id = 1 } }
 
 [[case]]
-name = "a second account is not"
+name = "then registering is closed"
 request = { method = "POST", path = "/accounts", body = { email = "eve@example.com", password = "long enough" } }
-expect = { status = 200, body = { id = 2 } }
+expect = { status = 403, body = { error = "RegistrationClosed" } }
+
+[[case]]
+name = "closed even for a weak password or the admin's own address"
+request = { method = "POST", path = "/accounts", body = { email = "admin@irq.example", password = "x" } }
+expect = { status = 403, body = { error = "RegistrationClosed" } }
 
 [[case]]
 name = "a wrong password goes back to the form"
@@ -42,15 +47,14 @@ expect = { status = 200 }
 save = { admin = "token" }
 
 [[case]]
-name = "Eve's token"
+name = "Eve has no account to sign in with"
 request = { method = "POST", path = "/accounts/login", body = { email = "eve@example.com", password = "long enough" } }
-expect = { status = 200 }
-save = { eve = "token" }
+expect = { status = 401, body = { error = "WrongPassword" } }
 
 [[case]]
-name = "Eve cannot read the messages"
-request = { method = "GET", path = "/admin/messages", token = "{eve}" }
-expect = { status = 403 }
+name = "a made-up token reads nothing"
+request = { method = "GET", path = "/admin/messages", token = "not-a-session" }
+expect = { status = 401 }
 
 [[case]]
 name = "nobody has written yet"
@@ -63,9 +67,9 @@ request = { method = "POST", path = "/admin/messages/9/done", token = "{admin}" 
 expect = { status = 404, body = { error = "NotFound" } }
 
 [[case]]
-name = "Eve cannot mark messages"
-request = { method = "POST", path = "/admin/messages/1/done", token = "{eve}" }
-expect = { status = 403 }
+name = "nobody else can mark messages"
+request = { method = "POST", path = "/admin/messages/1/done" }
+expect = { status = 401 }
 
 [[case]]
 name = "the digest job runs (and sends nothing without an inbox)"

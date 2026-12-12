@@ -50,6 +50,7 @@ pub(crate) fn function(
         public,
         signature: format!("{}const {name}: {ty}", if public { "pub " } else { "" }),
         line,
+        type_params: Vec::new(),
         parameters: Vec::new(),
         return_type: ty.to_owned(),
         errors: Vec::new(),

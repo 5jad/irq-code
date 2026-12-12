@@ -73,6 +73,7 @@ pub fn with_tests(module: &Module) -> Module {
             public: false,
             signature: format!("test {:?}", test.name),
             line: test.line,
+            type_params: Vec::new(),
             parameters: if test.fresh_db {
                 vec![Parameter {
                     name: "db".into(),
@@ -214,6 +215,8 @@ pub struct InterfaceEnum {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InterfaceFn {
     pub name: String,
+    /// Type parameter names of a generic function (`T` in `fn first<T>`).
+    pub type_params: Vec<String>,
     pub params: Vec<String>,
     pub ret: String,
     pub errors: Vec<String>,
@@ -263,6 +266,7 @@ pub fn interface(module: &Module) -> Interface {
             .iter()
             .map(|f| InterfaceFn {
                 name: f.name.clone(),
+                type_params: f.type_params.clone(),
                 params: f
                     .parameters
                     .iter()
@@ -354,6 +358,8 @@ pub struct Function {
     pub public: bool,
     pub signature: String,
     pub line: usize,
+    /// `fn first<T>(...)`: type parameter names, in order. Empty for a plain function.
+    pub type_params: Vec<String>,
     pub parameters: Vec<Parameter>,
     /// The success value type (`T` in `-> T | err(...)`).
     pub return_type: String,
@@ -1011,6 +1017,100 @@ pub fn map_types(ty: &str) -> Option<(&str, &str)> {
 /// Types allowed as map keys: ordered, comparable scalars.
 pub fn map_key_type(ty: &str) -> bool {
     matches!(ty, "str" | "i32" | "i64" | "u32" | "u64")
+}
+
+/// Binds the type parameters `params` that `pattern` (a parameter type of a
+/// generic function) mentions, by matching it against `actual` (an argument's
+/// type). A parameter already bound keeps its first type; a shape that does not
+/// match binds nothing (the argument check reports the mismatch).
+pub fn bind_type_params(
+    pattern: &str,
+    actual: &str,
+    params: &[String],
+    bindings: &mut Vec<(String, String)>,
+) {
+    if params.iter().any(|p| p == pattern) {
+        if !bindings.iter().any(|(p, _)| p == pattern) {
+            bindings.push((pattern.to_owned(), actual.to_owned()));
+        }
+        return;
+    }
+    if let (Some(p), Some(a)) = (list_element(pattern), list_element(actual)) {
+        bind_type_params(p, a, params, bindings);
+    } else if let (Some(p), Some(a)) = (opt_element(pattern), opt_element(actual)) {
+        bind_type_params(p, a, params, bindings);
+    } else if let (Some((pk, pv)), Some((ak, av))) = (map_types(pattern), map_types(actual)) {
+        bind_type_params(pk, ak, params, bindings);
+        bind_type_params(pv, av, params, bindings);
+    }
+}
+
+/// `ty` with each bound type parameter replaced by its type.
+pub fn substitute_type(ty: &str, bindings: &[(String, String)]) -> String {
+    if let Some((_, bound)) = bindings.iter().find(|(p, _)| p == ty) {
+        return bound.clone();
+    }
+    if let Some(elem) = list_element(ty) {
+        return format!("list<{}>", substitute_type(elem, bindings));
+    }
+    if let Some(inner) = opt_element(ty) {
+        return format!("opt<{}>", substitute_type(inner, bindings));
+    }
+    if let Some((key, value)) = map_types(ty) {
+        return format!(
+            "map<{}, {}>",
+            substitute_type(key, bindings),
+            substitute_type(value, bindings)
+        );
+    }
+    ty.to_owned()
+}
+
+/// Whether `ty` mentions one of the type parameters `params`.
+pub fn mentions_type_param(ty: &str, params: &[String]) -> bool {
+    params.iter().any(|p| p == ty)
+        || list_element(ty).is_some_and(|e| mentions_type_param(e, params))
+        || opt_element(ty).is_some_and(|e| mentions_type_param(e, params))
+        || map_types(ty)
+            .is_some_and(|(k, v)| mentions_type_param(k, params) || mentions_type_param(v, params))
+}
+
+/// An argument whose type comes from its context (`[]`, `none`, `5`, `[1, 2]`):
+/// it does not decide a type parameter of a generic call; it is checked against
+/// the parameter type once the other arguments have decided it.
+pub fn needs_context(expr: &Expression) -> bool {
+    match expr {
+        Expression::None | Expression::Integer(_) => true,
+        Expression::List(items) => items.is_empty() || items.iter().any(needs_context),
+        Expression::Map(entries) => {
+            entries.is_empty()
+                || entries
+                    .iter()
+                    .any(|(k, v)| needs_context(k) || needs_context(v))
+        }
+        Expression::Some(inner) | Expression::Try(inner) => needs_context(inner),
+        Expression::Unary {
+            op: UnaryOp::Negate,
+            value,
+        } => needs_context(value),
+        Expression::Binary { left, op, right } => {
+            matches!(
+                op,
+                BinaryOp::Add
+                    | BinaryOp::Subtract
+                    | BinaryOp::Multiply
+                    | BinaryOp::Divide
+                    | BinaryOp::Remainder
+            ) && needs_context(left)
+                && needs_context(right)
+        }
+        Expression::Call { callee, arguments }
+            if matches!(callee.as_str(), "sort" | "reverse" | "min" | "max" | "abs") =>
+        {
+            arguments.iter().all(needs_context)
+        }
+        _ => false,
+    }
 }
 
 /// The element type of `list<T>`, if `ty` is a list type.

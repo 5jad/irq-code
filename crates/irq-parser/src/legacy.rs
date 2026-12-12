@@ -304,6 +304,7 @@ pub(crate) fn parse_inner(source: &str) -> Result<Module, ParseError> {
             public: trimmed.starts_with("pub fn "),
             signature: trimmed.to_owned(),
             line,
+            type_params: Vec::new(),
             parameters,
             return_type,
             errors,

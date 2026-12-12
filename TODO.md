@@ -90,6 +90,8 @@
 - [x] `map<K, V>` مرتبة بالمفتاح، و`lookup` يعطي `opt<V>` (W0-L2، [`docs/spec.md` §15](docs/spec.md)).
 - [x] `encode_json` و`decode_json` (النوع من السياق، قراءة صارمة) (W0-L5، [`docs/spec.md` §16](docs/spec.md)).
 - [x] برامج سطر الأوامر: قدرات `Stdout`/`Stderr`/`Stdin`/`Env`/`Clock`، والآثار قوائم موارد، و`main`، و`irq build --bin` (W1، [`docs/spec.md` §17](docs/spec.md)).
+- [x] دوال عامة `fn first<T>(xs: list<T>) -> opt<T>`: الجسم يُفحص مرة، والاستدعاء يقرر `T` من المعاملات ثم من النوع المتوقع، وتعمل عبر الوحدات ([`docs/spec.md` §18](docs/spec.md)). الـbackend يولّد Rust generics، و`examples/generics.irq` ضمن الاختبار التفاضلي.
+- [ ] structs وenums عامة (`struct Pair<A, B>`)، وقيود على أنواع المعاملات (مثل "T رقم" حتى تشتغل `<` و`+`).
 - [ ] `Result<T,E>` كنوع محلي، إذا أثبت الـbenchmark الحاجة إليه.
 
 ## المرحلة G — الوحدات والمشاريع
@@ -204,5 +206,7 @@
 - [x] W4.2d: قدرة `Http` بقائمة نطاقات (L8).
 - [x] W4.3: LSP للإطار (فحص التطبيق كامل بالملفات غير المحفوظة، وhover للـroutes، والانتقال بين الميزات، وتنسيق ملفات الميزات).
 - [x] W5 (البنية): 10 تطبيقات مرجعية بحالات HTTP مخفية (446 لكل إطار، 134 منها أمنية)، بحلول IRQ (dev ومبني) وFastAPI وExpress تمر كلها، و`selftest` يثبت أن الحالات تكشف 13 خطأ مزروعاً وأن المترجم يرفض 4 نظائرها، ومسار توليد بحلقة إصلاح، وCI ([`bench/web/`](bench/web/README.md)).
+- [x] حد طلبات للكتابة العامة (`public_writes_per_minute`، و429 مع `Retry-After`، و`behind_proxy` لقراءة `X-Forwarded-For` من proxy محلي فقط)، بالخادم المبني فقط.
+- [x] دليل نشر ([docs/deploy.md](docs/deploy.md)) مع ملفات Caddy وsystemd والنسخ الاحتياطي، وجُرِّب على `irq-site` حياً: 37 هجمة بلا ثغرة، و~8000 طلب/ثانية، و600 كتابة متزامنة بلا فقد، ونسخة احتياطية سليمة أثناء الكتابة.
 - [ ] W5 (القياس): تشغيل المقارنة بنموذج حقيقي ونشر النتائج كما هي. **يحتاج مفتاح API.**
 - [ ] حسم `service.irq` مقابل `actions/` بأرقام القياس، وقرار irq-web 1.0 حسب معايير [09 §3](docs/framework/09-testing-and-quality.md).

@@ -1,0 +1,102 @@
+mod generics
+
+# Generic functions: `T` stands for any value type. The checker checks the body
+# once, knowing nothing about `T` except that values of it can be stored, passed,
+# returned and compared with `==`/`!=`. Each call decides `T` from its arguments.
+
+struct Score
+  name: str
+  points: i64
+
+fn first<T>(xs: list<T>) -> opt<T>
+  body:
+    let mut i: u64 = 0
+    while i < len(xs):
+      return some(get(xs, i))
+    return none
+
+fn last_or<T>(xs: list<T>, fallback: T) -> T
+  body:
+    let mut found: T = fallback
+    for x in xs:
+      found = x
+    return found
+
+fn count_of<T>(xs: list<T>, wanted: T) -> u64
+  ensures: result <= len(xs)
+  body:
+    let mut n: u64 = 0
+    for x in xs:
+      if x == wanted:
+        n = n + 1
+    return n
+
+fn repeat<T>(value: T, times: u32) -> list<T>
+  body:
+    let mut out: list<T> = []
+    let mut i: u32 = 0
+    while i < times:
+      out = push(out, value)
+      i = i + 1
+    return out
+
+fn without<T>(xs: list<T>, unwanted: T) -> list<T>
+  body:
+    let mut out: list<T> = []
+    for x in xs:
+      if x != unwanted:
+        out = push(out, x)
+    return out
+
+fn get_or<V>(m: map<str, V>, key: str, fallback: V) -> V
+  body:
+    match lookup(m, key):
+      some(v):
+        return v
+      none:
+        return fallback
+
+fn at_or<T>(xs: list<T>, i: u64, fallback: T) -> T | err(OutOfBounds)
+  body:
+    if i >= len(xs):
+      return ok(fallback)
+    return ok(try get(xs, i))
+
+pub fn first_number(xs: list<i64>) -> i64
+  body:
+    match first(xs):
+      some(x):
+        return x
+      none:
+        return 0
+
+pub fn last_word(words: list<str>) -> str
+  body:
+    return last_or(words, "nothing")
+
+pub fn count_word(words: list<str>, word: str) -> u64
+  body:
+    return count_of(words, word)
+
+pub fn drop_zeros(xs: list<i64>) -> list<i64>
+  body:
+    return without(xs, 0)
+
+pub fn echo(word: str, times: u32) -> list<str> | err(TooMany)
+  body:
+    if times > 20:
+      return err(TooMany)
+    return ok(repeat(word, times))
+
+pub fn best_points(points: list<i64>) -> i64 | err(OutOfBounds)
+  body:
+    let mut scores: list<Score> = []
+    for p in points:
+      scores = push(scores, Score(name: "p", points: p))
+    let top: Score = try at_or(scores, 0, Score(name: "none", points: -1))
+    return ok(top.points)
+
+pub fn price(item: str) -> i64
+  body:
+    let prices: map<str, i64> = {"tea": 3, "cake": 5}
+    return get_or(prices, item, 0)

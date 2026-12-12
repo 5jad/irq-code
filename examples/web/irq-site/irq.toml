@@ -3,6 +3,9 @@ name = "irq_site"
 
 [web]
 port = 8080
+# In production Caddy sits in front (docs/deploy.md): the rate limit on the logins and
+# the contact form counts each visitor by the proxy's X-Forwarded-For.
+behind_proxy = true
 
 [secrets]
 # Where messages from the contact form are mailed (an address, kept out of the code).

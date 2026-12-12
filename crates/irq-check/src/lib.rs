@@ -38,6 +38,8 @@ type Env = HashMap<String, (String, bool)>;
 /// A user function signature: parameter types, success type, declared errors.
 #[derive(Debug, Clone)]
 pub struct Signature {
+    /// Type parameters of a generic function (`T` in `fn first<T>`); empty otherwise.
+    pub type_params: Vec<String>,
     pub params: Vec<String>,
     pub ret: String,
     pub errors: Vec<String>,
@@ -69,6 +71,9 @@ pub struct Ctx {
     /// `(index, list)` pairs known to satisfy `index < len(list)` at this point,
     /// established by an enclosing `while index < len(list):`.
     pub in_bounds: std::cell::RefCell<Vec<(String, String)>>,
+    /// Type parameters of the enclosing generic function: types that are known to
+    /// exist but say nothing about their values.
+    pub type_params: Vec<String>,
 }
 
 /// The type string used for an `err(name)` binding in a match arm.
@@ -165,6 +170,7 @@ fn check_module(module: &Module, imports: &[Interface]) -> Result<(), Vec<CheckE
             ));
         }
         let signature = Signature {
+            type_params: f.type_params.clone(),
             params: f.parameters.iter().map(|p| p.ty.clone()).collect(),
             ret: f.return_type.clone(),
             errors: f.errors.clone(),
@@ -292,6 +298,7 @@ fn check_module(module: &Module, imports: &[Interface]) -> Result<(), Vec<CheckE
                 sigs.insert(
                     qualified,
                     Signature {
+                        type_params: item.type_params.clone(),
                         params: item.params.clone(),
                         ret: item.ret.clone(),
                         errors: item.errors.clone(),
@@ -316,10 +323,17 @@ fn check_module(module: &Module, imports: &[Interface]) -> Result<(), Vec<CheckE
         writes: Vec::new(),
         errors: Vec::new(),
         in_bounds: std::cell::RefCell::new(Vec::new()),
+        type_params: Vec::new(),
     };
     check_structs(module, &ctx, &mut errors);
     check_enums(module, &ctx, &mut errors);
     for f in &module.functions {
+        ctx.type_params.clear();
+        if let Err(message) = check_type_params(f, &ctx) {
+            errors.push(err(codes::TYPE_UNSUPPORTED, f, message));
+            continue;
+        }
+        ctx.type_params = f.type_params.clone();
         if !supported_type(&f.return_type, &ctx) {
             errors.push(err(
                 codes::TYPE_UNSUPPORTED,
@@ -528,8 +542,44 @@ fn check_contract(
     }
 }
 
+/// Type parameter names must be new type names, and each must appear in the
+/// signature. A generic function cannot be a program's or a route's entry point.
+fn check_type_params(f: &Function, ctx: &Ctx) -> Result<(), String> {
+    for param in &f.type_params {
+        let taken = scalar_type(param)
+            || irq_ast::is_capability(param)
+            || matches!(
+                param.as_str(),
+                "Html" | "Redirect" | "Upload" | "Download" | "Dir"
+            )
+            || ctx.structs.contains_key(param)
+            || ctx.enums.contains_key(param);
+        if taken {
+            return Err(format!(
+                "type parameter `{param}` has the name of an existing type; choose another name, like `T`"
+            ));
+        }
+        let mentioned = f
+            .parameters
+            .iter()
+            .map(|p| &p.ty)
+            .chain(std::iter::once(&f.return_type))
+            .any(|ty| irq_ast::mentions_type_param(ty, std::slice::from_ref(param)));
+        if !mentioned {
+            return Err(format!(
+                "type parameter `{param}` is not used by any parameter or the return type"
+            ));
+        }
+    }
+    if !f.type_params.is_empty() && f.public && f.name == "main" {
+        return Err("`main` is where a program starts, so it cannot be generic".into());
+    }
+    Ok(())
+}
+
 fn supported_type(ty: &str, ctx: &Ctx) -> bool {
-    scalar_type(ty)
+    ctx.type_params.iter().any(|p| p == ty)
+        || scalar_type(ty)
         || ty == "Html"
         || ty == "Redirect"
         || ty == "Upload"
@@ -557,7 +607,8 @@ fn optional_type(ty: &str, ctx: &Ctx) -> bool {
 
 /// Types a list may hold: non-unit scalars, structs and (nested) lists.
 fn element_type(ty: &str, ctx: &Ctx) -> bool {
-    (scalar_type(ty) && ty != "()")
+    ctx.type_params.iter().any(|p| p == ty)
+        || (scalar_type(ty) && ty != "()")
         || ty == "Html"
         || nameable_struct(ty, ctx)
         || list_element(ty).is_some_and(|inner| element_type(inner, ctx))
@@ -628,6 +679,13 @@ fn unsupported_type(position: &str, ty: &str, ctx: &Ctx) -> String {
         && let Some(problem) = qualified_problem(base, "public struct or enum", ctx)
     {
         return problem;
+    }
+    if let Some((key, _)) = irq_ast::map_types(ty)
+        && ctx.type_params.iter().any(|p| p == key)
+    {
+        return format!(
+            "unsupported {position} type `{ty}`: a map key cannot be a type parameter; use a key type such as `str` or `i64`"
+        );
     }
     if let Some((key, _)) = irq_ast::map_types(ty)
         && !irq_ast::map_key_type(key)
@@ -1670,13 +1728,13 @@ fn fallible_call(expr: &Expression, env: &Env, ctx: &Ctx) -> Result<(String, Vec
         .sigs
         .get(callee)
         .ok_or_else(|| format!("unknown function `{callee}`"))?;
-    check_arguments(callee, &sig.params, arguments, env, ctx)?;
+    let ret = instantiate(callee, sig, arguments, env, ctx)?;
     if sig.errors.is_empty() {
         return Err(format!(
             "`{callee}` cannot fail; call it directly without `try`/`match`"
         ));
     }
-    Ok((sig.ret.clone(), sig.errors.clone()))
+    Ok((ret, sig.errors.clone()))
 }
 
 /// `index < len(list)` facts stated by a loop condition (conjunctions only).
@@ -2336,6 +2394,81 @@ fn builtin_operand_type(
     }
 }
 
+thread_local! {
+    /// The type the context expects from the generic call being checked
+    /// (`let xs: list<i64> = empty()`), for type parameters no argument decides.
+    static EXPECTED_RESULT: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Checks a call of a user function and returns its result type. For a generic
+/// function, the arguments that carry their own type decide the type parameters
+/// (then the expected result type, if any); the rest are checked against them.
+fn instantiate(
+    callee: &str,
+    sig: &Signature,
+    arguments: &[Expression],
+    env: &Env,
+    ctx: &Ctx,
+) -> Result<String, String> {
+    let expected = EXPECTED_RESULT.with(|e| e.borrow_mut().take());
+    if sig.type_params.is_empty() {
+        check_arguments(callee, &sig.params, arguments, env, ctx)?;
+        return Ok(sig.ret.clone());
+    }
+    if sig.params.len() != arguments.len() {
+        return Err(format!(
+            "function `{callee}` expects {} arguments, found {}",
+            sig.params.len(),
+            arguments.len()
+        ));
+    }
+    let mut bindings = Vec::new();
+    for (argument, param) in arguments.iter().zip(&sig.params) {
+        if irq_ast::mentions_type_param(param, &sig.type_params)
+            && !irq_ast::needs_context(argument)
+        {
+            let found = infer(argument, env, ctx)?;
+            irq_ast::bind_type_params(param, &found, &sig.type_params, &mut bindings);
+        }
+    }
+    if let Some(expected) = expected {
+        irq_ast::bind_type_params(&sig.ret, &expected, &sig.type_params, &mut bindings);
+    }
+    for param in &sig.type_params {
+        let Some((_, ty)) = bindings.iter().find(|(p, _)| p == param) else {
+            return Err(format!(
+                "cannot tell which type `{param}` of `{callee}` is here; pass an argument whose type is known (a variable, not a bare `[]`, `none` or number), or store the result in a typed `let`"
+            ));
+        };
+        if !element_type(ty, ctx) {
+            return Err(format!(
+                "`{callee}` cannot take `{ty}` as `{param}`: a type parameter stands for a value type (a number, `bool`, `str`, `dec`, a struct, an enum, a list, a map or an `opt`)"
+            ));
+        }
+    }
+    let params: Vec<String> = sig
+        .params
+        .iter()
+        .map(|p| irq_ast::substitute_type(p, &bindings))
+        .collect();
+    let ret = irq_ast::substitute_type(&sig.ret, &bindings);
+    for ty in params.iter().chain(std::iter::once(&ret)) {
+        if !supported_type(ty, ctx) {
+            return Err(format!(
+                "`{callee}` would use the type `{ty}` here, which is not allowed{}",
+                if ty.contains("opt<opt<") {
+                    " (an `opt` cannot hold another `opt`)"
+                } else {
+                    ""
+                }
+            ));
+        }
+    }
+    check_arguments(callee, &params, arguments, env, ctx)?;
+    Ok(ret)
+}
+
 fn check_arguments(
     callee: &str,
     params: &[String],
@@ -2666,14 +2799,14 @@ fn infer_node(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, 
                 .sigs
                 .get(callee)
                 .ok_or_else(|| format!("unknown function `{callee}`"))?;
-            check_arguments(callee, &sig.params, arguments, env, ctx)?;
+            let ret = instantiate(callee, sig, arguments, env, ctx)?;
             if !sig.errors.is_empty() {
                 return Err(format!(
                     "`{callee}` can fail with {}; handle it with `try {callee}(...)` or `match`",
                     sig.errors.join(", ")
                 ));
             }
-            Ok(sig.ret.clone())
+            Ok(ret)
         }
         Expression::Unary {
             op: UnaryOp::Negate,
@@ -2895,6 +3028,11 @@ fn db_query_into(
     ctx: &Ctx,
 ) -> Result<String, String> {
     db_call_arguments(name, arguments, env, ctx)?;
+    if irq_ast::mentions_type_param(expected, &ctx.type_params) {
+        return Err(format!(
+            "`{name}` needs to know the exact row type, and `{expected}` depends on a type parameter; query in the caller, where the type is known"
+        ));
+    }
     let row = match name {
         "query" => list_element(expected),
         "query_opt" => irq_ast::opt_element(expected),
@@ -2938,6 +3076,11 @@ fn decode_json_into(
     if found != "str" {
         return Err(format!(
             "argument 1 of `decode_json` expects `str`, found `{found}`"
+        ));
+    }
+    if irq_ast::mentions_type_param(expected, &ctx.type_params) {
+        return Err(format!(
+            "`decode_json` needs to know the exact type it reads, and `{expected}` depends on a type parameter; decode in the caller, where the type is known"
         ));
     }
     if !element_type(expected, ctx) {
@@ -3191,6 +3334,17 @@ fn infer_expected_node(
             ));
         }
         return Ok(expected.to_owned());
+    }
+    if let Expression::Call { callee, .. } = call
+        && signatures
+            .sigs
+            .get(callee)
+            .is_some_and(|sig| !sig.type_params.is_empty())
+    {
+        EXPECTED_RESULT.with(|e| *e.borrow_mut() = Some(expected.to_owned()));
+        let found = infer(expr, env, signatures);
+        EXPECTED_RESULT.with(|e| e.borrow_mut().take());
+        return found;
     }
     infer(expr, env, signatures)
 }

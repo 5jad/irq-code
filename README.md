@@ -156,7 +156,7 @@ pub fn demo() -> u64 | err(Overflow)
 | `irq run-project dir module fn args...` | Run a function of a project |
 | `irq verify file.irq` | Prove contracts with Z3: `proven` / `refuted` + counterexample / `unknown` |
 | `irq fmt file.irq` | Canonical formatting (keeps comments) |
-| `irq fix file.irq` | Apply the machine fixes from the diagnostics |
+| `irq fix [--write] file.irq` | Apply the machine fixes from the diagnostics (print, or save with `--write`) |
 | `irq lsp` | Language server: diagnostics, formatting, go to definition, hover |
 | `irq prompt` | Print the compact guide to put in a model's prompt |
 | `irq build --bin file.irq name` | Build `pub fn main` into a native command-line program |
@@ -219,7 +219,7 @@ recorded in [`CHANGELOG.md`](CHANGELOG.md). 1.0 waits for the benchmark run on r
   of null, JSON, modules, explicit errors, contracts, capabilities for files, terminal,
   environment and clock, command-line programs, static verification of loop-free code,
   formatter, LSP.
-- **Not yet:** floating point, generics, closures, network, binary data, loop invariants in
+- **Not yet:** floating point, generic structs, closures, network, binary data, loop invariants in
   `irq verify`. See the [roadmap](TODO.md) and [the road to 1.0](docs/release-1.0.md).
 - **Security model:** file access is confined at the language level, not by an OS sandbox.
   Read [`docs/threat-model.md`](docs/threat-model.md) and [`SECURITY.md`](SECURITY.md).

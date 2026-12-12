@@ -60,7 +60,11 @@ fn emit_handler(index: usize, route: &Route, out: &mut String) {
         "fn __handle_{index}(params: &[String], query: &[(String, String)], body: &str, media: &str, bearer: Option<&str>) -> __RtResponse {{"
     )
     .unwrap();
-    // Who may call it comes first (the same step as `dev::handle`).
+    // The rate limit (built servers only), then who may call it (the same
+    // step as `dev::handle`).
+    if route.limited() {
+        out.push_str("    if __rt_rate_limited() { return __rt_too_many(); }\n");
+    }
     if route.auth != "none" {
         let label = format!("{} {}", route.method.to_uppercase(), route.path);
         writeln!(
@@ -352,7 +356,7 @@ pub fn emit_server(app: &WebApp, modules: &[irq_hir::Module]) -> Result<String, 
     };
     writeln!(
         out,
-        "fn __rt_settings() {{ __rt_configure(__RtConfig {{ max_body: {}, timeout_ms: {}, max_connections: {}, cors: vec![{}] }}); __rt_set_static(vec![{}]); {} {} }}",
+        "fn __rt_settings() {{ __rt_configure(__RtConfig {{ max_body: {}, timeout_ms: {}, max_connections: {}, cors: vec![{}], public_writes_per_minute: {}, behind_proxy: {} }}); __rt_set_static(vec![{}]); {} {} }}",
         app.web.max_body_bytes,
         app.web.timeout_ms,
         app.web.max_connections,
@@ -362,6 +366,8 @@ pub fn emit_server(app: &WebApp, modules: &[irq_hir::Module]) -> Result<String, 
             .map(|o| format!("{o:?}.to_string()"))
             .collect::<Vec<_>>()
             .join(", "),
+        app.web.public_writes_per_minute,
+        app.web.behind_proxy,
         statics,
         uploads,
         mail

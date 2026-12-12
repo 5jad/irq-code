@@ -248,6 +248,7 @@ fn sort(ty: &Type) -> Result<&'static str, Unsupported> {
         Type::Opt(_) => unsupported("uses `opt`; only integer and bool code is verified"),
         Type::Map(..) => unsupported("uses maps; only integer and bool code is verified"),
         Type::Dir => unsupported("uses files; only integer and bool code is verified"),
+        Type::Param(_) => unsupported("is generic; only integer and bool code is verified"),
         Type::Cap(_) => unsupported("uses the terminal, environment or clock"),
         Type::Unit | Type::Error => unsupported("uses `()`/error values"),
     }

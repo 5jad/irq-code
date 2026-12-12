@@ -43,9 +43,62 @@ pub enum Type {
     Upload,
     /// A route's answer that sends a stored upload (stored as its id).
     Download,
+    /// A type parameter of the generic function it appears in (`T`). In a callee's
+    /// signature it stands for whatever the call decides; inside the function's
+    /// own body it is a type known only by name.
+    Param(String),
+}
+
+fn set_type_params(params: &[String]) {
+    TYPE_PARAMS.with(|t| *t.borrow_mut() = params.to_vec());
 }
 
 impl Type {
+    /// Whether the type mentions a type parameter.
+    pub fn mentions_param(&self) -> bool {
+        match self {
+            Self::Param(_) => true,
+            Self::List(inner) | Self::Opt(inner) => inner.mentions_param(),
+            Self::Map(key, value) => key.mentions_param() || value.mentions_param(),
+            _ => false,
+        }
+    }
+
+    /// Binds the type parameters of `self` (a callee's parameter type) by matching
+    /// it against `actual`; the first binding of a parameter wins.
+    fn bind(&self, actual: &Type, bindings: &mut Vec<(String, Type)>) {
+        match (self, actual) {
+            (Self::Param(name), _) => {
+                if !bindings.iter().any(|(p, _)| p == name) {
+                    bindings.push((name.clone(), actual.clone()));
+                }
+            }
+            (Self::List(p), Self::List(a)) | (Self::Opt(p), Self::Opt(a)) => p.bind(a, bindings),
+            (Self::Map(pk, pv), Self::Map(ak, av)) => {
+                pk.bind(ak, bindings);
+                pv.bind(av, bindings);
+            }
+            _ => {}
+        }
+    }
+
+    /// The type with each bound type parameter replaced.
+    pub fn substitute(&self, bindings: &[(String, Type)]) -> Type {
+        match self {
+            Self::Param(name) => bindings
+                .iter()
+                .find(|(p, _)| p == name)
+                .map_or_else(|| self.clone(), |(_, ty)| ty.clone()),
+            Self::List(inner) => Self::List(Box::new(inner.substitute(bindings))),
+            Self::Opt(inner) => Self::Opt(Box::new(inner.substitute(bindings))),
+            Self::Map(key, value) => Self::Map(
+                Box::new(key.substitute(bindings)),
+                Box::new(value.substitute(bindings)),
+            ),
+            other => other.clone(),
+        }
+    }
+
     fn parse(name: &str) -> Result<Self, LowerError> {
         match name {
             "()" => Ok(Self::Unit),
@@ -61,6 +114,9 @@ impl Type {
             "dec" => Ok(Self::Dec),
             "Download" => Ok(Self::Download),
             "Dir" => Ok(Self::Dir),
+            _ if TYPE_PARAMS.with(|t| t.borrow().iter().any(|p| p == name)) => {
+                Ok(Self::Param(name.to_owned()))
+            }
             "Stdout" | "Stderr" | "Stdin" | "Env" | "Clock" | "Db" | "CurrentUser" | "Secrets"
             | "Http" | "Uploads" | "Mail" => Ok(Self::Cap(name.to_owned())),
             other if irq_ast::map_types(other).is_some() => {
@@ -110,6 +166,8 @@ pub struct StructDef {
 }
 
 thread_local! {
+    /// Type parameters of the function whose types are being parsed.
+    static TYPE_PARAMS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     /// Struct definitions of the module being lowered (field name and type),
     /// including variant payloads (`Shape::Circle`).
     static STRUCTS: std::cell::RefCell<HashMap<String, Vec<(String, Type)>>> =
@@ -153,6 +211,8 @@ fn field_type(struct_name: &str, field: &str) -> Result<Type, LowerError> {
 pub struct Function {
     pub name: String,
     pub public: bool,
+    /// Type parameters (`T` in `fn first<T>`); their uses are `Type::Param`.
+    pub type_params: Vec<String>,
     pub parameters: Vec<(String, Type)>,
     pub return_type: Type,
     /// Declared error tags; empty for an infallible function.
@@ -468,6 +528,7 @@ pub fn lower_with(module: &ast::Module, imports: &[ast::Interface]) -> Result<Mo
         .functions
         .iter()
         .map(|f| {
+            set_type_params(&f.type_params);
             Ok((
                 f.name.clone(),
                 (
@@ -483,6 +544,7 @@ pub fn lower_with(module: &ast::Module, imports: &[ast::Interface]) -> Result<Mo
         .collect::<Result<_, LowerError>>()?;
     for iface in imports {
         for item in &iface.functions {
+            set_type_params(&item.type_params);
             signatures.insert(
                 format!("{}.{}", iface.module, item.name),
                 (
@@ -496,10 +558,12 @@ pub fn lower_with(module: &ast::Module, imports: &[ast::Interface]) -> Result<Mo
             );
         }
     }
+    set_type_params(&[]);
     let functions = module
         .functions
         .iter()
         .map(|f| {
+            set_type_params(&f.type_params);
             let parameters = f
                 .parameters
                 .iter()
@@ -518,6 +582,7 @@ pub fn lower_with(module: &ast::Module, imports: &[ast::Interface]) -> Result<Mo
             Ok(Function {
                 name: f.name.clone(),
                 public: f.public,
+                type_params: f.type_params.clone(),
                 parameters,
                 return_type,
                 errors: f.errors.clone(),
@@ -527,6 +592,7 @@ pub fn lower_with(module: &ast::Module, imports: &[ast::Interface]) -> Result<Mo
             })
         })
         .collect::<Result<Vec<_>, LowerError>>()?;
+    set_type_params(&[]);
     Ok(Module {
         name: module.name.clone(),
         structs,
@@ -1086,13 +1152,26 @@ fn lower_expr(
             if params.len() != arguments.len() {
                 return Err(LowerError(format!("wrong argument count for `{callee}`")));
             }
+            // A generic callee: decide its type parameters the way the checker does.
+            let mut bindings = Vec::new();
+            for (arg, ty) in arguments.iter().zip(params) {
+                if ty.mentions_param() && !irq_ast::needs_context(arg) {
+                    let found = lower_expr(arg, None, locals, signatures)?.ty;
+                    ty.bind(&found, &mut bindings);
+                }
+            }
+            if let Some(hint) = hint {
+                result.bind(hint, &mut bindings);
+            }
             let args = arguments
                 .iter()
                 .zip(params)
-                .map(|(arg, ty)| lower_expr(arg, Some(ty), locals, signatures))
+                .map(|(arg, ty)| {
+                    lower_expr(arg, Some(&ty.substitute(&bindings)), locals, signatures)
+                })
                 .collect::<Result<_, _>>()?;
             (
-                result.clone(),
+                result.substitute(&bindings),
                 ExpressionKind::Call {
                     callee: callee.clone(),
                     arguments: args,
@@ -1193,6 +1272,7 @@ fn type_name(ty: &Type) -> &'static str {
         Type::Map(..) => "map",
         Type::Dir => "Dir",
         Type::Cap(_) => "capability",
+        Type::Param(_) => "type parameter",
     }
 }
 
@@ -1315,10 +1395,13 @@ fn expression_type(
                 _ => Err(LowerError(format!("wrong argument count for `{callee}`"))),
             }
         }
-        ast::Expression::Call { callee, .. } => signatures
-            .get(callee)
-            .map(|(_, result, _)| result.clone())
-            .ok_or_else(|| LowerError(format!("unknown function `{callee}`"))),
+        ast::Expression::Call { callee, .. } => match signatures.get(callee) {
+            Some((_, result, _)) if result.mentions_param() => {
+                Ok(lower_expr(expr, None, locals, signatures)?.ty)
+            }
+            Some((_, result, _)) => Ok(result.clone()),
+            None => Err(LowerError(format!("unknown function `{callee}`"))),
+        },
         ast::Expression::Try(inner) => expression_type(inner, locals, signatures),
         ast::Expression::Some(inner) => Ok(Type::Opt(Box::new(expression_type(
             inner, locals, signatures,

@@ -1131,6 +1131,11 @@ fn runner(
         .iter()
         .find(|f| f.name == entry)
         .ok_or_else(|| CodegenError(format!("unknown entry function `{entry}`")))?;
+    if !function.type_params.is_empty() {
+        return Err(CodegenError(format!(
+            "`{entry}` is generic, so `irq run` cannot tell its types; call it from a function with concrete types"
+        )));
+    }
     let mut out = library;
     out.push_str(RUNNER_PRELUDE);
     for (path, module) in modules {
@@ -1251,7 +1256,12 @@ fn runner(
                     rust_type(ty)
                 )
             }
-            Type::Error | Type::Html | Type::Redirect | Type::Upload | Type::Download => {
+            Type::Error
+            | Type::Html
+            | Type::Redirect
+            | Type::Upload
+            | Type::Download
+            | Type::Param(_) => {
                 return Err(CodegenError(format!(
                     "`irq run` cannot pass a `{}` argument; call this function from another IRQ function",
                     irq_type(ty)
@@ -1401,7 +1411,26 @@ fn emit_function(f: &Function, out: &mut String) -> Result<(), CodegenError> {
     if !has_contracts {
         out.push_str(visibility);
     }
-    writeln!(out, "fn {body_name}({params}) -> {} {{", result_type(f)).unwrap();
+    // A generic function becomes a Rust generic function. Values of a type parameter
+    // are only moved, copied and compared, so these bounds cover every use.
+    let generics = if f.type_params.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<{}>",
+            f.type_params
+                .iter()
+                .map(|p| format!("IrqParam{p}: Clone + PartialEq + ::std::fmt::Debug + IrqJson"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
+    writeln!(
+        out,
+        "fn {body_name}{generics}({params}) -> {} {{",
+        result_type(f)
+    )
+    .unwrap();
     emit_block(&f.body, 1, out)?;
     writeln!(out, "}}").unwrap();
 
@@ -1409,7 +1438,7 @@ fn emit_function(f: &Function, out: &mut String) -> Result<(), CodegenError> {
         writeln!(out, "{FN_ALLOWS}").unwrap();
         writeln!(
             out,
-            "{visibility}fn __irq_{}({params}) -> {} {{",
+            "{visibility}fn __irq_{}{generics}({params}) -> {} {{",
             f.name,
             result_type(f)
         )
@@ -1764,6 +1793,7 @@ fn emit_expr(expr: &Expression) -> Result<String, CodegenError> {
                         | Type::Enum(_)
                         | Type::Error
                         | Type::Dir
+                        | Type::Param(_)
                 )
             {
                 Ok(format!("__irq_{name}.clone()"))
@@ -1894,7 +1924,7 @@ fn emit_binary(
 fn irq_type(ty: &Type) -> String {
     match ty {
         Type::List(elem) => format!("list<{}>", irq_type(elem)),
-        Type::Struct(name) | Type::Enum(name) => name.clone(),
+        Type::Struct(name) | Type::Enum(name) | Type::Param(name) => name.clone(),
         Type::Opt(inner) => format!("opt<{}>", irq_type(inner)),
         Type::Map(key, value) => format!("map<{}, {}>", irq_type(key), irq_type(value)),
         Type::Dir => "Dir".into(),
@@ -1929,6 +1959,7 @@ fn rust_type(ty: &Type) -> String {
             rust_type(value)
         ),
         Type::Dir => "IrqDir".into(),
+        Type::Param(name) => format!("IrqParam{name}"),
     }
 }
 
