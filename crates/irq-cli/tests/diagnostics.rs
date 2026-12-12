@@ -1644,3 +1644,51 @@ fn an_error_can_be_matched_by_name() {
             .contains("in declaration order: TooSmall, TooBig")
     );
 }
+
+/// `use m as a`: the file writes the module `a.` only, every other stage sees `m`,
+/// and a local named `a` or a `m.` reference is an error.
+#[test]
+fn use_as_gives_a_module_a_short_name_in_one_file() {
+    let dir = std::env::temp_dir().join(format!("irq-alias-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("irq.toml"),
+        "[package]\nname = \"alias\"\nsources = [\"src/app.irq\", \"src/geometry.irq\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/geometry.irq"),
+        "mod geometry\n\npub struct Point\n  x: i64\n  y: i64\n\npub enum Shape\n  Dot\n  Box(w: i64)\n\npub fn area(s: Shape) -> i64\n  body:\n    match s:\n      Dot:\n        return 0\n      Box(b):\n        return b.w * b.w\n",
+    )
+    .unwrap();
+    let app = |body: &str| {
+        std::fs::write(
+            dir.join("src/app.irq"),
+            format!("mod app\nuse geometry as geo\n\n{body}"),
+        )
+        .unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_irq"))
+            .args(["run-project"])
+            .arg(&dir)
+            .args(["app", "f"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let ok = app(
+        "pub fn f() -> i64\n  body:\n    let p: geo.Point = geo.Point(x: 2, y: 3)\n    let shapes: list<geo.Shape> = [geo.Box(w: p.y), geo.Dot]\n    let mut total: i64 = 0\n    for s in shapes:\n      total = total + geo.area(s)\n    return total + p.x\n",
+    );
+    assert!(ok.contains("\"value\":11"), "{ok}");
+    let full = app("pub fn f() -> i64\n  body:\n    return geometry.area(geometry.Dot)\n");
+    assert!(
+        full.contains("`geometry` is imported as `geo` in this file; write `geo.area`"),
+        "{full}"
+    );
+    let local = app("pub fn f() -> i64\n  body:\n    let geo: i64 = 1\n    return geo\n");
+    assert!(
+        local.contains("`geo` names the module `geometry`"),
+        "{local}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

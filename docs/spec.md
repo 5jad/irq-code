@@ -125,7 +125,7 @@ use other            # صفر أو أكثر، مباشرة بعد mod
 
 ## 10. الوحدات
 
-`use m` يتيح `m.f(...)` و`m.S` و`m.S(...)` و`m.E` و`m.V` و`m.V(...)`. وحدها `pub fn` و`pub struct` و`pub enum` مرئية من الخارج، و`pub` لا يكشف struct أو enum خاصاً. لا دورات استيراد. المشروع ملف `irq.toml` (انظر [`project-format.md`](project-format.md)).
+`use m` يتيح `m.f(...)` و`m.S` و`m.S(...)` و`m.E` و`m.V` و`m.V(...)`. و`use m as a` يسمّي الوحدة `a` بهذا الملف: يُكتب `a.f(...)` فقط (و`m.` خطأ فيه)، ولا يُسمّى متغير أو معامل `a`. وحدها `pub fn` و`pub struct` و`pub enum` مرئية من الخارج، و`pub` لا يكشف struct أو enum خاصاً. لا دورات استيراد. المشروع ملف `irq.toml` (انظر [`project-format.md`](project-format.md)).
 
 ## 11. التشغيل
 

@@ -344,6 +344,8 @@ impl<'t> Parser<'_, 't> {
     fn items(&mut self, name: String, number: usize, unit: bool) -> Option<Module> {
         // `use name` lines come right after `mod`.
         let mut uses: Vec<irq_ast::Use> = Vec::new();
+        // `use module as alias`: (alias, module).
+        let mut aliases: Vec<(String, String)> = Vec::new();
         while let Some(line) = self.line() {
             if line.indent != 0
                 || !matches!(&line.tokens[0].kind, TokenKind::Ident(k) if k == "use")
@@ -351,25 +353,67 @@ impl<'t> Parser<'_, 't> {
                 break;
             }
             let span = line.span();
-            match line.tokens {
-                [kw, name_tok] if self.spaced(kw, name_tok) => match &name_tok.kind {
+            let mut problems: Vec<ParseError> = Vec::new();
+            let (name_tok, alias) = match line.tokens {
+                [kw, name_tok] if self.spaced(kw, name_tok) => (Some(name_tok), None),
+                [kw, name_tok, as_kw, alias_tok]
+                    if self.spaced(kw, name_tok)
+                        && self.spaced(name_tok, as_kw)
+                        && self.spaced(as_kw, alias_tok)
+                        && matches!(&as_kw.kind, TokenKind::Ident(k) if k == "as") =>
+                {
+                    match &alias_tok.kind {
+                        TokenKind::Ident(a) if valid_ident(a) => (Some(name_tok), Some(a.clone())),
+                        _ => {
+                            problems.push(at(span, "invalid name after `as`"));
+                            (None, None)
+                        }
+                    }
+                }
+                _ => {
+                    problems.push(at(
+                        span,
+                        "a use declaration is written `use name` or `use name as short`",
+                    ));
+                    (None, None)
+                }
+            };
+            if let Some(name_tok) = name_tok {
+                match &name_tok.kind {
                     TokenKind::Ident(module) if valid_ident(module) => {
+                        let taken = |n: &str| {
+                            uses.iter().any(|u| u.module == n)
+                                || aliases.iter().any(|(a, _)| a == n)
+                        };
                         if uses.iter().any(|u| u.module == *module) {
                             self.errors
                                 .push(at(span, &format!("duplicate `use {module}`")));
+                        } else if let Some(alias) = &alias
+                            && (taken(alias) || alias == module)
+                        {
+                            problems.push(at(
+                                span,
+                                &format!("`{alias}` already names a module in this file"),
+                            ));
+                        } else if taken(module) {
+                            problems.push(at(
+                                span,
+                                &format!("`{module}` already names a module in this file"),
+                            ));
                         } else {
                             uses.push(irq_ast::Use {
                                 module: module.clone(),
                                 line: line.number,
                             });
+                            if let Some(alias) = alias {
+                                aliases.push((alias, module.clone()));
+                            }
                         }
                     }
-                    _ => self.errors.push(at(span, "invalid module name in `use`")),
-                },
-                _ => self
-                    .errors
-                    .push(at(span, "a use declaration is written `use name`")),
+                    _ => problems.push(at(span, "invalid module name in `use`")),
+                }
             }
+            self.errors.extend(problems);
             self.pos += 1;
         }
 
@@ -442,6 +486,9 @@ impl<'t> Parser<'_, 't> {
             functions,
             tests,
         };
+        for (line, message) in crate::aliases::resolve(&mut module, &aliases) {
+            self.errors.push(at_line(line, &message, self.src));
+        }
         for (line, message) in crate::consts::resolve(&mut module, &consts) {
             self.errors.push(at_line(line, &message, self.src));
         }

@@ -1,6 +1,6 @@
 mod app
 use geo
-use math
+use math as m
 
 pub fn route_length(xs: list<i64>, ys: list<i64>) -> i64 | err(Overflow, OutOfBounds)
   requires: len(xs) == len(ys)
@@ -10,7 +10,7 @@ pub fn route_length(xs: list<i64>, ys: list<i64>) -> i64 | err(Overflow, OutOfBo
     let mut i: u64 = 0
     while i < len(xs):
       let next: geo.Point = geo.Point(x: get(xs, i), y: try get(ys, i))
-      total = try math.safe_add(total, geo.manhattan(here, next))
+      total = try m.safe_add(total, geo.manhattan(here, next))
       here = next
       i = i + 1
     return ok(total)
@@ -34,4 +34,4 @@ pub fn origin_visits(xs: list<i64>, ys: list<i64>) -> u64 | err(OutOfBounds)
     while i < len(xs):
       points = push(points, geo.Point(x: get(xs, i), y: try get(ys, i)))
       i = i + 1
-    return ok(math.count_equal(points, geo.origin()))
+    return ok(m.count_equal(points, geo.origin()))

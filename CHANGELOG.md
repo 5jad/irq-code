@@ -5,6 +5,9 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **`use geometry as geo`** gives a module a shorter name in one file: `geo.area(...)`,
+  `geo.Point`. That file writes it only as `geo.`, and no local may be named `geo`
+  ([guide](docs/guide.md#15-modules-and-projects)).
 - **`match` gives a value.** `let x: T = match e:`, `x = match e:` and `return match e:` take
   one value per arm, written `Pattern: value` on one line, with the arms and order of the
   `match` statement ([guide](docs/guide.md#a-match-that-gives-a-value)).

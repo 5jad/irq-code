@@ -40,6 +40,33 @@ fn constant(e: &Expression) -> bool {
         .any(|n| matches!(n, Expression::Call { callee, .. } if callee.contains("__const_")))
 }
 
+/// `text` with each `alias.` of the file's `use module as alias` lines written
+/// `module.`, as the parser does for the whole file.
+fn unaliased(source: &str, text: &str) -> String {
+    let mut out = text.to_owned();
+    for line in source.lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        if let ["use", module, "as", alias] = words.as_slice() {
+            let mut rewritten = String::new();
+            let mut rest = out.as_str();
+            let pattern = format!("{alias}.");
+            while let Some(at) = rest.find(&pattern) {
+                let before = rest[..at].chars().last();
+                rewritten.push_str(&rest[..at]);
+                if before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.') {
+                    rewritten.push_str(&pattern);
+                } else {
+                    rewritten.push_str(&format!("{module}."));
+                }
+                rest = &rest[at + pattern.len()..];
+            }
+            rewritten.push_str(rest);
+            out = rewritten;
+        }
+    }
+    out
+}
+
 fn check<'a>(
     source: &str,
     stmts: impl IntoIterator<Item = &'a Stmt>,
@@ -62,7 +89,7 @@ fn check<'a>(
                 // A constant's text is its name; the rest must parse back to the node.
                 if constant(node) {
                     *counted += 1;
-                } else if let Ok(parsed) = irq_parser::parse_expression(text) {
+                } else if let Ok(parsed) = irq_parser::parse_expression(&unaliased(source, text)) {
                     assert_eq!(&parsed, *node, "{}:{}: `{text}`", file.display(), stmt.line);
                     *counted += 1;
                 }

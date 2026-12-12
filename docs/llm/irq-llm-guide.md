@@ -51,6 +51,7 @@ A call whose result is `()` may stand alone as a statement: `try write_text(d, "
 ```
 mod app
 use geo                  # right after `mod`; one module per line
+use geometry as gm       # optional short name: write `gm.area(...)`, never `geometry.`
 
 fn f() -> i64
   body:

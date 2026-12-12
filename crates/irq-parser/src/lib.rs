@@ -442,6 +442,7 @@ impl ExprParser<'_> {
     }
 }
 
+mod aliases;
 mod consts;
 mod format;
 #[cfg(test)]

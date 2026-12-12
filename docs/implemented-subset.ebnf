@@ -3,7 +3,8 @@
 هذه القواعد تصف **ما يقبله المترجم الحالي فعلياً**. المرجع المعياري هو [`irq-0.1-language-spec.md`](irq-0.1-language-spec.md) مع تعديلات [`irq-0.2-changes.md`](irq-0.2-changes.md) (تشمل §8 إلى §10 الخاصة بـ0.3 إلى 0.5). نسخة GBNF قابلة للاستخدام في constrained decoding في `docs/llm/irq.gbnf`، ومولّدة ومختبرة بـ`tools/`..
 
 ```ebnf
-module        = "mod", SP, identifier, NL, { "use", SP, identifier, NL }, item, { NL, item } ;
+module        = "mod", SP, identifier, NL, { "use", SP, identifier, [ SP, "as", SP, identifier ], NL }, item, { NL, item } ;
+                (* `use m as a`: the module is written `a.` in this file, and only so *)
 item          = function | struct_decl | enum_decl | test_decl ;
 test_decl     = "test", SP, string, NL, [ indent(2), "db: fresh", NL ], indent(2), "body:", NL, block(4) ;   (* assert(...) only here *)
 struct_decl   = [ "pub", SP ], "struct", SP, identifier, NL, field, { NL, field } ;

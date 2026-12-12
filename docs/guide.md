@@ -1335,6 +1335,9 @@ fn f() -> i64
 
 - `use m` makes `m.f(...)`, `m.S`, `m.S(...)`, `m.E` and its variants `m.Variant` /
   `m.Variant(...)` available. In a `match`, arms name variants without the module.
+- `use geometry as geo` gives the module a shorter name in this file: `geo.area(...)`,
+  `geo.Point`. The file then writes it only as `geo.`, and no local, parameter or loop
+  variable may be named `geo`. Errors and other files still name it `geometry`.
 - Only `pub fn`, `pub struct` and `pub enum` are visible from other modules.
 - Import cycles (`a` uses `b` uses `a`) are rejected.
 - Module names must be unique in a project.
