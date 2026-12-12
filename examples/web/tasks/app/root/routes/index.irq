@@ -13,7 +13,7 @@ pub fn get(query: Query) -> Html
         if failed:
           parts = push(parts, pages.notice("Wrong email or password."))
       none:
-        parts = parts
+        pass
     let email: Html = element("input", {"type": "email", "name": "email", "required": "", "autocomplete": "username"}, [])
     let password: Html = element("input", {"type": "password", "name": "password", "required": "", "autocomplete": "current-password"}, [])
     let send: Html = element("button", {"type": "submit"}, [text("Sign in")])

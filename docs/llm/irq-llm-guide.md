@@ -256,7 +256,10 @@ match fallible_call(args):  # both arms REQUIRED, ok first
   ok(value):
     ...
   err(error):
-    ...
+    pass                    # `pass`: the whole body of an arm that does nothing
+let label: str = match s:   # a match as a value: one `Pattern: value` line per arm
+  Active: "active"          # also `x = match e:` and `return match e:`
+  Banned(b): b.reason       # same arms and order as the match statement
 ```
 - `continue` skips to the next iteration; like `break` it is the last statement of its block.
 - `return` must be the last statement of its block. Every path must end in `return`.

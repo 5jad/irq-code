@@ -138,6 +138,7 @@ impl Resolver<'_> {
                     self.bind(name, line, problems);
                     self.expression(value);
                 }
+                Statement::Declare { name, .. } => self.bind(name, line, problems),
                 Statement::Assign { value, .. }
                 | Statement::Return(value)
                 | Statement::SetField { value, .. }

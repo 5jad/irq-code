@@ -23,7 +23,7 @@ pub fn get(query: Query, user: CurrentUser, db: Db) -> Html | err(DbError)
         if invalid:
           parts = push(parts, notice("A title is 1 to 200 characters."))
       none:
-        parts = parts
+        pass
     let title: Html = element("input", {"type": "text", "name": "title", "required": "", "maxlength": "200"}, [])
     parts = push(parts, element("form", {"method": "post", "action": "/pages/tasks"}, [title, element("button", {"type": "submit"}, [text("Add")])]))
     parts = push(parts, element("ul", {"id": "tasks"}, items))

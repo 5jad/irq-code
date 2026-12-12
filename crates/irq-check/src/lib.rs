@@ -418,7 +418,9 @@ fn check_module(module: &Module, imports: &[Interface]) -> Result<(), Vec<CheckE
 fn let_lines(body: &[Stmt], out: &mut HashMap<String, Vec<usize>>) {
     for stmt in body {
         match &stmt.kind {
-            Statement::Let { name, .. } => out.entry(name.clone()).or_default().push(stmt.line),
+            Statement::Let { name, .. } | Statement::Declare { name, .. } => {
+                out.entry(name.clone()).or_default().push(stmt.line)
+            }
             Statement::If {
                 then_body,
                 else_body,
@@ -1127,6 +1129,13 @@ fn check_block(
         }
         let returns = check_statement(stmt, is_last, f, &mut env, ctx, in_loop, errors);
         kill_facts(ctx, std::slice::from_ref(stmt));
+        // After the `match` of `let x: T = match e:`, `x` is as mutable as declared.
+        if index > 0
+            && let Statement::Declare { name, mutable, .. } = &body[index - 1].kind
+            && let Some(binding) = env.get_mut(name)
+        {
+            binding.1 = *mutable;
+        }
         // Nested blocks label their own errors first; the rest belong to this statement.
         for error in &mut errors[first_new_error..] {
             if error.line.is_none() {
@@ -1201,6 +1210,35 @@ fn check_statement(
                 // Keep the declared binding after an initializer error to avoid
                 // cascading `unknown name` diagnostics.
                 env.insert(name.clone(), (ty.clone(), *mutable));
+            }
+            // `let x: T = match e:`: `x` is assignable while the `match` that
+            // follows gives it its value (see `check_block`).
+            Statement::Declare { name, ty, .. } => {
+                if !supported_type(ty, ctx) {
+                    errors.push(err(
+                        codes::TYPE_UNSUPPORTED,
+                        f,
+                        unsupported_type("local", ty, ctx),
+                    ));
+                    return false;
+                }
+                if env.contains_key(name) {
+                    errors.push(err(
+                        codes::TYPE_DUPLICATE_BINDING,
+                        f,
+                        format!("name `{name}` is already defined in this function"),
+                    ));
+                    return false;
+                }
+                if ctx.variants.contains_key(name) {
+                    errors.push(err(
+                        codes::TYPE_DUPLICATE_BINDING,
+                        f,
+                        format!("`{name}` is an enum variant; choose another name"),
+                    ));
+                    return false;
+                }
+                env.insert(name.clone(), (ty.clone(), true));
             }
             Statement::SetField { name, path, value } => match env.get(name) {
                 None => errors.push(err(

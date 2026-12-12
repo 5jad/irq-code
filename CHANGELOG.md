@@ -5,6 +5,11 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **`match` gives a value.** `let x: T = match e:`, `x = match e:` and `return match e:` take
+  one value per arm, written `Pattern: value` on one line, with the arms and order of the
+  `match` statement ([guide](docs/guide.md#a-match-that-gives-a-value)).
+- **`pass`** is the whole body of a `match` arm that does nothing. The `x = x` lines in the
+  examples and references are gone.
 - **`for i in range(a, b):`** counts from `a` up to `b` (excluded) without building a list.
   Both ends have one integer type; `range` is allowed only there. With
   `range(a, len(xs))`, `get(xs, i)` and `set(xs, i, v)` need no `try` while the body does not

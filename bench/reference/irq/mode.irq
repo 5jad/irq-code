@@ -20,5 +20,5 @@ pub fn mode(xs: list<i32>) -> i32 | err(EmptyList)
             best = x
             best_count = n
         none:
-          best_count = best_count
+          pass
     return ok(best)

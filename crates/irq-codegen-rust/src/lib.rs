@@ -1501,6 +1501,16 @@ fn emit_block(body: &[Statement], depth: usize, out: &mut String) -> Result<(), 
                 )
                 .unwrap();
             }
+            // Rust checks that the `match` after it assigns it on every path.
+            Statement::Declare { name, mutable, ty } => {
+                writeln!(
+                    out,
+                    "{pad}let {}__irq_{name}: {};",
+                    if *mutable { "mut " } else { "" },
+                    rust_type(ty)
+                )
+                .unwrap();
+            }
             Statement::Assign { name, value } => match emit_in_place_update(name, value)? {
                 Some(update) => writeln!(out, "{pad}{update}").unwrap(),
                 None => writeln!(out, "{pad}__irq_{name} = {};", emit_expr(value)?).unwrap(),

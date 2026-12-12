@@ -543,6 +543,54 @@ pub fn position_of(xs: list<i64>, target: i64) -> i64
 [§14](#14-structs-and-enums)), and on an `opt<T>` (arms `some(v):` and `none:`,
 [§4](#optional-values-optt)).
 
+An arm that does nothing is the one line `pass`:
+
+```text
+match index_of(email, "@"):
+  some(at):
+    parts = push(parts, slice(email, 0, at))
+  none:
+    pass
+```
+
+#### A `match` that gives a value
+
+`let x: T = match e:`, `x = match e:` and `return match e:` take one value from each arm,
+written `Pattern: value` on one line:
+
+```irq
+mod labels
+
+pub enum Status
+  Active
+  Banned(reason: str)
+
+fn half(n: i64) -> i64 | err(Odd)
+  body:
+    if n % 2 != 0:
+      return err(Odd)
+    return ok(n / 2)
+
+pub fn label(s: Status) -> str
+  body:
+    let text: str = match s:
+      Active: "active"
+      Banned(b): "banned: " + b.reason
+    return text
+
+pub fn halve_or_keep(n: i64) -> i64
+  body:
+    return match half(n):
+      ok(h): h
+      err(e): n
+```
+
+- The arms follow the rules of the `match` statement: every variant in declaration order,
+  `some` then `none`, `ok` then `err`. Each value has the type of the target.
+- An arm is one line. When an arm needs statements, use the `match` statement.
+- With `let`, the name has no value until the `match` ends, so no arm may read it. It is as
+  mutable as declared: `let x` cannot be assigned afterwards, `let mut x` can.
+
 ---
 
 ## 9. Functions
@@ -1028,7 +1076,7 @@ pub fn initials(name: str) -> str
           ok(c):
             out = out + c
           err(e):
-            out = out
+            pass
     return out
 
 pub fn sum_csv(line: str) -> i64 | err(InvalidNumber, Overflow)

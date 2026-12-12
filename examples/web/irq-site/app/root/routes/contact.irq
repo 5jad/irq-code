@@ -21,12 +21,12 @@ pub fn get(query: Query) -> Html
         if sent:
           parts = push(parts, shared.notice("ok", "وصلت رسالتك، شكراً لك. سنتواصل معك قريباً."))
       none:
-        parts = parts
+        pass
     match query.error:
       some(field):
         parts = push(parts, shared.notice("error", messages.problem(field)))
       none:
-        parts = parts
+        pass
     let name: Html = element("label", {}, [text("الاسم"), element("input", {"type": "text", "name": "name", "required": "", "maxlength": "100", "autocomplete": "name"}, [])])
     let email: Html = element("label", {}, [text("البريد الإلكتروني"), element("input", {"type": "email", "name": "email", "required": "", "dir": "ltr", "autocomplete": "email"}, [])])
     let phone: Html = element("label", {}, [text("الهاتف (اختياري)"), element("input", {"type": "tel", "name": "phone", "maxlength": "30", "dir": "ltr", "autocomplete": "tel"}, [])])

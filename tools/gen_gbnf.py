@@ -72,10 +72,18 @@ def generate() -> str:
                 f'{ind(n)} "if" sp expr ws ":" eol block-{inner} (gap {ind(n)} "else if" sp expr ws ":" eol block-{inner})* (gap {ind(n)} "else:" eol block-{inner})?',
                 f'{ind(n)} "while" sp expr ws ":" eol block-{inner}',
                 f'{ind(n)} "for" sp ident sp "in" sp expr ws ":" eol block-{inner}',
-                f'{ind(n)} "match" sp expr ws ":" eol gap {ind(inner)} "ok(" ident "):" eol block-{arm} gap {ind(inner)} "err(" ident "):" eol block-{arm}',
-                f'{ind(n)} "match" sp expr ws ":" eol (gap {ind(inner)} ident ("(" ident ")")? ":" eol block-{arm})+',
+                f'{ind(n)} "match" sp expr ws ":" eol gap {ind(inner)} "ok(" ident "):" eol arm-{arm} gap {ind(inner)} "err(" ident "):" eol arm-{arm}',
+                f'{ind(n)} "match" sp expr ws ":" eol (gap {ind(inner)} ident ("(" ident ")")? ":" eol arm-{arm})+',
             ]
+        if n + 2 <= last:
+            inner = n + 2
+            # A `match` as a value: one `Pattern: value` line per arm.
+            alternatives.append(
+                f'{ind(n)} ("let" sp ("mut" sp)? ident ws ":" ws type ws "=" ws | ident ws "=" ws | "return" sp) "match" sp expr ws ":" eol (gap {ind(inner)} ident ("(" ident ")")? ":" sp expr eol)+'
+            )
         add(f"stmt-{n} ::= " + " | ".join(alternatives))
+        # A `match` arm's body: a block, or `pass` for an arm that does nothing.
+        add(f'arm-{n} ::= gap {ind(n)} "pass" eol | block-{n}')
 
     add('expr ::= and-expr (sp "or" sp and-expr)*')
     add('and-expr ::= cmp-expr (sp "and" sp cmp-expr)*')

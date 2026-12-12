@@ -174,7 +174,7 @@ pub fn calls_in(body: &[Stmt]) -> Vec<(String, usize)> {
                     expr(scrutinee, line, out);
                     arms.iter().for_each(|a| block(&a.body, out));
                 }
-                Statement::Break | Statement::Continue => {}
+                Statement::Break | Statement::Continue | Statement::Declare { .. } => {}
             }
         }
     }
@@ -420,7 +420,7 @@ impl Statement {
             Statement::Match { scrutinee, .. } | Statement::MatchEnum { scrutinee, .. } => {
                 Some(scrutinee)
             }
-            Statement::Break | Statement::Continue => None,
+            Statement::Break | Statement::Continue | Statement::Declare { .. } => None,
         }
     }
 }
@@ -484,6 +484,14 @@ pub enum Statement {
     Assign {
         name: String,
         value: Expression,
+    },
+    /// `name` without a value yet: the first half of `let name: T = match e:`.
+    /// The parser puts the `match` right after it, and each of its arms assigns
+    /// `name` once (no arm reads it), so it has a value when the `match` ends.
+    Declare {
+        name: String,
+        mutable: bool,
+        ty: String,
     },
     Return(Expression),
     /// `name.a.b = value` on a `let mut` struct binding.

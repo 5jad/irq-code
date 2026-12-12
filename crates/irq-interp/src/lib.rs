@@ -415,7 +415,7 @@ impl<'m, 'h> Machine<'m, 'h> {
         let mut flow = Flow::Normal;
         for stmt in body {
             self.tick()?;
-            if let Statement::Let { name, .. } = stmt {
+            if let Statement::Let { name, .. } | Statement::Declare { name, .. } = stmt {
                 declared.push(name);
             }
             flow = self.statement(stmt, env)?;
@@ -451,6 +451,10 @@ impl<'m, 'h> Machine<'m, 'h> {
             Statement::Let { name, value, .. } | Statement::Assign { name, value } => {
                 let v = eval!(value);
                 env.insert(name.clone(), v);
+            }
+            // Every arm of the `match` that follows assigns it.
+            Statement::Declare { name, .. } => {
+                env.insert(name.clone(), Value::Unit);
             }
             Statement::SetField { name, path, value } => {
                 let v = eval!(value);

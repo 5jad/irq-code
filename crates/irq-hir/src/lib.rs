@@ -248,6 +248,13 @@ pub enum Statement {
         ty: Type,
         value: Expression,
     },
+    /// A local without a value yet, given one by each arm of the `match` that
+    /// follows it (`let x: T = match e:`).
+    Declare {
+        name: String,
+        mutable: bool,
+        ty: Type,
+    },
     Assign {
         name: String,
         value: Expression,
@@ -677,6 +684,15 @@ fn lower_block(
                     binding: binding.clone(),
                     body: lower_block(body, &mut loop_locals, signatures, return_type)?,
                     iterable,
+                })
+            }
+            ast::Statement::Declare { name, mutable, ty } => {
+                let ty = Type::parse(ty)?;
+                locals.insert(name.clone(), (ty.clone(), *mutable));
+                Ok(Statement::Declare {
+                    name: name.clone(),
+                    mutable: *mutable,
+                    ty,
                 })
             }
             ast::Statement::Let {
@@ -1532,7 +1548,10 @@ pub fn visit_expressions<'f>(function: &'f Function, visit: &mut dyn FnMut(&'f E
                 | Statement::ReturnOk(value)
                 | Statement::Expr(value)
                 | Statement::ReturnErr(ErrorValue::Tag(_, Some(value))) => expr(value, visit),
-                Statement::ReturnErr(_) | Statement::Break | Statement::Continue => {}
+                Statement::ReturnErr(_)
+                | Statement::Break
+                | Statement::Continue
+                | Statement::Declare { .. } => {}
                 Statement::Match {
                     scrutinee,
                     ok_body,
@@ -1635,7 +1654,10 @@ pub fn callees(function: &Function) -> Vec<String> {
                 | Statement::ReturnOk(value)
                 | Statement::Expr(value)
                 | Statement::ReturnErr(ErrorValue::Tag(_, Some(value))) => expr(value, out),
-                Statement::ReturnErr(_) | Statement::Break | Statement::Continue => {}
+                Statement::ReturnErr(_)
+                | Statement::Break
+                | Statement::Continue
+                | Statement::Declare { .. } => {}
                 Statement::Match {
                     scrutinee,
                     ok_body,

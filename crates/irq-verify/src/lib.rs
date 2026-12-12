@@ -357,6 +357,10 @@ impl Cx<'_> {
                 state.env.insert(name.clone(), var);
                 Ok(vec![state])
             }
+            Statement::Declare { name, ty, .. } => {
+                state.types.insert(name.clone(), ty.clone());
+                Ok(vec![state])
+            }
             Statement::Return(value) | Statement::ReturnOk(value) => {
                 let term = self.expr(value, &mut state)?;
                 if let Some(ensures) = &f.ensures {
