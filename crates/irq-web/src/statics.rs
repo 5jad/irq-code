@@ -126,12 +126,34 @@ fn walk(
                 .extension()
                 .map(|e| e.to_string_lossy().to_ascii_lowercase())
                 .unwrap_or_default();
-            let Some(content_type) = content_type(&extension) else {
+            // An error page: `static/errors/404.html`, shown to a browser
+            // for that status (see `__rt_error_page`). No other HTML: pages
+            // come from routes.
+            let error_page = extension == "html"
+                && relative == Path::new("static/errors")
+                && name
+                    .strip_suffix(".html")
+                    .and_then(|s| s.parse::<u16>().ok())
+                    .is_some_and(|status| (400..600).contains(&status));
+            if extension == "html" && !error_page {
+                problems.push(WebDiagnostic::web(
+                    Some(path),
+                    None,
+                    "an .html file in static/ is an error page, static/errors/<status>.html with a status from 400 to 599; other pages are routes".into(),
+                ));
+                continue;
+            }
+            let content_type = if error_page {
+                Some("text/html; charset=utf-8")
+            } else {
+                content_type(&extension)
+            };
+            let Some(content_type) = content_type else {
                 problems.push(WebDiagnostic::web(
                     Some(path),
                     None,
                     format!(
-                        "`.{extension}` is not a static file type; the types are css, js, mjs, png, jpg, jpeg, gif, webp, avif, svg, ico, woff2, woff, txt and pdf"
+                        "`.{extension}` is not a static file type; the types are css, js, mjs, png, jpg, jpeg, gif, webp, avif, svg, ico, woff2, woff, txt and pdf (and static/errors/<status>.html)"
                     ),
                 ));
                 continue;

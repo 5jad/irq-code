@@ -16,7 +16,7 @@ pub fn get(db: Db) -> Html | err(DbError)
           who = push(who, element("br", {}, []))
           who = push(who, element("span", {"dir": "ltr"}, [text(p)]))
         none:
-          who = who
+          pass
       let mut state: Html = element("span", {"class": "done"}, [text("تم الرد")])
       if not m.handled:
         let button: Html = element("button", {"type": "submit", "class": "button"}, [text("تم الرد")])

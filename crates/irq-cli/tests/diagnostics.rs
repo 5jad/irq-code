@@ -1644,3 +1644,90 @@ fn an_error_can_be_matched_by_name() {
             .contains("in declaration order: TooSmall, TooBig")
     );
 }
+
+/// `use m as a`: the file writes the module `a.` only, every other stage sees `m`,
+/// and a local named `a` or a `m.` reference is an error.
+#[test]
+fn use_as_gives_a_module_a_short_name_in_one_file() {
+    let dir = std::env::temp_dir().join(format!("irq-alias-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("irq.toml"),
+        "[package]\nname = \"alias\"\nsources = [\"src/app.irq\", \"src/geometry.irq\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/geometry.irq"),
+        "mod geometry\n\npub struct Point\n  x: i64\n  y: i64\n\npub enum Shape\n  Dot\n  Box(w: i64)\n\npub fn area(s: Shape) -> i64\n  body:\n    match s:\n      Dot:\n        return 0\n      Box(b):\n        return b.w * b.w\n",
+    )
+    .unwrap();
+    let app = |body: &str| {
+        std::fs::write(
+            dir.join("src/app.irq"),
+            format!("mod app\nuse geometry as geo\n\n{body}"),
+        )
+        .unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_irq"))
+            .args(["run-project"])
+            .arg(&dir)
+            .args(["app", "f"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let ok = app(
+        "pub fn f() -> i64\n  body:\n    let p: geo.Point = geo.Point(x: 2, y: 3)\n    let shapes: list<geo.Shape> = [geo.Box(w: p.y), geo.Dot]\n    let mut total: i64 = 0\n    for s in shapes:\n      total = total + geo.area(s)\n    return total + p.x\n",
+    );
+    assert!(ok.contains("\"value\":11"), "{ok}");
+    let full = app("pub fn f() -> i64\n  body:\n    return geometry.area(geometry.Dot)\n");
+    assert!(
+        full.contains("`geometry` is imported as `geo` in this file; write `geo.area`"),
+        "{full}"
+    );
+    let local = app("pub fn f() -> i64\n  body:\n    let geo: i64 = 1\n    return geo\n");
+    assert!(
+        local.contains("`geo` names the module `geometry`"),
+        "{local}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fix_rewrites_habits_of_other_languages() {
+    let dir = std::env::temp_dir().join(format!("irq-habits-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("habits.irq");
+    std::fs::write(
+        &path,
+        "mod habits\n\npub fn f(n: int, flag: boolean) -> i64:\n  body:\n    let mut total: int = 0\n    let done: Bool = False\n    for i in 0..n:\n      if flag && !done:\n        total += i\n      elif n > 3 || done == True:\n        total -= 1\n    return total\n",
+    )
+    .unwrap();
+
+    // Each diagnostic carries its fix, parse errors as well as type errors.
+    let check = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .arg("check")
+        .arg(&path)
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&check.stdout).unwrap();
+    assert_eq!(report["diagnostics"][0]["fixes"][0]["find"], "!done");
+    assert_eq!(report["diagnostics"][0]["fixes"][0]["replace"], "not done");
+
+    let fixed = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .arg("fix")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(
+        fixed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fixed.stderr)
+    );
+    let source = String::from_utf8(fixed.stdout).unwrap();
+    assert_eq!(
+        source,
+        "mod habits\n\npub fn f(n: i64, flag: bool) -> i64\n  body:\n    let mut total: i64 = 0\n    let done: bool = false\n    for i in range(0, n):\n      if flag and not done:\n        total = total + i\n      else if n > 3 or done == true:\n        total = total - 1\n    return total\n"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

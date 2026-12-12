@@ -80,10 +80,27 @@ fn launch(mut command: Command) -> Server {
     Server { child, port }
 }
 
+/// The request with `Connection: close` after its first line, unless it names
+/// a `Connection` already: the helpers read the answer to the end of the stream,
+/// and an HTTP/1.1 connection otherwise stays open (keep-alive).
+fn closing(request: &[u8]) -> Vec<u8> {
+    let text = String::from_utf8_lossy(request).to_ascii_lowercase();
+    let head = text.split("\r\n\r\n").next().unwrap_or("");
+    match request.windows(2).position(|w| w == b"\r\n") {
+        Some(at) if !head.contains("\r\nconnection:") => {
+            let mut out = request[..at + 2].to_vec();
+            out.extend_from_slice(b"Connection: close\r\n");
+            out.extend_from_slice(&request[at + 2..]);
+            out
+        }
+        _ => request.to_vec(),
+    }
+}
+
 /// Sends raw bytes; returns (status, headers, body).
 fn raw(port: u16, request: &[u8]) -> (u16, String, String) {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    stream.write_all(request).unwrap();
+    stream.write_all(&closing(request)).unwrap();
     let mut response = String::new();
     stream.read_to_string(&mut response).unwrap();
     let (head, body) = response.split_once("\r\n\r\n").unwrap_or((&response, ""));
@@ -1273,6 +1290,68 @@ fn public_writes_are_rate_limited_per_client() {
     let _ = std::fs::remove_dir_all(&app);
 }
 
+/// One connection carries several requests (HTTP/1.1 keep-alive), including
+/// requests sent back to back before any answer; `Connection: close` and
+/// HTTP/1.0 close it after the answer.
+#[test]
+fn connections_stay_open_for_more_requests() {
+    let dir = temp_dir("keepalive");
+    let binary = dir.join(format!("shop{}", std::env::consts::EXE_SUFFIX));
+    let built = irq()
+        .args(["web", "build"])
+        .arg(shop())
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(built.status.success());
+    let built = start(&binary);
+    let dev = start_dev(&shop());
+    for port in [built.port, dev.port] {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
+        // One request, its whole answer by Content-Length, then the next.
+        stream.write_all(b"GET /health HTTP/1.1\r\n\r\n").unwrap();
+        let mut got = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let first = loop {
+            let n = stream.read(&mut chunk).unwrap();
+            assert!(n > 0, "closed after one request");
+            got.extend_from_slice(&chunk[..n]);
+            let text = String::from_utf8_lossy(&got).into_owned();
+            if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                let length: usize = header(head, "Content-Length").unwrap().parse().unwrap();
+                if body.len() >= length {
+                    break head.to_owned();
+                }
+            }
+        };
+        assert!(first.starts_with("HTTP/1.1 200"), "{first}");
+        assert_eq!(header(&first, "Connection"), Some("keep-alive"));
+        // Two more, sent together; the last asks to close.
+        let quote = "POST /orders/quote HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}";
+        stream
+            .write_all(
+                format!("{quote}GET /health HTTP/1.1\r\nConnection: close\r\n\r\n").as_bytes(),
+            )
+            .unwrap();
+        let mut rest = String::new();
+        stream.read_to_string(&mut rest).unwrap();
+        assert_eq!(rest.matches("HTTP/1.1 ").count(), 2, "{rest}");
+        assert!(rest.contains("Connection: close"), "{rest}");
+        assert!(rest.trim_end().ends_with('}'), "{rest}");
+        // HTTP/1.0 closes unless it asks.
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream.write_all(b"GET /health HTTP/1.0\r\n\r\n").unwrap();
+        let mut once = String::new();
+        stream.read_to_string(&mut once).unwrap();
+        assert_eq!(header(&once, "Connection"), Some("close"), "{once}");
+    }
+    drop((built, dev));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A tiny upstream service: answers every request with `{"echo":<body>}` (or
 /// `{"rate":3}` without a body), and 500 for `/broken`.
 fn upstream() -> u16 {
@@ -1992,7 +2071,7 @@ fn dev_server_takes_its_database_file_from_db() {
 /// Sends `request` and returns (status, head, body bytes).
 fn raw_bytes(port: u16, request: &str) -> (u16, String, Vec<u8>) {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    stream.write_all(request.as_bytes()).unwrap();
+    stream.write_all(&closing(request.as_bytes())).unwrap();
     let mut response = Vec::new();
     stream.read_to_end(&mut response).unwrap();
     let at = response
@@ -2145,6 +2224,66 @@ fn static_files_and_styled_pages_are_served_alike_by_both_servers() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A browser that opens a URL (`Accept: text/html`) gets an error as a page:
+/// `static/errors/<status>.html` when the app has one, else a short page of the
+/// server's own; API clients still get JSON. `/favicon.ico` and `/robots.txt`
+/// are the files of `static/`. Both servers answer alike.
+#[test]
+fn browsers_get_error_pages_and_root_files_from_static() {
+    let dir = temp_dir("errorpages");
+    let app = dir.join("app");
+    copy_tree(&shop(), &app);
+    std::fs::create_dir_all(app.join("static/errors")).unwrap();
+    std::fs::write(app.join("static/site.css"), "body {}\n").unwrap();
+    std::fs::write(app.join("static/favicon.ico"), [0u8, 0, 1, 0]).unwrap();
+    let missing = "<!doctype html><title>Lost</title><p>No such page</p>\n";
+    std::fs::write(app.join("static/errors/404.html"), missing).unwrap();
+    let binary = dir.join(format!("shop{}", std::env::consts::EXE_SUFFIX));
+    let built = irq()
+        .args(["web", "build"])
+        .arg(&app)
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&built.stdout),
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let built = start(&binary);
+    let dev = start_dev(&app);
+    for port in [built.port, dev.port] {
+        let browser = "Accept: text/html,application/xhtml+xml,*/*;q=0.8\r\n";
+        let (status, head, body) = raw_bytes(port, &format!("GET /nope HTTP/1.1\r\n{browser}\r\n"));
+        assert_eq!(status, 404, "{head}");
+        assert_eq!(
+            header(&head, "Content-Type"),
+            Some("text/html; charset=utf-8")
+        );
+        assert_eq!(String::from_utf8_lossy(&body), missing);
+        // An API client asks for no HTML: the same error is JSON.
+        let (status, head, body) = raw_bytes(port, "GET /nope HTTP/1.1\r\n\r\n");
+        assert_eq!(status, 404, "{head}");
+        assert_eq!(body, b"{\"error\":\"NotFound\"}");
+        // No page for 405: the server's own, styled by site.css; `Allow` stays.
+        let (status, head, body) =
+            raw_bytes(port, &format!("DELETE /health HTTP/1.1\r\n{browser}\r\n"));
+        let body = String::from_utf8_lossy(&body);
+        assert_eq!(status, 405, "{head}");
+        assert!(header(&head, "Allow").is_some(), "{head}");
+        assert!(body.contains("<h1>405</h1>"), "{body}");
+        assert!(body.contains("/static/site.css"), "{body}");
+        let (status, head, body) = raw_bytes(port, "GET /favicon.ico HTTP/1.1\r\n\r\n");
+        assert_eq!(status, 200, "{head}");
+        assert_eq!(header(&head, "Content-Type"), Some("image/x-icon"));
+        assert_eq!(body, [0u8, 0, 1, 0]);
+        assert_eq!(raw_bytes(port, "GET /robots.txt HTTP/1.1\r\n\r\n").0, 404);
+    }
+    drop((built, dev));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn static_files_and_their_links_are_checked() {
     let page = |path: &str| {
@@ -2172,6 +2311,27 @@ fn static_files_and_their_links_are_checked() {
             ("app/items/routes/index.irq", GET_OK),
         ],
         "does not start with `.`",
+    );
+    assert_rejects(
+        &[
+            ("static/about.html", "<p>hi</p>"),
+            ("app/items/routes/index.irq", GET_OK),
+        ],
+        "other pages are routes",
+    );
+    assert_rejects(
+        &[
+            ("static/errors/200.html", "<p>ok</p>"),
+            ("app/items/routes/index.irq", GET_OK),
+        ],
+        "other pages are routes",
+    );
+    assert!(
+        check(&[
+            ("static/errors/500.html", "<p>sorry</p>"),
+            ("app/items/routes/index.irq", GET_OK),
+        ])
+        .is_empty()
     );
     assert_rejects(
         &[("app/items/routes/index.irq", &page("/static/missing.css"))],
@@ -2248,7 +2408,7 @@ fn multipart(
 
 fn send_bytes(port: u16, request: &[u8]) -> (u16, String, Vec<u8>) {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    stream.write_all(request).unwrap();
+    stream.write_all(&closing(request)).unwrap();
     let mut response = Vec::new();
     stream.read_to_end(&mut response).unwrap();
     let at = response

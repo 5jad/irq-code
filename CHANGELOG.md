@@ -5,6 +5,39 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **Closures for lists.** `filter(xs, x => cond)`, `map(xs, x => value)`, `any`, `every`,
+  `first_where` and `sort_by` take a closure `x => expression` as their last argument;
+  `sum(xs)` adds a list. A closure reads the locals around it, changes none and cannot use
+  `try`; its effects belong to its function. `sum`, `filter`, `map`, `any`, `every`,
+  `first_where` and `sort_by` are now built-in names
+  ([guide](docs/guide.md#closures-filter-map-any-every-first_where-sort_by)).
+
+## 0.10.0 — 2026-12-12
+
+- **`irq fix` knows habits of other languages:** `&&`, `||`, `!x`, `+=`, `elif`,
+  `True`/`None`/`null`, `String`/`int`/`usize`, `for i in a..b:` and `fn f() -> T:` each
+  get a diagnostic that says the IRQ spelling and a machine fix
+  ([guide](docs/guide.md#20-diagnostics)).
+- **`use geometry as geo`** gives a module a shorter name in one file: `geo.area(...)`,
+  `geo.Point`. That file writes it only as `geo.`, and no local may be named `geo`
+  ([guide](docs/guide.md#15-modules-and-projects)).
+- **`match` gives a value.** `let x: T = match e:`, `x = match e:` and `return match e:` take
+  one value per arm, written `Pattern: value` on one line, with the arms and order of the
+  `match` statement ([guide](docs/guide.md#a-match-that-gives-a-value)).
+- **`pass`** is the whole body of a `match` arm that does nothing. The `x = x` lines in the
+  examples and references are gone.
+- **`for i in range(a, b):`** counts from `a` up to `b` (excluded) without building a list.
+  Both ends have one integer type; `range` is allowed only there. With
+  `range(a, len(xs))`, `get(xs, i)` and `set(xs, i, v)` need no `try` while the body does not
+  shorten `xs` ([spec §3](docs/spec.md#3-الجمل), [guide](docs/guide.md#counting-for-i-in-rangea-b)).
+- **irq-web: keep-alive.** An HTTP/1.1 connection carries up to 100 requests, waiting at
+  most 5 seconds between them; near `max_connections` each answer closes its connection.
+  Each answer is one write with `TCP_NODELAY`. Locally `/health` went from about 10,000
+  to about 75,000 requests a second ([web.md](docs/web.md#what-the-server-enforces)).
+- **irq-web: error pages for browsers.** A request with `Accept: text/html` gets an error
+  as a page: `static/errors/<status>.html` when the app has one, else a short page of the
+  server's own. API clients still get JSON. `/favicon.ico` and `/robots.txt` are served
+  from `static/` ([web.md](docs/web.md#error-pages)).
 - **irq-web: a rate limit on public writes.** A route with `auth: none` that is not a GET
   (a login, a sign-up, a form) takes `public_writes_per_minute` requests a minute from each
   client (default 20), then answers 429 with `Retry-After`. Built servers only; `dev`

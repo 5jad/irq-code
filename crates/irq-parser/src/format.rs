@@ -114,6 +114,7 @@ fn is_binary(kind: &TokenKind) -> bool {
             | TokenKind::Ge
             | TokenKind::Eq
             | TokenKind::Arrow
+            | TokenKind::FatArrow
             | TokenKind::Pipe
     )
 }

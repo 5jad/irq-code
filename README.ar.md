@@ -8,7 +8,7 @@
 الخطأ الصامت.**
 
 [![CI](https://github.com/5jad/irq-code/actions/workflows/ci.yml/badge.svg)](https://github.com/5jad/irq-code/actions/workflows/ci.yml)
-![version](https://img.shields.io/badge/version-0.9.0-blue)
+![version](https://img.shields.io/badge/version-0.10.0-blue)
 ![rust](https://img.shields.io/badge/rust-1.88%2B-orange)
 ![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-lightgrey)
 

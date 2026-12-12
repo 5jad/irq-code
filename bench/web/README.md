@@ -43,6 +43,8 @@ npm ci --prefix bench/web/node
 # الحلول المرجعية تمر كلها (IRQ بـdev وبالخادم المبني)
 python3 bench/web/run.py --lang irq --solutions bench/web/reference/irq
 python3 bench/web/run.py --lang irq --built --solutions bench/web/reference/irq
+# (with --built, the runner builds a copy of each app with public_writes_per_minute = 10000:
+#  it is one client sending every case in a row, and FastAPI and Express have no limit)
 python3 bench/web/run.py --lang fastapi --solutions bench/web/reference/fastapi
 python3 bench/web/run.py --lang express --solutions bench/web/reference/express
 

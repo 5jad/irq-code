@@ -125,6 +125,11 @@ impl Resolver<'_> {
             if let Some(e) = stmt.kind.expression() {
                 let mut nodes = Vec::new();
                 irq_ast::post_order(e, &mut nodes);
+                for node in &nodes {
+                    if let Expression::Lambda { param, .. } = node {
+                        self.bind(param, line, problems);
+                    }
+                }
                 if nodes.len() == stmt.expressions.len() {
                     for index in (1..nodes.len()).rev() {
                         if self.qualified(nodes[index]) {
@@ -138,6 +143,7 @@ impl Resolver<'_> {
                     self.bind(name, line, problems);
                     self.expression(value);
                 }
+                Statement::Declare { name, .. } => self.bind(name, line, problems),
                 Statement::Assign { value, .. }
                 | Statement::Return(value)
                 | Statement::SetField { value, .. }
@@ -222,6 +228,12 @@ impl Resolver<'_> {
             | Expression::Some(value)
             | Expression::Err(_, Some(value))
             | Expression::Field { value, .. } => self.expression(value),
+            // A closure's parameter is a local: it may not take a constant's name.
+            Expression::Lambda { param, body } => {
+                if !self.names.contains(param) {
+                    self.expression(body);
+                }
+            }
             Expression::Binary { left, right, .. } => {
                 self.expression(left);
                 self.expression(right);

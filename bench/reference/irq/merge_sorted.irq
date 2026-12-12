@@ -25,10 +25,8 @@ pub fn merge_sorted(a: list<i32>, b: list<i32>) -> list<i32> | err(NotSorted)
       else:
         out = push(out, get(b, j))
         j = j + 1
-    while i < len(a):
-      out = push(out, get(a, i))
-      i = i + 1
-    while j < len(b):
-      out = push(out, get(b, j))
-      j = j + 1
+    for k in range(i, len(a)):
+      out = push(out, get(a, k))
+    for k in range(j, len(b)):
+      out = push(out, get(b, k))
     return ok(out)

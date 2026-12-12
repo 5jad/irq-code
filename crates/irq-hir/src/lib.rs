@@ -248,6 +248,13 @@ pub enum Statement {
         ty: Type,
         value: Expression,
     },
+    /// A local without a value yet, given one by each arm of the `match` that
+    /// follows it (`let x: T = match e:`).
+    Declare {
+        name: String,
+        mutable: bool,
+        ty: Type,
+    },
     Assign {
         name: String,
         value: Expression,
@@ -369,7 +376,18 @@ pub enum ExpressionKind {
         op: BinaryOp,
         right: Box<Expression>,
     },
+    /// `param => body`, only as the last argument of `filter`, `map`, `any`, `every`,
+    /// `first_where` and `sort_by`; `param` is one element of the list and
+    /// `Expression::ty` is the body's type.
+    Lambda {
+        param: String,
+        body: Box<Expression>,
+    },
 }
+
+/// The built-ins whose last argument is a closure.
+pub const CLOSURE_INTRINSICS: &[&str] =
+    &["filter", "map", "any", "every", "first_where", "sort_by"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnumArm {
@@ -633,7 +651,41 @@ fn lower_block(
                 iterable,
                 body,
             } => {
-                let iterable = lower_expr(iterable, None, locals, signatures)?;
+                let iterable = match iterable {
+                    // `range(a, b)`: an `Intrinsic` typed `list<T>` that only a
+                    // `for` holds; backends count instead of building the list.
+                    ast::Expression::Call { callee, arguments }
+                        if callee == "range" && arguments.len() == 2 =>
+                    {
+                        let (a, b) = (&arguments[0], &arguments[1]);
+                        let lower = |e: &ast::Expression, h: Option<&Type>| {
+                            lower_expr(e, h, locals, signatures)
+                        };
+                        let (la, lb) = match (is_const_expr(a), is_const_expr(b)) {
+                            (true, true) => {
+                                (lower(a, Some(&Type::I64))?, lower(b, Some(&Type::I64))?)
+                            }
+                            (true, false) => {
+                                let lb = lower(b, None)?;
+                                (lower(a, Some(&lb.ty))?, lb)
+                            }
+                            _ => {
+                                let la = lower(a, None)?;
+                                let lb = lower(b, Some(&la.ty))?;
+                                (la, lb)
+                            }
+                        };
+                        Expression {
+                            ty: Type::List(Box::new(la.ty.clone())),
+                            kind: ExpressionKind::Intrinsic {
+                                name: "range".into(),
+                                args: vec![la, lb],
+                                fallible: false,
+                            },
+                        }
+                    }
+                    _ => lower_expr(iterable, None, locals, signatures)?,
+                };
                 let Type::List(elem) = &iterable.ty else {
                     return Err(LowerError("`for` needs a list".into()));
                 };
@@ -643,6 +695,15 @@ fn lower_block(
                     binding: binding.clone(),
                     body: lower_block(body, &mut loop_locals, signatures, return_type)?,
                     iterable,
+                })
+            }
+            ast::Statement::Declare { name, mutable, ty } => {
+                let ty = Type::parse(ty)?;
+                locals.insert(name.clone(), (ty.clone(), *mutable));
+                Ok(Statement::Declare {
+                    name: name.clone(),
+                    mutable: *mutable,
+                    ty,
                 })
             }
             ast::Statement::Let {
@@ -962,6 +1023,53 @@ fn lower_expr(
                 },
             )
         }
+        E::Call { callee, arguments } if CLOSURE_INTRINSICS.contains(&callee.as_str()) => {
+            let list = lower_expr(&arguments[0], None, locals, signatures)?;
+            let Type::List(element) = &list.ty else {
+                return Err(LowerError(format!("`{callee}` needs a list")));
+            };
+            let element = (**element).clone();
+            let E::Lambda { param, body } = &arguments[1] else {
+                return Err(LowerError(format!("`{callee}` needs a closure")));
+            };
+            let mut inner = locals.clone();
+            inner.insert(param.clone(), (element.clone(), false));
+            // `map(xs, x => 0)` with a `list<i64>` context: the literal is an `i64`.
+            let mapped = match (callee.as_str(), hint) {
+                ("map", Some(Type::List(element))) => Some((**element).clone()),
+                _ => None,
+            };
+            let body_hint = match callee.as_str() {
+                "map" => mapped.as_ref(),
+                "sort_by" => None,
+                _ => Some(&Type::Bool),
+            };
+            let body = lower_expr(body, body_hint, &inner, signatures)?;
+            let ty = match callee.as_str() {
+                "filter" | "sort_by" => list.ty.clone(),
+                "map" => Type::List(Box::new(body.ty.clone())),
+                "first_where" => Type::Opt(Box::new(element)),
+                _ => Type::Bool,
+            };
+            let closure = Expression {
+                ty: body.ty.clone(),
+                kind: ExpressionKind::Lambda {
+                    param: param.clone(),
+                    body: Box::new(body),
+                },
+            };
+            (
+                ty,
+                ExpressionKind::Intrinsic {
+                    name: callee.clone(),
+                    args: vec![list, closure],
+                    fallible: false,
+                },
+            )
+        }
+        E::Lambda { .. } => {
+            return Err(LowerError("a closure outside `filter`, `map`, ...".into()));
+        }
         E::Call { callee, arguments } if irq_ast::intrinsic_errors(callee).is_some() => {
             // A bare `get`/`set` reaches lowering only when the checker proved it in
             // bounds; `try`/`match` mark it fallible again (see `as_fallible`).
@@ -1049,6 +1157,7 @@ fn lower_expr(
             let ty = match callee.as_str() {
                 "len" => Type::U64,
                 "get" => elem.ok_or_else(|| LowerError("`get` needs a list".into()))?,
+                "sum" => elem.ok_or_else(|| LowerError("`sum` needs a list".into()))?,
                 "push" | "set" | "put" | "remove" | "sort" | "reverse" | "min" | "max" | "abs" => {
                     first.ty.clone()
                 }
@@ -1330,6 +1439,27 @@ fn expression_type(
             None => Err(LowerError("untyped empty list".into())),
         },
         ast::Expression::Call { callee, arguments }
+            if CLOSURE_INTRINSICS.contains(&callee.as_str()) =>
+        {
+            let list = expression_type(&arguments[0], locals, signatures)?;
+            let Type::List(element) = &list else {
+                return Err(LowerError(format!("`{callee}` needs a list")));
+            };
+            Ok(match (callee.as_str(), &arguments[1]) {
+                ("filter" | "sort_by", _) => list.clone(),
+                ("first_where", _) => Type::Opt(element.clone()),
+                ("map", ast::Expression::Lambda { param, body }) => {
+                    let mut inner = locals.clone();
+                    inner.insert(param.clone(), ((**element).clone(), false));
+                    Type::List(Box::new(expression_type(body, &inner, signatures)?))
+                }
+                _ => Type::Bool,
+            })
+        }
+        ast::Expression::Lambda { .. } => {
+            Err(LowerError("a closure outside `filter`, `map`, ...".into()))
+        }
+        ast::Expression::Call { callee, arguments }
             if irq_ast::intrinsic_errors(callee).is_some() =>
         {
             Ok(match callee.as_str() {
@@ -1349,9 +1479,9 @@ fn expression_type(
                 "write_text" => Type::Unit,
                 "path_exists" => Type::Bool,
                 "subdir" => Type::Dir,
-                "get" => match expression_type(&arguments[0], locals, signatures)? {
+                "get" | "sum" => match expression_type(&arguments[0], locals, signatures)? {
                     Type::List(elem) => *elem,
-                    _ => return Err(LowerError("`get` needs a list".into())),
+                    _ => return Err(LowerError(format!("`{callee}` needs a list"))),
                 },
                 "push" | "set" | "put" | "remove" | "sort" | "reverse" | "min" | "max" | "abs" => {
                     expression_type(&arguments[0], locals, signatures)?
@@ -1468,7 +1598,8 @@ pub fn visit_expressions<'f>(function: &'f Function, visit: &mut dyn FnMut(&'f E
             | ExpressionKind::Some(value)
             | ExpressionKind::Field { value, .. }
             | ExpressionKind::Convert { value, .. }
-            | ExpressionKind::Unary { value, .. } => expr(value, visit),
+            | ExpressionKind::Unary { value, .. }
+            | ExpressionKind::Lambda { body: value, .. } => expr(value, visit),
             ExpressionKind::List(items) | ExpressionKind::Intrinsic { args: items, .. } => {
                 items.iter().for_each(|i| expr(i, visit));
             }
@@ -1498,7 +1629,10 @@ pub fn visit_expressions<'f>(function: &'f Function, visit: &mut dyn FnMut(&'f E
                 | Statement::ReturnOk(value)
                 | Statement::Expr(value)
                 | Statement::ReturnErr(ErrorValue::Tag(_, Some(value))) => expr(value, visit),
-                Statement::ReturnErr(_) | Statement::Break | Statement::Continue => {}
+                Statement::ReturnErr(_)
+                | Statement::Break
+                | Statement::Continue
+                | Statement::Declare { .. } => {}
                 Statement::Match {
                     scrutinee,
                     ok_body,
@@ -1571,7 +1705,8 @@ pub fn callees(function: &Function) -> Vec<String> {
             | ExpressionKind::Some(value)
             | ExpressionKind::Field { value, .. }
             | ExpressionKind::Convert { value, .. }
-            | ExpressionKind::Unary { value, .. } => expr(value, out),
+            | ExpressionKind::Unary { value, .. }
+            | ExpressionKind::Lambda { body: value, .. } => expr(value, out),
             ExpressionKind::List(items) | ExpressionKind::Intrinsic { args: items, .. } => {
                 items.iter().for_each(|i| expr(i, out));
             }
@@ -1601,7 +1736,10 @@ pub fn callees(function: &Function) -> Vec<String> {
                 | Statement::ReturnOk(value)
                 | Statement::Expr(value)
                 | Statement::ReturnErr(ErrorValue::Tag(_, Some(value))) => expr(value, out),
-                Statement::ReturnErr(_) | Statement::Break | Statement::Continue => {}
+                Statement::ReturnErr(_)
+                | Statement::Break
+                | Statement::Continue
+                | Statement::Declare { .. } => {}
                 Statement::Match {
                     scrutinee,
                     ok_body,

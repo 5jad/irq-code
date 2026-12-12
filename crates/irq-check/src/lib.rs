@@ -418,7 +418,9 @@ fn check_module(module: &Module, imports: &[Interface]) -> Result<(), Vec<CheckE
 fn let_lines(body: &[Stmt], out: &mut HashMap<String, Vec<usize>>) {
     for stmt in body {
         match &stmt.kind {
-            Statement::Let { name, .. } => out.entry(name.clone()).or_default().push(stmt.line),
+            Statement::Let { name, .. } | Statement::Declare { name, .. } => {
+                out.entry(name.clone()).or_default().push(stmt.line)
+            }
             Statement::If {
                 then_body,
                 else_body,
@@ -1127,6 +1129,13 @@ fn check_block(
         }
         let returns = check_statement(stmt, is_last, f, &mut env, ctx, in_loop, errors);
         kill_facts(ctx, std::slice::from_ref(stmt));
+        // After the `match` of `let x: T = match e:`, `x` is as mutable as declared.
+        if index > 0
+            && let Statement::Declare { name, mutable, .. } = &body[index - 1].kind
+            && let Some(binding) = env.get_mut(name)
+        {
+            binding.1 = *mutable;
+        }
         // Nested blocks label their own errors first; the rest belong to this statement.
         for error in &mut errors[first_new_error..] {
             if error.line.is_none() {
@@ -1201,6 +1210,35 @@ fn check_statement(
                 // Keep the declared binding after an initializer error to avoid
                 // cascading `unknown name` diagnostics.
                 env.insert(name.clone(), (ty.clone(), *mutable));
+            }
+            // `let x: T = match e:`: `x` is assignable while the `match` that
+            // follows gives it its value (see `check_block`).
+            Statement::Declare { name, ty, .. } => {
+                if !supported_type(ty, ctx) {
+                    errors.push(err(
+                        codes::TYPE_UNSUPPORTED,
+                        f,
+                        unsupported_type("local", ty, ctx),
+                    ));
+                    return false;
+                }
+                if env.contains_key(name) {
+                    errors.push(err(
+                        codes::TYPE_DUPLICATE_BINDING,
+                        f,
+                        format!("name `{name}` is already defined in this function"),
+                    ));
+                    return false;
+                }
+                if ctx.variants.contains_key(name) {
+                    errors.push(err(
+                        codes::TYPE_DUPLICATE_BINDING,
+                        f,
+                        format!("`{name}` is an enum variant; choose another name"),
+                    ));
+                    return false;
+                }
+                env.insert(name.clone(), (ty.clone(), true));
             }
             Statement::SetField { name, path, value } => match env.get(name) {
                 None => errors.push(err(
@@ -1288,7 +1326,14 @@ fn check_statement(
                 iterable,
                 body,
             } => {
-                let elem = match infer(iterable, env, ctx) {
+                // `for i in range(a, b):` counts; it is never a list in memory.
+                let list = match iterable {
+                    Expression::Call { callee, arguments } if callee == "range" => {
+                        range_element(arguments, env, ctx).map(|ty| format!("list<{ty}>"))
+                    }
+                    _ => infer(iterable, env, ctx),
+                };
+                let elem = match list {
                     Ok(ty) => match list_element(&ty) {
                         Some(elem) => elem.to_owned(),
                         None => {
@@ -1312,10 +1357,31 @@ fn check_statement(
                         format!("loop variable `{binding}` is already defined"),
                     ));
                 }
+                // `for i in range(a, len(xs)):` proves `get(xs, i)` in bounds when
+                // the body never shortens `xs` (the end is counted once) and `i` is
+                // unsigned; the loop variable cannot be assigned.
+                let saved = ctx.in_bounds.borrow().clone();
+                if let Expression::Call { callee, arguments } = iterable
+                    && callee == "range"
+                    && elem == "u64"
+                    && let [_, Expression::Call { callee: len, arguments: of }] =
+                        arguments.as_slice()
+                    && len == "len"
+                    && let [Expression::Name(list)] = of.as_slice()
+                {
+                    let mut assigned = Vec::new();
+                    collect_assignments(body, &mut assigned);
+                    if !assigned.iter().any(|(name, keeps)| name == list && !keeps) {
+                        ctx.in_bounds
+                            .borrow_mut()
+                            .push((binding.clone(), list.clone()));
+                    }
+                }
                 let mut loop_env = env.clone();
                 loop_env.insert(binding.clone(), (elem, false));
                 // Like `while`, a `for` loop may run zero times and never proves a return.
                 check_block(body, f, &loop_env, ctx, true, errors);
+                *ctx.in_bounds.borrow_mut() = saved;
             }
             Statement::Expr(value) => match infer(value, env, ctx) {
                 Ok(t) if t == "()" => {}
@@ -1727,7 +1793,7 @@ fn fallible_call(expr: &Expression, env: &Env, ctx: &Ctx) -> Result<(String, Vec
     let sig = ctx
         .sigs
         .get(callee)
-        .ok_or_else(|| format!("unknown function `{callee}`"))?;
+        .ok_or_else(|| unknown_function(callee))?;
     let ret = instantiate(callee, sig, arguments, env, ctx)?;
     if sig.errors.is_empty() {
         return Err(format!(
@@ -1826,6 +1892,57 @@ fn collect_assignments(body: &[Stmt], out: &mut Vec<(String, bool)>) {
     }
 }
 
+/// `unknown function `f``, naming IRQ's spelling of a list function from another
+/// language.
+fn unknown_function(callee: &str) -> String {
+    let spelling = match callee {
+        "all" => Some("every(xs, x => ...)"),
+        "find" => Some("first_where(xs, x => ...)"),
+        "some" | "exists" => Some("any(xs, x => ...)"),
+        "where" | "select" => Some("filter(xs, x => ...)"),
+        "sorted" | "order_by" => Some("sort_by(xs, x => ...)"),
+        "count" => Some("len(filter(xs, x => ...))"),
+        _ => None,
+    };
+    match spelling {
+        Some(spelling) => format!("unknown function `{callee}`; for a list write `{spelling}`"),
+        None => format!("unknown function `{callee}`"),
+    }
+}
+
+/// The type of the closure that is the last argument of `filter`, `map`, ...:
+/// its body, with its parameter bound to one element of the list.
+fn closure(
+    name: &str,
+    arguments: &[Expression],
+    element: &str,
+    env: &Env,
+    ctx: &Ctx,
+) -> Result<String, String> {
+    let Expression::Lambda { param, body } = &arguments[1] else {
+        return Err(at(
+            &arguments[1],
+            format!("argument 2 of `{name}` is a closure: `{name}(xs, x => ...)`"),
+        ));
+    };
+    if env.contains_key(param) {
+        return Err(format!(
+            "`{param}` is already defined; give the closure's parameter another name"
+        ));
+    }
+    let mut nodes = Vec::new();
+    irq_ast::post_order(body, &mut nodes);
+    if nodes.iter().any(|n| matches!(n, Expression::Try(_))) {
+        return Err(at(
+            body,
+            "a closure cannot use `try`; use a `for` loop when a step can fail".into(),
+        ));
+    }
+    let mut inner = env.clone();
+    inner.insert(param.clone(), (element.to_owned(), false));
+    infer(body, &inner, ctx)
+}
+
 /// True when `get(xs, i)`/`set(xs, i, v)` is proven in bounds by the context.
 fn proven_in_bounds(arguments: &[Expression], ctx: &Ctx) -> bool {
     match arguments {
@@ -1875,7 +1992,10 @@ fn intrinsic(
         | "int_part" | "parse_dec" | "error_message" => 1,
         "round_dec" | "format_dec" => 2,
         "format_time" | "parse_time" => 2,
-        "contains" | "starts_with" | "ends_with" | "index_of" | "join" | "min" | "max" => 2,
+        "contains" | "starts_with" | "ends_with" | "index_of" | "join" | "min" | "max"
+        | "range" => 2,
+        "filter" | "map" | "any" | "every" | "first_where" | "sort_by" => 2,
+        "sum" => 1,
         "replace" => 3,
         "get" | "push" | "char_at" | "code_at" | "split" | "read_text" | "list_dir"
         | "path_exists" | "subdir" | "remove" | "lookup" | "has" => 2,
@@ -1920,6 +2040,54 @@ fn intrinsic(
         }
     };
     let result = match name {
+        "filter" | "any" | "every" | "first_where" => {
+            let (ty, elem) = list_arg()?;
+            let found = closure(name, arguments, &elem, env, ctx)?;
+            if found != "bool" {
+                return Err(at(
+                    &arguments[1],
+                    format!("the closure of `{name}` gives `bool`, found `{found}`"),
+                ));
+            }
+            match name {
+                "filter" => ty,
+                "first_where" => format!("opt<{elem}>"),
+                _ => "bool".to_owned(),
+            }
+        }
+        "map" => {
+            let (_, elem) = list_arg()?;
+            let found = closure(name, arguments, &elem, env, ctx)?;
+            if found == "()" {
+                return Err(at(
+                    &arguments[1],
+                    "the closure of `map` gives no value".into(),
+                ));
+            }
+            format!("list<{found}>")
+        }
+        "sort_by" => {
+            let (ty, elem) = list_arg()?;
+            let key = closure(name, arguments, &elem, env, ctx)?;
+            if !integer_type(&key) && key != "str" && key != "bool" && key != "dec" {
+                return Err(at(
+                    &arguments[1],
+                    format!(
+                        "`sort_by` orders by an integer, `dec`, `str` or `bool`, found `{key}`"
+                    ),
+                ));
+            }
+            ty
+        }
+        "sum" => {
+            let (ty, elem) = list_arg()?;
+            if !integer_type(&elem) && elem != "dec" {
+                return Err(format!(
+                    "`sum` adds a list of integers or `dec`, found `{ty}`"
+                ));
+            }
+            elem
+        }
         "len" => {
             let ty = infer(&arguments[0], env, ctx)?;
             if ty != "str" && list_element(&ty).is_none() && irq_ast::map_types(&ty).is_none() {
@@ -2295,6 +2463,13 @@ fn intrinsic(
             }
             ty
         }
+        // Only a `for` loop's list (see `range_element`): as a value it would be
+        // a whole list in memory.
+        "range" => {
+            return Err(
+                "`range(a, b)` is only the list of a `for` loop: `for i in range(0, n):`".into(),
+            );
+        }
         "min" | "max" => {
             let (a, b) = (&arguments[0], &arguments[1]);
             let ty = if is_const_integer(a) && !is_const_integer(b) {
@@ -2498,6 +2673,34 @@ fn check_arguments(
     Ok(())
 }
 
+/// The type `for i in range(a, b):` counts in: the type of an end that is not
+/// a literal (a literal takes the other end's type), or `i64` when both are.
+fn range_element(arguments: &[Expression], env: &Env, ctx: &Ctx) -> Result<String, String> {
+    let [a, b] = arguments else {
+        return Err(format!(
+            "`range` takes 2 arguments, `range(start, end)`, found {}",
+            arguments.len()
+        ));
+    };
+    let ty = match (is_const_integer(a), is_const_integer(b)) {
+        (true, true) => "i64".to_owned(),
+        (true, false) => infer(b, env, ctx)?,
+        _ => infer(a, env, ctx)?,
+    };
+    if !integer_type(&ty) {
+        return Err(format!("`range` counts in an integer type, found `{ty}`"));
+    }
+    for end in [a, b] {
+        let found = infer_expected(end, &ty, env, ctx)?;
+        if found != ty {
+            return Err(format!(
+                "both ends of `range` have one type: `{ty}` and `{found}`; convert one with `to_{ty}`"
+            ));
+        }
+    }
+    Ok(ty)
+}
+
 fn integer_type(ty: &str) -> bool {
     matches!(ty, "i32" | "i64" | "u32" | "u64")
 }
@@ -2584,6 +2787,10 @@ fn infer_node(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, 
         Expression::Decimal(_) => Ok("dec".into()),
         Expression::Boolean(_) => Ok("bool".into()),
         Expression::String(_) => Ok("str".into()),
+        Expression::Lambda { .. } => Err(
+            "`x => ...` is only the last argument of `filter`, `map`, `any`, `every`, `first_where` or `sort_by`"
+                .into(),
+        ),
         Expression::Name(n) => match env.get(n) {
             Some((t, _)) => Ok(t.clone()),
             None => unit_variant(n, ctx).unwrap_or_else(|| Err(format!("unknown name `{n}`"))),
@@ -2798,7 +3005,7 @@ fn infer_node(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, 
             let sig = ctx
                 .sigs
                 .get(callee)
-                .ok_or_else(|| format!("unknown function `{callee}`"))?;
+                .ok_or_else(|| unknown_function(callee))?;
             let ret = instantiate(callee, sig, arguments, env, ctx)?;
             if !sig.errors.is_empty() {
                 return Err(format!(
@@ -3246,6 +3453,20 @@ fn infer_expected_node(
     env: &Env,
     signatures: &Ctx,
 ) -> Result<String, String> {
+    // `map(xs, x => 0)`: a literal body takes its type from the context, like `[0]`.
+    if let (Some(elem), Expression::Call { callee, arguments }) = (list_element(expected), expr)
+        && callee == "map"
+        && let [list, Expression::Lambda { body, .. }] = arguments.as_slice()
+        && is_const_integer(body)
+        && integer_type(elem)
+    {
+        let ty = infer(list, env, signatures)?;
+        if list_element(&ty).is_none() {
+            return Err(format!("argument 1 of `map` must be a list, found `{ty}`"));
+        }
+        let found = infer_expected(body, elem, &Env::new(), signatures)?;
+        return Ok(format!("list<{found}>"));
+    }
     if let (Some(elem), Expression::List(elements)) = (list_element(expected), expr) {
         for (index, element) in elements.iter().enumerate() {
             let found = infer_expected(element, elem, env, signatures)?;
@@ -3483,7 +3704,7 @@ mod tests {
 
     #[test]
     fn applies_expected_integer_type_to_constant_expressions() {
-        let source = "mod numbers\nfn wide() -> i64\n  reads: none\n  writes: none\n  requires: true\n  ensures: true\n  body:\n    return 2147483648\nfn unsigned() -> u32\n  reads: none\n  writes: none\n  requires: true\n  ensures: true\n  body:\n    return 4294967295\nfn sum() -> i64\n  reads: none\n  writes: none\n  requires: true\n  ensures: true\n  body:\n    return 2147483647 + 1\n";
+        let source = "mod numbers\nfn wide() -> i64\n  reads: none\n  writes: none\n  requires: true\n  ensures: true\n  body:\n    return 2147483648\nfn unsigned() -> u32\n  reads: none\n  writes: none\n  requires: true\n  ensures: true\n  body:\n    return 4294967295\nfn plus() -> i64\n  reads: none\n  writes: none\n  requires: true\n  ensures: true\n  body:\n    return 2147483647 + 1\n";
         assert!(check(&parse(source).unwrap()).is_ok());
     }
 

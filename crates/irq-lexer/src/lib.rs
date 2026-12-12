@@ -37,6 +37,8 @@ pub enum TokenKind {
     RBrace,
     Dot,
     Arrow,
+    /// `=>` of a closure: `x => x > 0`.
+    FatArrow,
     Eq,
     EqEq,
     NotEq,
@@ -287,6 +289,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, LexError> {
             let double = pair.and_then(|p| match p {
                 ('-', '>') => Some(TokenKind::Arrow),
                 ('=', '=') => Some(TokenKind::EqEq),
+                ('=', '>') => Some(TokenKind::FatArrow),
                 ('!', '=') => Some(TokenKind::NotEq),
                 ('<', '=') => Some(TokenKind::Le),
                 ('>', '=') => Some(TokenKind::Ge),
@@ -299,7 +302,11 @@ pub fn lex(source: &str) -> Result<Vec<Token>, LexError> {
             } else {
                 single(c, &mut i, &mut col).ok_or_else(|| LexError {
                     code: codes::LEX_ERROR,
-                    message: format!("unexpected character: {c}"),
+                    message: if c == '!' {
+                        "`!` does not exist; write `not`".to_owned()
+                    } else {
+                        format!("unexpected character: {c}")
+                    },
                     span: Span {
                         start: byte_offsets[start],
                         end: byte_offsets[start + 1],

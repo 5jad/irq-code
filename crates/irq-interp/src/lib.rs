@@ -415,7 +415,7 @@ impl<'m, 'h> Machine<'m, 'h> {
         let mut flow = Flow::Normal;
         for stmt in body {
             self.tick()?;
-            if let Statement::Let { name, .. } = stmt {
+            if let Statement::Let { name, .. } | Statement::Declare { name, .. } = stmt {
                 declared.push(name);
             }
             flow = self.statement(stmt, env)?;
@@ -451,6 +451,10 @@ impl<'m, 'h> Machine<'m, 'h> {
             Statement::Let { name, value, .. } | Statement::Assign { name, value } => {
                 let v = eval!(value);
                 env.insert(name.clone(), v);
+            }
+            // Every arm of the `match` that follows assigns it.
+            Statement::Declare { name, .. } => {
+                env.insert(name.clone(), Value::Unit);
             }
             Statement::SetField { name, path, value } => {
                 let v = eval!(value);
@@ -517,6 +521,29 @@ impl<'m, 'h> Machine<'m, 'h> {
                 iterable,
                 body,
             } => {
+                // `range(a, b)`: a, a + 1, ... up to b, never held as a list.
+                if let ExpressionKind::Intrinsic { name, args, .. } = &iterable.kind
+                    && name == "range"
+                {
+                    let (Value::Int(start), Value::Int(end)) = (eval!(&args[0]), eval!(&args[1]))
+                    else {
+                        unreachable!("checked integers")
+                    };
+                    let mut i = start;
+                    while i < end {
+                        self.tick()?;
+                        env.insert(binding.clone(), Value::Int(i));
+                        let flow = self.block(body, env)?;
+                        env.remove(binding);
+                        match flow {
+                            Flow::Break => break,
+                            Flow::Return(r) => return Ok(Flow::Return(r)),
+                            Flow::Normal | Flow::Continue => {}
+                        }
+                        i += 1;
+                    }
+                    return Ok(Flow::Normal);
+                }
                 let Value::List(items) = eval!(iterable) else {
                     unreachable!("checked list")
                 };
@@ -704,6 +731,7 @@ impl<'m, 'h> Machine<'m, 'h> {
                 fallible: false,
             } => self.expr(value, env)?,
             ExpressionKind::Convert { .. } => unreachable!("fallible conversion under try/match"),
+            ExpressionKind::Lambda { .. } => unreachable!("a closure is run by its built-in"),
             ExpressionKind::Intrinsic {
                 name,
                 args,
@@ -1016,6 +1044,73 @@ impl<'m, 'h> Machine<'m, 'h> {
     }
 
     /// List, string and file intrinsics; `Ok(Err(tag))` is a declared error.
+    /// `filter`, `map`, `any`, `every`, `first_where` and `sort_by`: the closure runs
+    /// once per element (`any`/`every`/`first_where` stop at the first answer).
+    fn with_closure(
+        &mut self,
+        name: &str,
+        args: &[Expression],
+        env: &mut Env,
+    ) -> Result<Value, Exit> {
+        let Value::List(items) = self.expr(&args[0], env)? else {
+            unreachable!("checked: `{name}` takes a list")
+        };
+        let ExpressionKind::Lambda { param, body } = &args[1].kind else {
+            unreachable!("checked: `{name}` takes a closure")
+        };
+        let mut apply = |this: &mut Self, item: &Value| -> Result<Value, Exit> {
+            env.insert(param.clone(), item.clone());
+            let value = this.expr(body, env);
+            env.remove(param);
+            value
+        };
+        let truth = |v: Value| matches!(v, Value::Bool(true));
+        Ok(match name {
+            "filter" => {
+                let mut kept = Vec::new();
+                for item in items {
+                    if truth(apply(self, &item)?) {
+                        kept.push(item);
+                    }
+                }
+                Value::List(kept)
+            }
+            "map" => Value::List(
+                items
+                    .iter()
+                    .map(|item| apply(self, item))
+                    .collect::<Result<_, _>>()?,
+            ),
+            "any" | "every" => {
+                let wanted = name == "any";
+                for item in &items {
+                    if truth(apply(self, item)?) == wanted {
+                        return Ok(Value::Bool(wanted));
+                    }
+                }
+                Value::Bool(!wanted)
+            }
+            "first_where" => {
+                for item in items {
+                    if truth(apply(self, &item)?) {
+                        return Ok(Value::Opt(Some(Box::new(item))));
+                    }
+                }
+                Value::Opt(None)
+            }
+            "sort_by" => {
+                let mut keyed = Vec::with_capacity(items.len());
+                for item in items {
+                    keyed.push((apply(self, &item)?, item));
+                }
+                // Stable: equal keys keep their order.
+                keyed.sort_by(|a, b| order(&a.0, &b.0));
+                Value::List(keyed.into_iter().map(|(_, item)| item).collect())
+            }
+            other => unreachable!("not a closure built-in: {other}"),
+        })
+    }
+
     fn intrinsic(
         &mut self,
         name: &str,
@@ -1042,6 +1137,9 @@ impl<'m, 'h> Machine<'m, 'h> {
                     None => Err("OutOfBounds".into()),
                 },
             });
+        }
+        if irq_hir::CLOSURE_INTRINSICS.contains(&name) {
+            return self.with_closure(name, args, env).map(Ok);
         }
         let values = self.args(args, env)?;
         if irq_ast::DB_INTRINSICS.contains(&name) {
@@ -1340,6 +1438,29 @@ impl<'m, 'h> Machine<'m, 'h> {
                 };
                 let parts: Vec<&str> = items.iter().map(string).collect();
                 Value::Str(parts.join(string(&values[1])))
+            }
+            "sum" => {
+                let Value::List(items) = &values[0] else {
+                    unreachable!("checked: sum takes a list")
+                };
+                // Each step is checked, like `a + b`.
+                if *ty == Type::Dec {
+                    let mut total = 0;
+                    for item in items {
+                        let Value::Dec(v) = item else { unreachable!() };
+                        total = dec::__rt_dec_add(total, *v).ok_or(Trap::Overflow)?;
+                    }
+                    Value::Dec(total)
+                } else {
+                    let mut total: i128 = 0;
+                    for item in items {
+                        total += int(item);
+                        if !fits(total, ty) {
+                            return Err(Trap::Overflow.into());
+                        }
+                    }
+                    Value::Int(total)
+                }
             }
             "sort" => {
                 let Value::List(mut items) = values[0].clone() else {

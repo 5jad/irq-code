@@ -12,6 +12,7 @@
 use crate::{ExprParser, MAX_BLOCK_DEPTH, ParseError, error, valid_field_name, valid_ident};
 use irq_ast::{
     EnumArm, EnumDef, Expression, Function, Module, Parameter, Statement, Stmt, StructDef, Variant,
+    post_order,
 };
 use irq_diagnostics::codes;
 use irq_lexer::{Span, Token, TokenKind};
@@ -144,6 +145,11 @@ fn suppressed() -> ParseError {
     }
 }
 
+/// [`at`], for code where `at` names a position.
+fn at_span(span: Span, message: &str) -> ParseError {
+    at(span, message)
+}
+
 fn at(span: Span, message: &str) -> ParseError {
     ParseError {
         code: codes::PARSE_ERROR,
@@ -203,6 +209,31 @@ impl<'t> Parser<'_, 't> {
             });
         }
         Ok(body)
+    }
+
+    /// The body of a `match` arm: a block, or the one line `pass` for an arm that
+    /// does nothing.
+    fn arm_block(
+        &mut self,
+        indent: usize,
+        span: Span,
+        message: &str,
+    ) -> Result<Vec<Stmt>, ParseError> {
+        if let Some(line) = self.line()
+            && line.indent == indent
+            && matches!(line.tokens, [Token { kind: TokenKind::Ident(k), .. }] if k == "pass")
+        {
+            let pass = line.span();
+            self.pos += 1;
+            if self.line().is_some_and(|next| next.indent >= indent) {
+                return Err(at(
+                    pass,
+                    "`pass` is the only line of an arm that does nothing; remove it or the lines after it",
+                ));
+            }
+            return Ok(Vec::new());
+        }
+        self.nonempty_block(indent, span, message)
     }
 
     fn one_space(&self, a: &Token, b: &Token) -> bool {
@@ -313,6 +344,8 @@ impl<'t> Parser<'_, 't> {
     fn items(&mut self, name: String, number: usize, unit: bool) -> Option<Module> {
         // `use name` lines come right after `mod`.
         let mut uses: Vec<irq_ast::Use> = Vec::new();
+        // `use module as alias`: (alias, module).
+        let mut aliases: Vec<(String, String)> = Vec::new();
         while let Some(line) = self.line() {
             if line.indent != 0
                 || !matches!(&line.tokens[0].kind, TokenKind::Ident(k) if k == "use")
@@ -320,25 +353,67 @@ impl<'t> Parser<'_, 't> {
                 break;
             }
             let span = line.span();
-            match line.tokens {
-                [kw, name_tok] if self.spaced(kw, name_tok) => match &name_tok.kind {
+            let mut problems: Vec<ParseError> = Vec::new();
+            let (name_tok, alias) = match line.tokens {
+                [kw, name_tok] if self.spaced(kw, name_tok) => (Some(name_tok), None),
+                [kw, name_tok, as_kw, alias_tok]
+                    if self.spaced(kw, name_tok)
+                        && self.spaced(name_tok, as_kw)
+                        && self.spaced(as_kw, alias_tok)
+                        && matches!(&as_kw.kind, TokenKind::Ident(k) if k == "as") =>
+                {
+                    match &alias_tok.kind {
+                        TokenKind::Ident(a) if valid_ident(a) => (Some(name_tok), Some(a.clone())),
+                        _ => {
+                            problems.push(at(span, "invalid name after `as`"));
+                            (None, None)
+                        }
+                    }
+                }
+                _ => {
+                    problems.push(at(
+                        span,
+                        "a use declaration is written `use name` or `use name as short`",
+                    ));
+                    (None, None)
+                }
+            };
+            if let Some(name_tok) = name_tok {
+                match &name_tok.kind {
                     TokenKind::Ident(module) if valid_ident(module) => {
+                        let taken = |n: &str| {
+                            uses.iter().any(|u| u.module == n)
+                                || aliases.iter().any(|(a, _)| a == n)
+                        };
                         if uses.iter().any(|u| u.module == *module) {
                             self.errors
                                 .push(at(span, &format!("duplicate `use {module}`")));
+                        } else if let Some(alias) = &alias
+                            && (taken(alias) || alias == module)
+                        {
+                            problems.push(at(
+                                span,
+                                &format!("`{alias}` already names a module in this file"),
+                            ));
+                        } else if taken(module) {
+                            problems.push(at(
+                                span,
+                                &format!("`{module}` already names a module in this file"),
+                            ));
                         } else {
                             uses.push(irq_ast::Use {
                                 module: module.clone(),
                                 line: line.number,
                             });
+                            if let Some(alias) = alias {
+                                aliases.push((alias, module.clone()));
+                            }
                         }
                     }
-                    _ => self.errors.push(at(span, "invalid module name in `use`")),
-                },
-                _ => self
-                    .errors
-                    .push(at(span, "a use declaration is written `use name`")),
+                    _ => problems.push(at(span, "invalid module name in `use`")),
+                }
             }
+            self.errors.extend(problems);
             self.pos += 1;
         }
 
@@ -411,6 +486,9 @@ impl<'t> Parser<'_, 't> {
             functions,
             tests,
         };
+        for (line, message) in crate::aliases::resolve(&mut module, &aliases) {
+            self.errors.push(at_line(line, &message, self.src));
+        }
         for (line, message) in crate::consts::resolve(&mut module, &consts) {
             self.errors.push(at_line(line, &message, self.src));
         }
@@ -1401,8 +1479,13 @@ impl<'t> Parser<'_, 't> {
                 continue;
             }
             let statement_start = self.pos;
-            match self.statement(indent) {
-                Ok(stmt) => statements.push(stmt),
+            let value_match = self.match_value_at(line.tokens);
+            let parsed = match value_match {
+                Some(at) => self.match_value(indent, at),
+                None => self.statement(indent).map(|stmt| vec![stmt]),
+            };
+            match parsed {
+                Ok(stmts) => statements.extend(stmts),
                 Err(e) => {
                     // Resume after the failed statement and its nested lines.
                     self.pos = statement_start;
@@ -1426,6 +1509,235 @@ impl<'t> Parser<'_, 't> {
             }
         }
         Ok(statements)
+    }
+
+    /// Where `match` starts on a line that gives a `match` as a value:
+    /// `let x: T = match e:`, `x = match e:` or `return match e:`.
+    fn match_value_at(&self, toks: &[Token]) -> Option<usize> {
+        if !matches!(toks.last().map(|t| &t.kind), Some(TokenKind::Colon)) {
+            return None;
+        }
+        let at = toks
+            .iter()
+            .position(|t| matches!(&t.kind, TokenKind::Ident(k) if k == "match"))?;
+        let head = match &toks[0].kind {
+            TokenKind::Ident(k) => k.as_str(),
+            _ => "",
+        };
+        let after_eq = at > 0 && matches!(toks[at - 1].kind, TokenKind::Eq);
+        let value = (head == "return" && at == 1) || (after_eq && head != "if");
+        (value && toks.len() > at + 2).then_some(at)
+    }
+
+    /// A `match` as a value, one expression per arm (`Pattern: value`):
+    /// `let x: T = match e:`, `x = match e:` or `return match e:`. It is the
+    /// `match` statement with `x = value` (or `return value`) in each arm, after
+    /// a `Declare` of `x` for `let`. The checker then holds it to every rule of
+    /// the `match` statement: the arms, their order and their types.
+    fn match_value(&mut self, indent: usize, at: usize) -> Result<Vec<Stmt>, ParseError> {
+        let line = &self.lines[self.pos];
+        let span = line.span();
+        let number = line.number;
+        let toks = line.tokens;
+        let head = match &toks[0].kind {
+            TokenKind::Ident(k) => k.as_str(),
+            _ => "",
+        };
+        if !self.spaced(&toks[at], &toks[at + 1]) {
+            return Err(at_span(
+                span,
+                "write `match value:` with a space after `match`",
+            ));
+        }
+        // What each arm does with its value, and the `Declare` of a `let`.
+        let (target, declare) = if head == "return" {
+            (None, None)
+        } else if head == "let" {
+            let (name, mutable, ty) = self.let_target(&toks[..at], span)?;
+            (
+                Some(name.clone()),
+                Some(Statement::Declare { name, mutable, ty }),
+            )
+        } else {
+            match &toks[..at - 1] {
+                [
+                    Token {
+                        kind: TokenKind::Ident(name),
+                        ..
+                    },
+                ] if valid_ident(name) => (Some(name.clone()), None),
+                _ => {
+                    return Err(at_span(
+                        span,
+                        "a `match` value is written `let x: T = match e:`, `x = match e:` or `return match e:`",
+                    ));
+                }
+            }
+        };
+        let first_span = self.expression_spans.borrow().len();
+        let scrutinee = self.expression(&toks[at + 1..toks.len() - 1], toks[at].span)?;
+        self.pos += 1;
+        // `Pattern: value`, one line each.
+        let mut arms: Vec<(String, Option<String>, Stmt)> = Vec::new();
+        while let Some(arm) = self.line() {
+            if arm.indent < indent + 2 {
+                break;
+            }
+            let arm_span = arm.span();
+            if arm.indent != indent + 2 {
+                return Err(at_span(
+                    arm_span,
+                    "an arm of a `match` value is one line, `Pattern: value`, indented 2 more spaces than the `match`",
+                ));
+            }
+            let t = arm.tokens;
+            let colon = t.iter().position(|x| matches!(x.kind, TokenKind::Colon));
+            let shape = || {
+                at_span(
+                    arm_span,
+                    "an arm of a `match` value is `Pattern: value` on one line: `Variant: v`, `Variant(x): v`, `some(x): v`, `none: v`, `ok(x): v` or `err(e): v`",
+                )
+            };
+            let Some(colon) = colon else {
+                return Err(shape());
+            };
+            let pattern = &t[..colon];
+            let adjacent = t[..=colon].windows(2).all(|w| self.adjacent(&w[0], &w[1]));
+            let (variant, binding) = match pattern {
+                [
+                    Token {
+                        kind: TokenKind::Ident(v),
+                        ..
+                    },
+                ] if adjacent => (v.clone(), None),
+                [
+                    Token {
+                        kind: TokenKind::Ident(v),
+                        ..
+                    },
+                    Token {
+                        kind: TokenKind::LParen,
+                        ..
+                    },
+                    Token {
+                        kind: TokenKind::Ident(b),
+                        ..
+                    },
+                    Token {
+                        kind: TokenKind::RParen,
+                        ..
+                    },
+                ] if adjacent && valid_ident(b) => (v.clone(), Some(b.clone())),
+                _ => return Err(shape()),
+            };
+            if t.len() == colon + 1 || !self.spaced(&t[colon], &t[colon + 1]) {
+                return Err(shape());
+            }
+            let arm_first = self.expression_spans.borrow().len();
+            let value = self.expression(&t[colon + 1..], t[colon].span)?;
+            let expressions = self.take_spans(arm_first);
+            if let Some(name) = &declare.as_ref().and(target.as_ref()) {
+                let mut nodes = Vec::new();
+                post_order(&value, &mut nodes);
+                if nodes
+                    .iter()
+                    .any(|e| matches!(e, Expression::Name(n) if n == *name))
+                {
+                    return Err(at_span(
+                        arm_span,
+                        &format!(
+                            "`{name}` has no value until its `match` ends; an arm cannot read it"
+                        ),
+                    ));
+                }
+            }
+            let kind = match &target {
+                Some(name) => Statement::Assign {
+                    name: name.clone(),
+                    value,
+                },
+                None => Statement::Return(value),
+            };
+            arms.push((
+                variant,
+                binding,
+                Stmt {
+                    line: arm.number,
+                    span: (arm_span.start, arm_span.end),
+                    expressions,
+                    kind,
+                },
+            ));
+            self.pos += 1;
+        }
+        if let Some(name) = declare.as_ref().and(target.as_ref()) {
+            let mut nodes = Vec::new();
+            post_order(&scrutinee, &mut nodes);
+            if nodes
+                .iter()
+                .any(|e| matches!(e, Expression::Name(n) if n == name))
+            {
+                return Err(at_span(
+                    span,
+                    &format!("`{name}` has no value until its `match` ends"),
+                ));
+            }
+        }
+        let result_match = arms
+            .first()
+            .is_some_and(|(v, b, _)| v == "ok" && b.is_some());
+        let kind = if result_match {
+            match arms.as_slice() {
+                [
+                    (ok, Some(ok_binding), ok_arm),
+                    (err, Some(err_binding), err_arm),
+                ] if ok == "ok" && err == "err" => Statement::Match {
+                    scrutinee,
+                    ok_binding: ok_binding.clone(),
+                    ok_body: vec![ok_arm.clone()],
+                    err_binding: err_binding.clone(),
+                    err_body: vec![err_arm.clone()],
+                },
+                _ => {
+                    return Err(at_span(
+                        span,
+                        "a `match` on a call that can fail has two arms, `ok(name): value` and then `err(name): value`",
+                    ));
+                }
+            }
+        } else if arms.is_empty() {
+            return Err(at_span(span, "match needs at least one arm"));
+        } else {
+            Statement::MatchEnum {
+                scrutinee,
+                arms: arms
+                    .into_iter()
+                    .map(|(variant, binding, stmt)| EnumArm {
+                        variant,
+                        binding,
+                        line: stmt.line,
+                        body: vec![stmt],
+                    })
+                    .collect(),
+            }
+        };
+        let expressions = self.take_spans(first_span);
+        let mut out = Vec::new();
+        if let Some(declare) = declare {
+            out.push(Stmt {
+                line: number,
+                span: (span.start, span.end),
+                expressions: Vec::new(),
+                kind: declare,
+            });
+        }
+        out.push(Stmt {
+            line: number,
+            span: (span.start, span.end),
+            expressions,
+            kind,
+        });
+        Ok(out)
     }
 
     /// Skips the current line and every following line deeper than `indent`.
@@ -1452,6 +1764,11 @@ impl<'t> Parser<'_, 't> {
             return Err(at(
                 span,
                 "`else` without a matching `if` at the same indentation",
+            ));
+        } else if head == "pass" && toks.len() == 1 {
+            return Err(at(
+                span,
+                "`pass` is only the whole body of a `match` arm that does nothing",
             ));
         } else if header("if") && ends_with_colon {
             self.if_statement(indent)?
@@ -1589,12 +1906,19 @@ impl<'t> Parser<'_, 't> {
         }
         let ok_binding = self.arm_header(indent + 2, "ok", span)?;
         self.pos += 1;
-        let ok_body = self.nonempty_block(indent + 4, span, "`ok(...)` arm must not be empty")?;
+        let ok_body = self.arm_block(
+            indent + 4,
+            span,
+            "`ok(...)` arm must not be empty; write `pass` for an arm that does nothing",
+        )?;
         let err_binding = self.arm_header(indent + 2, "err", span)?;
         let err_span = self.lines[self.pos].span();
         self.pos += 1;
-        let err_body =
-            self.nonempty_block(indent + 4, err_span, "`err(...)` arm must not be empty")?;
+        let err_body = self.arm_block(
+            indent + 4,
+            err_span,
+            "`err(...)` arm must not be empty; write `pass` for an arm that does nothing",
+        )?;
         Ok(Statement::Match {
             scrutinee,
             ok_binding,
@@ -1652,7 +1976,11 @@ impl<'t> Parser<'_, 't> {
             };
             let number = line.number;
             self.pos += 1;
-            let body = self.nonempty_block(indent + 4, span, "match arm must not be empty")?;
+            let body = self.arm_block(
+                indent + 4,
+                span,
+                "match arm must not be empty; write `pass` for an arm that does nothing",
+            )?;
             arms.push(EnumArm {
                 variant,
                 binding,
@@ -1778,10 +2106,62 @@ impl<'t> Parser<'_, 't> {
                 return Ok(Statement::Expr(expr));
             }
         }
+        // Habits of other languages, each with the IRQ spelling.
+        let word = |i: usize| match toks.get(i).map(|t| &t.kind) {
+            Some(TokenKind::Ident(w)) => Some(w.as_str()),
+            _ => None,
+        };
+        if word(0) == Some("elif") {
+            return Err(at(span, "`elif` does not exist; write `else if`"));
+        }
+        if let (Some(name), Some(op), Some(TokenKind::Eq)) = (
+            word(0),
+            toks.get(1).map(|t| &t.kind),
+            toks.get(2).map(|t| &t.kind),
+        ) {
+            let op = match op {
+                TokenKind::Plus => Some("+"),
+                TokenKind::Minus => Some("-"),
+                TokenKind::Star => Some("*"),
+                TokenKind::Slash => Some("/"),
+                TokenKind::Percent => Some("%"),
+                _ => None,
+            };
+            if let Some(op) = op {
+                return Err(at(
+                    span,
+                    &format!("`{op}=` does not exist; write `{name} = {name} {op} ...`"),
+                ));
+            }
+        }
         Err(at(span, "unsupported statement in current parser subset"))
     }
 
     fn let_statement(&self, toks: &[Token], span: Span) -> Result<Statement, ParseError> {
+        let (name, mutable, ty, value_at) = self.let_parts(toks, span)?;
+        let value = self.expression(&value_at.0, value_at.1)?;
+        Ok(Statement::Let {
+            name,
+            mutable,
+            ty,
+            value,
+        })
+    }
+
+    /// `let [mut] name: T =`: the name, `mut`, and the type, for a `match` value.
+    fn let_target(&self, toks: &[Token], span: Span) -> Result<(String, bool, String), ParseError> {
+        let (name, mutable, ty, _) = self.let_parts(toks, span)?;
+        Ok((name, mutable, ty))
+    }
+
+    /// The parts of `let [mut] name: T = value`: the value as its tokens and the
+    /// span of the `=` before it.
+    #[allow(clippy::type_complexity)]
+    fn let_parts(
+        &self,
+        toks: &[Token],
+        span: Span,
+    ) -> Result<(String, bool, String, (Vec<Token>, Span)), ParseError> {
         let mut i = 1;
         let mut mutable = false;
         if matches!(&toks[1].kind, TokenKind::Ident(k) if k == "mut")
@@ -1858,13 +2238,7 @@ impl<'t> Parser<'_, 't> {
                 text
             }
         };
-        let value = self.expression(&toks[eq + 1..], toks[eq].span)?;
-        Ok(Statement::Let {
-            name,
-            mutable,
-            ty,
-            value,
-        })
+        Ok((name, mutable, ty, (toks[eq + 1..].to_vec(), toks[eq].span)))
     }
 }
 

@@ -357,6 +357,10 @@ impl Cx<'_> {
                 state.env.insert(name.clone(), var);
                 Ok(vec![state])
             }
+            Statement::Declare { name, ty, .. } => {
+                state.types.insert(name.clone(), ty.clone());
+                Ok(vec![state])
+            }
             Statement::Return(value) | Statement::ReturnOk(value) => {
                 let term = self.expr(value, &mut state)?;
                 if let Some(ensures) = &f.ensures {
@@ -488,7 +492,10 @@ impl Cx<'_> {
             ExpressionKind::String(_) => {
                 unsupported("uses `str`; only integer and bool code is verified")
             }
-            ExpressionKind::List(_) | ExpressionKind::Map(_) | ExpressionKind::Intrinsic { .. } => {
+            ExpressionKind::List(_)
+            | ExpressionKind::Map(_)
+            | ExpressionKind::Intrinsic { .. }
+            | ExpressionKind::Lambda { .. } => {
                 unsupported("uses lists, strings or files; only integer and bool code is verified")
             }
             ExpressionKind::Construct { .. }

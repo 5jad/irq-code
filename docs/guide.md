@@ -543,6 +543,54 @@ pub fn position_of(xs: list<i64>, target: i64) -> i64
 [§14](#14-structs-and-enums)), and on an `opt<T>` (arms `some(v):` and `none:`,
 [§4](#optional-values-optt)).
 
+An arm that does nothing is the one line `pass`:
+
+```text
+match index_of(email, "@"):
+  some(at):
+    parts = push(parts, slice(email, 0, at))
+  none:
+    pass
+```
+
+#### A `match` that gives a value
+
+`let x: T = match e:`, `x = match e:` and `return match e:` take one value from each arm,
+written `Pattern: value` on one line:
+
+```irq
+mod labels
+
+pub enum Status
+  Active
+  Banned(reason: str)
+
+fn half(n: i64) -> i64 | err(Odd)
+  body:
+    if n % 2 != 0:
+      return err(Odd)
+    return ok(n / 2)
+
+pub fn label(s: Status) -> str
+  body:
+    let text: str = match s:
+      Active: "active"
+      Banned(b): "banned: " + b.reason
+    return text
+
+pub fn halve_or_keep(n: i64) -> i64
+  body:
+    return match half(n):
+      ok(h): h
+      err(e): n
+```
+
+- The arms follow the rules of the `match` statement: every variant in declaration order,
+  `some` then `none`, `ok` then `err`. Each value has the type of the target.
+- An arm is one line. When an arm needs statements, use the `match` statement.
+- With `let`, the name has no value until the `match` ends, so no arm may read it. It is as
+  mutable as declared: `let x` cannot be assigned afterwards, `let mut x` can.
+
 ---
 
 ## 9. Functions
@@ -882,6 +930,64 @@ let r: list<i64> = reverse(xs)      # last first
   list in place. Write them exactly in this form.
 - Prefer `for x in xs:` when you do not need the position.
 
+### Counting: `for i in range(a, b):`
+
+`range(a, b)` counts from `a` up to `b`, without `b`. It is only the list of a `for` loop:
+it is never built in memory, so `range(0, 1000000)` costs nothing until it runs.
+
+```irq
+mod ranges
+
+pub fn weighted(xs: list<i64>) -> i64 | err(Overflow)
+  body:
+    let mut total: i64 = 0
+    for i in range(0, len(xs)):
+      let weight: i64 = try to_i64(i + 1)
+      total = total + weight * get(xs, i)
+    return ok(total)
+```
+
+- Both ends have one integer type. A literal takes the other end's type
+  (`range(0, len(xs))` counts in `u64`); two literals count in `i64`.
+- `a` and `b` are worked out once, before the first step. When `a >= b` the body never runs.
+- The loop variable cannot be assigned.
+- With `range(a, len(xs))`, `get(xs, i)` and `set(xs, i, v)` need **no** `try`, as long as
+  the body never shortens `xs` (`xs = push(xs, v)` and `xs = set(xs, i, v)` keep the proof;
+  any other `xs = ...` loses it).
+
+### Closures: `filter`, `map`, `any`, `every`, `first_where`, `sort_by`
+
+A closure `x => expression` says what to do with one element. It is only the last argument
+of these list functions; `sum` adds a list up.
+
+```irq
+mod shop
+
+pub struct Order
+  total: i64
+  paid: bool
+
+pub fn paid_total(orders: list<Order>, minimum: i64) -> i64
+  body:
+    let paid: list<Order> = filter(orders, o => o.paid and o.total >= minimum)
+    return sum(map(paid, o => o.total))
+```
+
+| Call | Gives |
+|---|---|
+| `filter(xs, x => cond)` | the elements where `cond` is true, in order |
+| `map(xs, x => value)` | `list<T>` of each element's value |
+| `any(xs, x => cond)` / `every(xs, x => cond)` | `bool`; stops at the first answer |
+| `first_where(xs, x => cond)` | `opt<T>`: the first element where `cond` is true |
+| `sort_by(xs, x => key)` | the list ordered by the key (an integer, `dec`, `str` or `bool`); equal keys keep their order |
+| `sum(xs)` | the total of a list of integers or `dec`; traps on `Overflow` like `+` |
+
+- The body is one expression. It reads the locals around it (`minimum` above) and changes
+  none; its effects (`reads: io`, a database) belong to the function it is in.
+- The parameter is a new name: not a local, a parameter or a constant of the function.
+- A closure cannot use `try`. When a step can fail, write a `for` loop.
+- `all`, `find` and `count` are spelled `every`, `first_where` and `len(filter(...))`.
+
 ### The proven-in-bounds loop
 
 Inside `while i < len(xs):` (also when combined with `and`), `get(xs, i)` and
@@ -1003,7 +1109,7 @@ pub fn initials(name: str) -> str
           ok(c):
             out = out + c
           err(e):
-            out = out
+            pass
     return out
 
 pub fn sum_csv(line: str) -> i64 | err(InvalidNumber, Overflow)
@@ -1262,6 +1368,9 @@ fn f() -> i64
 
 - `use m` makes `m.f(...)`, `m.S`, `m.S(...)`, `m.E` and its variants `m.Variant` /
   `m.Variant(...)` available. In a `match`, arms name variants without the module.
+- `use geometry as geo` gives the module a shorter name in this file: `geo.area(...)`,
+  `geo.Point`. The file then writes it only as `geo.`, and no local, parameter or loop
+  variable may be named `geo`. Errors and other files still name it `geometry`.
 - Only `pub fn`, `pub struct` and `pub enum` are visible from other modules.
 - Import cycles (`a` uses `b` uses `a`) are rejected.
 - Module names must be unique in a project.
@@ -1443,11 +1552,17 @@ fallible and needs `try` or `match`.
 | `to_i32(x)` `to_i64(x)` `to_u32(x)` `to_u64(x)` | any integer | that type | `Overflow` when lossy (§4) |
 | `checked_add/sub/mul(a, b)` | two of the same integer type | that type | `Overflow` |
 | `min(a, b)` / `max(a, b)` | two integers of one type, two `dec` or two `str` | that type | |
+| `range(a, b)` | two integers of one type | only in `for i in range(a, b):` | |
 | `abs(n)` | `i32`, `i64` or `dec` | that type | `Overflow` (only for the smallest value) |
 | `to_dec(n)` / `int_part(d)` | integer / `dec` | `dec` / `i64` | — / `Overflow` |
 | `parse_dec(s)` | `str` | `dec` | `InvalidNumber` |
 | `round_dec(d, p)` / `format_dec(d, p)` | `dec`, literal 0-6 | `dec` / `str` | |
 | `sort(xs)` / `reverse(xs)` | a list (`sort`: of integers, `str` or `bool`) | that list type | |
+| `filter(xs, x => c)` / `sort_by(xs, x => k)` | a list, a closure | that list type | |
+| `map(xs, x => v)` | a list, a closure | `list<V>` | |
+| `any` / `every(xs, x => c)` | a list, a closure | `bool` | |
+| `first_where(xs, x => c)` | a list, a closure | `opt<T>` | |
+| `sum(xs)` | a list of integers or `dec` | its element type | traps on `Overflow` |
 | `contains`, `starts_with`, `ends_with` | two `str` | `bool` | |
 | `index_of(s, part)` | two `str` | `opt<u64>` | |
 | `replace(s, from, to)`, `trim(s)`, `upper(s)`, `lower(s)` | `str` | `str` | |
@@ -1622,6 +1737,12 @@ When a program does not compile, every command prints:
   prints the fixed source to stdout and `{"status":"fix","applied":N,"remaining_errors":M}`
   to stderr. `irq fix --write file.irq` saves the result to the file instead and adds
   `"written":true` (or `false` when there was nothing to fix).
+- Habits of other languages get a fix too: `&&` → `and`, `||` → `or`, `!x` → `not x`,
+  `x += 1` → `x = x + 1` (also `-=` `*=` `/=` `%=`), `elif` → `else if`,
+  `True`/`False`/`None`/`null`/`nil` → `true`/`false`/`none`, `String`/`int`/`usize`/`boolean`
+  → `str`/`i64`/`u64`/`bool`, `for i in a..b:` → `for i in range(a, b):`, and a colon after a
+  signature is dropped. Each fix is one edit on one line; `irq fix` applies one and checks
+  again.
 - The full JSON Schema is [`diagnostic.schema.json`](diagnostic.schema.json).
 
 ### Error codes
@@ -1809,8 +1930,8 @@ constrained decoding that accepts every valid program.
 8. End every function with a `return` after any `if` without `else` and after any loop.
 9. `return`, `break`, `continue` are the last statement of their block.
 10. Comments only on their own lines. Operators are `and`, `or`, `not`.
-11. Prefer `for x in xs:`; when indexing, loop with `while i < len(xs):` so `get`/`set` need
-    no `try`.
+11. Prefer `for x in xs:`; when you need the position, loop with
+    `for i in range(0, len(xs)):` so `get`/`set` need no `try`.
 12. For values by key use `map<K, V>`; read with `lookup(m, k)` (an `opt<V>`), update with
     `m = put(m, k, v)`. There is no `m[k]`.
 13. For a value that may be missing use `opt<T>` (`some(v)` / `none`), never a sentinel like

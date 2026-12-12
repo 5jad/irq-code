@@ -1,0 +1,61 @@
+mod closures
+
+# A closure `x => ...` is the last argument of `filter`, `map`, `any`, `every`,
+# `first_where` and `sort_by`. It reads the locals around it and changes none.
+pub struct Order
+  id: u64
+  total: i64
+  paid: bool
+
+fn orders(totals: list<i64>) -> list<Order>
+  body:
+    let mut out: list<Order> = []
+    for t in totals:
+      out = push(out, Order(id: len(out) + 1, total: t, paid: t % 2 == 0))
+    return out
+
+# The paid orders of at least `minimum`, added up: one line instead of a loop.
+pub fn paid_total(totals: list<i64>, minimum: i64) -> i64
+  body:
+    let all_orders: list<Order> = orders(totals)
+    return sum(map(filter(all_orders, o => o.paid and o.total >= minimum), o => o.total))
+
+pub fn ids_by_total(totals: list<i64>) -> list<u64>
+  body:
+    return map(sort_by(orders(totals), o => o.total), o => o.id)
+
+pub fn above(xs: list<i64>, limit: i64) -> list<i64>
+  body:
+    return filter(xs, x => x > limit)
+
+pub fn squares(xs: list<i32>) -> list<i32>
+  body:
+    return map(xs, x => x * x)
+
+pub fn any_negative(xs: list<i64>) -> bool
+  body:
+    return any(xs, x => x < 0)
+
+pub fn all_within(xs: list<i64>, low: i64, high: i64) -> bool
+  body:
+    return every(xs, x => x >= low and x <= high)
+
+pub fn first_over(xs: list<i64>, limit: i64) -> i64
+  body:
+    match first_where(xs, x => x > limit):
+      some(x):
+        return x
+      none:
+        return -1
+
+pub fn in_both(xs: list<i64>, ys: list<i64>) -> list<i64>
+  body:
+    return filter(xs, x => any(ys, y => y == x))
+
+pub fn shortest_first(words: list<str>) -> list<str>
+  body:
+    return sort_by(words, w => len(w))
+
+pub fn total(xs: list<i64>) -> i64
+  body:
+    return sum(xs)

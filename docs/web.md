@@ -500,7 +500,8 @@ What the compiler and `irq web check` enforce:
   of `static/` runs and may call the app's own API, and nothing injected into a page can
   run.
 - **Known types only**, each sent with a fixed `Content-Type` and `nosniff`: css, js,
-  mjs, png, jpg, jpeg, gif, webp, avif, svg, ico, woff2, woff, txt and pdf.
+  mjs, png, jpg, jpeg, gif, webp, avif, svg, ico, woff2, woff, txt and pdf, plus the
+  error pages `static/errors/<status>.html`.
 - **Plain names**: letters, digits, `-`, `_` and `.`. No hidden files (`.env`), and no
   links that could lead out of the folder.
 - **Size**: at most 5 MiB a file and 50 MiB in all.
@@ -518,6 +519,21 @@ How they are served:
   next request. **`irq web build` puts the files inside the binary**: the server needs
   nothing beside it.
 - `irq web new` starts every app with `static/site.css` and a home page that uses it.
+- `/favicon.ico` and `/robots.txt` are `static/favicon.ico` and `static/robots.txt`,
+  since browsers and crawlers ask for them at the root. Without the file they are `404`.
+
+### Error pages
+
+A browser that opens a URL sends `Accept: text/html`. For such a request an error (any
+status from 400) is a page, not JSON:
+
+- `static/errors/<status>.html` when the app has one, such as `static/errors/404.html`.
+  These are the only `.html` files `static/` may hold; every other page is a route.
+- Otherwise a short page of the server's own: the status, its reason and a link home,
+  styled by `static/site.css` when the app has one.
+
+A request that does not ask for HTML (`fetch`, `curl`, `irq web test`) still gets
+`{"error": "..."}`. Headers such as `Allow` and `Retry-After` are kept.
 
 ### Forms
 
@@ -864,7 +880,13 @@ The tasks app passes all its HTTP cases on PostgreSQL, and its built server answ
   required for a body; chunked bodies get 411.
 - A read and write timeout of `timeout_ms` (408), and at most `max_connections`
   concurrent connections (503).
-- HTTP/1.0 and HTTP/1.1 only (505). Each response closes the connection.
+- HTTP/1.0 and HTTP/1.1 only (505).
+- **Keep-alive.** An HTTP/1.1 connection stays open for the next request unless it sends
+  `Connection: close` (HTTP/1.0 only with `Connection: keep-alive`). An open connection
+  waits at most 5 seconds (or `timeout_ms`, if shorter) for its next request and carries
+  at most 100. When three quarters of `max_connections` are in use, each answer closes
+  its connection, so idle connections do not hold the places new clients need. Any
+  error before the body is read (400, 408, 413, 431 and so on) closes the connection.
 - **A rate limit on public writes** (built servers). A route with `auth: none` and a method other than
   GET (a login, a sign-up, a contact form) takes `public_writes_per_minute` requests a
   minute from each client (default 20). More get `429 {"error":"TooManyRequests"}` with
@@ -912,4 +934,4 @@ cors = ["https://app.example"]
 
 | Missing | Phase |
 | --- | --- |
-| keep-alive, TLS, HTTP/2 | after 1.0 (use a reverse proxy) |
+| TLS, HTTP/2 | after 1.0 (use a reverse proxy) |

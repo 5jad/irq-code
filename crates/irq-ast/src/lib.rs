@@ -109,7 +109,8 @@ pub fn calls_in(body: &[Stmt]) -> Vec<(String, usize)> {
             | Expression::Try(value)
             | Expression::Some(value)
             | Expression::Err(_, Some(value))
-            | Expression::Field { value, .. } => expr(value, line, out),
+            | Expression::Field { value, .. }
+            | Expression::Lambda { body: value, .. } => expr(value, line, out),
             Expression::Binary { left, right, .. } => {
                 expr(left, line, out);
                 expr(right, line, out);
@@ -174,7 +175,7 @@ pub fn calls_in(body: &[Stmt]) -> Vec<(String, usize)> {
                     expr(scrutinee, line, out);
                     arms.iter().for_each(|a| block(&a.body, out));
                 }
-                Statement::Break | Statement::Continue => {}
+                Statement::Break | Statement::Continue | Statement::Declare { .. } => {}
             }
         }
     }
@@ -420,7 +421,7 @@ impl Statement {
             Statement::Match { scrutinee, .. } | Statement::MatchEnum { scrutinee, .. } => {
                 Some(scrutinee)
             }
-            Statement::Break | Statement::Continue => None,
+            Statement::Break | Statement::Continue | Statement::Declare { .. } => None,
         }
     }
 }
@@ -440,7 +441,8 @@ pub fn post_order<'a>(e: &'a Expression, out: &mut Vec<&'a Expression>) {
         | Expression::Try(value)
         | Expression::Some(value)
         | Expression::Err(_, Some(value))
-        | Expression::Field { value, .. } => post_order(value, out),
+        | Expression::Field { value, .. }
+        | Expression::Lambda { body: value, .. } => post_order(value, out),
         Expression::Binary { left, right, .. } => {
             post_order(left, out);
             post_order(right, out);
@@ -484,6 +486,14 @@ pub enum Statement {
     Assign {
         name: String,
         value: Expression,
+    },
+    /// `name` without a value yet: the first half of `let name: T = match e:`.
+    /// The parser puts the `match` right after it, and each of its arms assigns
+    /// `name` once (no arm reads it), so it has a value when the `match` ends.
+    Declare {
+        name: String,
+        mutable: bool,
+        ty: String,
     },
     Return(Expression),
     /// `name.a.b = value` on a `let mut` struct binding.
@@ -584,6 +594,12 @@ pub enum Expression {
         value: Box<Expression>,
         field: String,
     },
+    /// `x => body`: a closure, only as the last argument of `filter`, `map`, `any`,
+    /// `every`, `first_where` and `sort_by`. It reads the locals around it and changes none.
+    Lambda {
+        param: String,
+        body: Box<Expression>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -666,6 +682,14 @@ pub const INTRINSICS: &[(&str, &[&str])] = &[
     ("reverse", &[]),
     ("min", &[]),
     ("max", &[]),
+    ("range", &[]),
+    ("filter", &[]),
+    ("map", &[]),
+    ("any", &[]),
+    ("every", &[]),
+    ("first_where", &[]),
+    ("sort_by", &[]),
+    ("sum", &[]),
     ("abs", &["Overflow"]),
     ("format_time", &[]),
     ("to_dec", &[]),

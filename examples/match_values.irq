@@ -1,0 +1,57 @@
+mod match_values
+
+enum Shape
+  Circle(r: i64)
+  Square(side: i64)
+  Point
+
+fn half(n: i64) -> i64 | err(Odd)
+  body:
+    if n % 2 != 0:
+      return err(Odd)
+    return ok(n / 2)
+
+# A `match` gives a value: one `Pattern: value` line per arm.
+pub fn area(kind: u32, size: i64) -> i64
+  body:
+    let shape: Shape = pick(kind, size)
+    let a: i64 = match shape:
+      Circle(c): 3 * c.r * c.r
+      Square(s): s.side * s.side
+      Point: 0
+    return a
+
+fn pick(kind: u32, size: i64) -> Shape
+  body:
+    if kind == 0:
+      return Circle(r: size % 1000)
+    if kind == 1:
+      return Square(side: size % 1000)
+    return Point
+
+pub fn halve_or_keep(n: i64) -> i64
+  body:
+    return match half(n):
+      ok(h): h
+      err(e): n
+
+pub fn first_or(xs: list<i64>, fallback: i64) -> i64
+  body:
+    let mut best: i64 = fallback
+    for x in xs:
+      best = match half(x):
+        ok(h): max(best, h)
+        err(e): best
+    return best
+
+# `pass`: an arm that does nothing.
+pub fn even_halves(xs: list<i64>) -> list<i64>
+  body:
+    let mut out: list<i64> = []
+    for x in xs:
+      match half(x):
+        ok(h):
+          out = push(out, h)
+        err(e):
+          pass
+    return out

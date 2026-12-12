@@ -51,6 +51,7 @@ A call whose result is `()` may stand alone as a statement: `try write_text(d, "
 ```
 mod app
 use geo                  # right after `mod`; one module per line
+use geometry as gm       # optional short name: write `gm.area(...)`, never `geometry.`
 
 fn f() -> i64
   body:
@@ -222,7 +223,10 @@ Positions are `u64` and start at 0. Strings are indexed by Unicode character.
 Write `xs = push(xs, v)` and `xs = try set(xs, i, v)`: the compiler turns these into
 in-place updates. A list literal is `[1, 2, 3]`; an empty one needs a declared type:
 `let mut xs: list<i64> = []`. Prefer `for x in xs:` over indexing with `get`, which
-forces you to handle `OutOfBounds`. Exception: inside `while i < len(xs):` the compiler proves
+forces you to handle `OutOfBounds`. To count, write `for i in range(0, n):` (n excluded; both
+ends one integer type; `range` is only allowed there). With `for i in range(0, len(xs)):`
+`get(xs, i)` and `set(xs, i, v)` need no `try` unless the body replaces `xs` with something
+other than `push`/`set` on itself. Also inside `while i < len(xs):` the compiler proves
 `get(xs, i)` and `set(xs, i, v)` in bounds, so they need no `try` until `i` or `xs` changes in
 that iteration (updating `xs` with `push`/`set` on itself keeps the proof).
 
@@ -253,7 +257,10 @@ match fallible_call(args):  # both arms REQUIRED, ok first
   ok(value):
     ...
   err(error):
-    ...
+    pass                    # `pass`: the whole body of an arm that does nothing
+let label: str = match s:   # a match as a value: one `Pattern: value` line per arm
+  Active: "active"          # also `x = match e:` and `return match e:`
+  Banned(b): b.reason       # same arms and order as the match statement
 ```
 - `continue` skips to the next iteration; like `break` it is the last statement of its block.
 - `return` must be the last statement of its block. Every path must end in `return`.
@@ -302,6 +309,11 @@ bool code; a caller only knows what a callee's `ensures` promises, so state resu
 `contains(s, p)`, `starts_with(s, p)`, `ends_with(s, p)` -> bool; `index_of(s, p)` -> opt<u64>
 (character position); `replace(s, from, to)`, `trim(s)`, `upper(s)`, `lower(s)` -> str;
 `join(parts, sep)` -> str. Strings compare with `<` `<=` `>` `>=` (by character code).
+Closures `x => expr` are only the last argument of `filter(xs, x => cond)` -> list,
+`map(xs, x => v)` -> list<V>, `any`/`every(xs, x => cond)` -> bool, `first_where(xs, x => cond)`
+-> opt<T>, `sort_by(xs, x => key)` -> list; `sum(xs)` adds integers or dec. A closure reads
+locals, changes none, never uses `try`, and its parameter is a new name. There is no `all`,
+`find` or `count`: write `every`, `first_where`, `len(filter(...))`.
 `sort(xs)` (integers, str or bool) and `reverse(xs)` return a new list; `min(a, b)`,
 `max(a, b)`; `abs(n)` for i32/i64 can fail with Overflow (use `try`).
 Times are i64 ms since 1970 UTC: `format_time(ms, "YYYY-MM-DD hh:mm:ss")` -> str,
