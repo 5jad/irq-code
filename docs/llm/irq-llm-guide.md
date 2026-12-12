@@ -309,6 +309,11 @@ bool code; a caller only knows what a callee's `ensures` promises, so state resu
 `contains(s, p)`, `starts_with(s, p)`, `ends_with(s, p)` -> bool; `index_of(s, p)` -> opt<u64>
 (character position); `replace(s, from, to)`, `trim(s)`, `upper(s)`, `lower(s)` -> str;
 `join(parts, sep)` -> str. Strings compare with `<` `<=` `>` `>=` (by character code).
+Closures `x => expr` are only the last argument of `filter(xs, x => cond)` -> list,
+`map(xs, x => v)` -> list<V>, `any`/`every(xs, x => cond)` -> bool, `first_where(xs, x => cond)`
+-> opt<T>, `sort_by(xs, x => key)` -> list; `sum(xs)` adds integers or dec. A closure reads
+locals, changes none, never uses `try`, and its parameter is a new name. There is no `all`,
+`find` or `count`: write `every`, `first_where`, `len(filter(...))`.
 `sort(xs)` (integers, str or bool) and `reverse(xs)` return a new list; `min(a, b)`,
 `max(a, b)`; `abs(n)` for i32/i64 can fail with Overflow (use `try`).
 Times are i64 ms since 1970 UTC: `format_time(ms, "YYYY-MM-DD hh:mm:ss")` -> str,

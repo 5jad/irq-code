@@ -5,6 +5,13 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **Closures for lists.** `filter(xs, x => cond)`, `map(xs, x => value)`, `any`, `every`,
+  `first_where` and `sort_by` take a closure `x => expression` as their last argument;
+  `sum(xs)` adds a list. A closure reads the locals around it, changes none and cannot use
+  `try`; its effects belong to its function. `sum`, `filter`, `map`, `any`, `every`,
+  `first_where` and `sort_by` are now built-in names
+  ([guide](docs/guide.md#closures-filter-map-any-every-first_where-sort_by)).
+
 ## 0.10.0 — 2026-12-12
 
 - **`irq fix` knows habits of other languages:** `&&`, `||`, `!x`, `+=`, `elif`,

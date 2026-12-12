@@ -64,7 +64,8 @@ product       = unary, { ( "*" | "/" | "%" ), unary } ;
 unary         = ( "not" | "-" | "try" ), unary | postfix ;
 postfix       = ( call | primary ), { ".", identifier } ;
 call          = identifier, "(", [ arguments | named_args ], ")" ;
-arguments     = expression, { ",", SP, expression } ;
+arguments     = expression, { ",", SP, expression }, [ ",", SP, closure ] ;
+closure       = identifier, SP, "=>", SP, expression ;   (* last argument of filter, map, any, every, first_where, sort_by *)
 named_args    = identifier, ":", SP, expression, { ",", SP, identifier, ":", SP, expression } ;
 primary       = integer | string | "true" | "false" | "none" | "some(", expression, ")" | identifier | "()" | "(", expression, ")"
               | "[", [ expression, { ",", SP, expression } ], "]"

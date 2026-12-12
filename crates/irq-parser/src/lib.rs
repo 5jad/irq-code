@@ -181,6 +181,17 @@ impl ExprParser<'_> {
             TokenKind::Ident(ref n) if is_reserved(n) => {
                 return Err(self.err(&format!("reserved word `{n}` cannot be used as a name")));
             }
+            // `x => body`: a closure's parameter and its one-expression body.
+            TokenKind::Ident(param) if matches!(self.peek(), TokenKind::FatArrow) => {
+                if !valid_ident(&param) {
+                    return Err(self.err(&format!("`{param}` is not a valid parameter name")));
+                }
+                self.take();
+                Expression::Lambda {
+                    param,
+                    body: Box::new(self.expression(0)?),
+                }
+            }
             TokenKind::Ident(n) => Expression::Name(n),
             TokenKind::Minus => Expression::Unary {
                 op: UnaryOp::Negate,

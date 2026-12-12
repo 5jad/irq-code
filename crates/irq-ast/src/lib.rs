@@ -109,7 +109,8 @@ pub fn calls_in(body: &[Stmt]) -> Vec<(String, usize)> {
             | Expression::Try(value)
             | Expression::Some(value)
             | Expression::Err(_, Some(value))
-            | Expression::Field { value, .. } => expr(value, line, out),
+            | Expression::Field { value, .. }
+            | Expression::Lambda { body: value, .. } => expr(value, line, out),
             Expression::Binary { left, right, .. } => {
                 expr(left, line, out);
                 expr(right, line, out);
@@ -440,7 +441,8 @@ pub fn post_order<'a>(e: &'a Expression, out: &mut Vec<&'a Expression>) {
         | Expression::Try(value)
         | Expression::Some(value)
         | Expression::Err(_, Some(value))
-        | Expression::Field { value, .. } => post_order(value, out),
+        | Expression::Field { value, .. }
+        | Expression::Lambda { body: value, .. } => post_order(value, out),
         Expression::Binary { left, right, .. } => {
             post_order(left, out);
             post_order(right, out);
@@ -592,6 +594,12 @@ pub enum Expression {
         value: Box<Expression>,
         field: String,
     },
+    /// `x => body`: a closure, only as the last argument of `filter`, `map`, `any`,
+    /// `every`, `first_where` and `sort_by`. It reads the locals around it and changes none.
+    Lambda {
+        param: String,
+        body: Box<Expression>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -675,6 +683,13 @@ pub const INTRINSICS: &[(&str, &[&str])] = &[
     ("min", &[]),
     ("max", &[]),
     ("range", &[]),
+    ("filter", &[]),
+    ("map", &[]),
+    ("any", &[]),
+    ("every", &[]),
+    ("first_where", &[]),
+    ("sort_by", &[]),
+    ("sum", &[]),
     ("abs", &["Overflow"]),
     ("format_time", &[]),
     ("to_dec", &[]),

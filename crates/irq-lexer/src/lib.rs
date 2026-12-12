@@ -37,6 +37,8 @@ pub enum TokenKind {
     RBrace,
     Dot,
     Arrow,
+    /// `=>` of a closure: `x => x > 0`.
+    FatArrow,
     Eq,
     EqEq,
     NotEq,
@@ -287,6 +289,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, LexError> {
             let double = pair.and_then(|p| match p {
                 ('-', '>') => Some(TokenKind::Arrow),
                 ('=', '=') => Some(TokenKind::EqEq),
+                ('=', '>') => Some(TokenKind::FatArrow),
                 ('!', '=') => Some(TokenKind::NotEq),
                 ('<', '=') => Some(TokenKind::Le),
                 ('>', '=') => Some(TokenKind::Ge),

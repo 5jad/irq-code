@@ -492,7 +492,10 @@ impl Cx<'_> {
             ExpressionKind::String(_) => {
                 unsupported("uses `str`; only integer and bool code is verified")
             }
-            ExpressionKind::List(_) | ExpressionKind::Map(_) | ExpressionKind::Intrinsic { .. } => {
+            ExpressionKind::List(_)
+            | ExpressionKind::Map(_)
+            | ExpressionKind::Intrinsic { .. }
+            | ExpressionKind::Lambda { .. } => {
                 unsupported("uses lists, strings or files; only integer and bool code is verified")
             }
             ExpressionKind::Construct { .. }

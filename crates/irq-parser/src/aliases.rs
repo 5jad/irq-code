@@ -222,6 +222,10 @@ impl Aliases<'_> {
             | Expression::Ok(value)
             | Expression::Try(value)
             | Expression::Some(value) => self.expression(value, line),
+            Expression::Lambda { param, body } => {
+                self.binding(param, line);
+                self.expression(body, line);
+            }
             Expression::Err(_, Some(value)) => self.expression(value, line),
             Expression::Binary { left, right, .. } => {
                 self.expression(left, line);

@@ -1807,6 +1807,9 @@ fn emit_expr(expr: &Expression) -> Result<String, CodegenError> {
             args,
             fallible: false,
         } => emit_intrinsic(name, args, &expr.ty),
+        ExpressionKind::Lambda { .. } => {
+            Err(CodegenError("a closure is emitted by its built-in".into()))
+        }
         ExpressionKind::Local(name) => {
             let user = expr.ty == Type::Cap("CurrentUser".into());
             if user
@@ -1994,6 +1997,54 @@ fn rust_type(ty: &Type) -> String {
 }
 
 /// A shared borrow of a list/str operand without cloning a local.
+/// `filter`, `map`, `any`, `every`, `first_where`, `sort_by`: a `for` loop over the
+/// list with the closure's parameter as its variable, so a trap in the body (`?`,
+/// `return Err(...)`) leaves the function as it does anywhere else.
+fn emit_closure_intrinsic(
+    name: &str,
+    args: &[Expression],
+    ty: &Type,
+) -> Result<Option<String>, CodegenError> {
+    let kind = match args.get(1) {
+        Some(closure) if irq_hir::CLOSURE_INTRINSICS.contains(&name) => &closure.kind,
+        _ => return Ok(None),
+    };
+    let ExpressionKind::Lambda { param, body } = kind else {
+        return Err(CodegenError(format!("`{name}` without a closure")));
+    };
+    let list = emit_expr(&args[0])?;
+    let body_code = emit_expr(body)?;
+    let Type::List(element) = &args[0].ty else {
+        return Err(CodegenError(format!("`{name}` of a non-list")));
+    };
+    let element = rust_type(element);
+    let each = format!("for __irq_{param} in {list}");
+    Ok(Some(match name {
+        "filter" => format!(
+            "{{ let mut __tmp_out: {} = Vec::new(); {each} {{ if {body_code} {{ __tmp_out.push(__irq_{param}); }} }} __tmp_out }}",
+            rust_type(ty)
+        ),
+        "map" => format!(
+            "{{ let mut __tmp_out: {} = Vec::new(); {each} {{ __tmp_out.push({body_code}); }} __tmp_out }}",
+            rust_type(ty)
+        ),
+        "any" => format!(
+            "{{ let mut __tmp_found = false; {each} {{ if {body_code} {{ __tmp_found = true; break; }} }} __tmp_found }}"
+        ),
+        "every" => format!(
+            "{{ let mut __tmp_found = true; {each} {{ if !({body_code}) {{ __tmp_found = false; break; }} }} __tmp_found }}"
+        ),
+        "first_where" => format!(
+            "{{ let mut __tmp_found: Option<{element}> = None; {each} {{ if {body_code} {{ __tmp_found = Some(__irq_{param}); break; }} }} __tmp_found }}"
+        ),
+        "sort_by" => format!(
+            "{{ let mut __tmp_keyed: Vec<({}, {element})> = Vec::new(); {each} {{ __tmp_keyed.push(({body_code}, __irq_{param})); }} __tmp_keyed.sort_by(|a, b| a.0.cmp(&b.0)); __tmp_keyed.into_iter().map(|p| p.1).collect::<Vec<{element}>>() }}",
+            rust_type(&body.ty)
+        ),
+        _ => return Err(CodegenError(format!("`{name}` is not a closure built-in"))),
+    }))
+}
+
 fn emit_borrow(expr: &Expression) -> Result<String, CodegenError> {
     match &expr.kind {
         ExpressionKind::Local(name) => Ok(format!("&__irq_{name}")),
@@ -2004,7 +2055,27 @@ fn emit_borrow(expr: &Expression) -> Result<String, CodegenError> {
 /// Emits a list/string intrinsic. Fallible ones produce `Result<T, IrqError>`.
 fn emit_intrinsic(name: &str, args: &[Expression], ty: &Type) -> Result<String, CodegenError> {
     let index = |i: usize| -> Result<String, CodegenError> { emit_expr(&args[i]) };
+    if let Some(code) = emit_closure_intrinsic(name, args, ty)? {
+        return Ok(code);
+    }
     Ok(match name {
+        "sum" => {
+            let element = rust_type(ty);
+            let step = if *ty == Type::Dec {
+                "IrqDec(__rt_dec_add(__tmp_sum.0, __tmp_v.0).ok_or(IrqTrap::Overflow)?)"
+            } else {
+                "__tmp_sum.checked_add(__tmp_v).ok_or(IrqTrap::Overflow)?"
+            };
+            let zero = if *ty == Type::Dec {
+                "IrqDec(0)".to_owned()
+            } else {
+                format!("0{element}")
+            };
+            format!(
+                "{{ let mut __tmp_sum: {element} = {zero}; for __tmp_v in {} {{ __tmp_sum = {step}; }} __tmp_sum }}",
+                emit_expr(&args[0])?
+            )
+        }
         "len" => {
             if args[0].ty == Type::Str {
                 format!("(({}).chars().count() as u64)", emit_borrow(&args[0])?)

@@ -144,7 +144,7 @@ mod generated_tests {
 fn lists_and_strings_run_end_to_end() {
     let irq = r#"mod collections
 
-fn sum(xs: list<i64>) -> i64 | err(OutOfBounds)
+fn add_all(xs: list<i64>) -> i64 | err(OutOfBounds)
   body:
     let mut total: i64 = 0
     let mut i: u64 = 0
@@ -231,7 +231,7 @@ fn literal_lists() -> bool
 #[cfg(test)]
 mod generated_tests {
     use super::*;
-    #[test] fn sums() { assert_eq!(__irq_sum(vec![1, -2, 40]), Ok(Ok(39))); assert_eq!(__irq_sum(vec![]), Ok(Ok(0))); }
+    #[test] fn sums() { assert_eq!(__irq_add_all(vec![1, -2, 40]), Ok(Ok(39))); assert_eq!(__irq_add_all(vec![]), Ok(Ok(0))); }
     #[test] fn push_builds() { assert_eq!(__irq_squares(4), Ok(vec![0, 1, 4, 9])); }
     #[test] fn sorts_in_place() { assert_eq!(__irq_insertion_sort(vec![5, -1, 3, 3, 0]), Ok(Ok(vec![-1, 0, 3, 3, 5]))); }
     #[test] fn splits_and_joins() { assert_eq!(__irq_reverse_words("a bb ccc".into()), Ok(Ok("ccc bb a".into()))); }

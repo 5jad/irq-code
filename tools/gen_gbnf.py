@@ -96,7 +96,7 @@ def generate() -> str:
     add('primary ::= decimal | integer | string | "()" | call | ident | "ok" ws "(" ws expr ws ")" | "err" ws "(" ws ident ("," sp expr)? ws ")" | paren | list | map')
     add('paren ::= "(" ws expr ws ")"')
     add('call ::= ident (ws "." ws ident)? ws "(" ws (arg ws ("," sp arg ws)*)? ")"')
-    add('arg ::= ident ws ":" sp expr | expr')
+    add('arg ::= ident ws ":" sp expr | ident sp "=>" sp expr | expr')
     add('list ::= "[" ws (expr ws ("," sp expr ws)*)? "]"')
     add('map ::= "{" ws (expr ":" sp expr ws ("," sp expr ":" sp expr ws)*)? "}"')
     add('decimal ::= [0-9]+ "." [0-9]+')

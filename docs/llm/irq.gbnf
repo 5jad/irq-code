@@ -67,7 +67,7 @@ postfix ::= primary (ws "." ws ident)*
 primary ::= decimal | integer | string | "()" | call | ident | "ok" ws "(" ws expr ws ")" | "err" ws "(" ws ident ("," sp expr)? ws ")" | paren | list | map
 paren ::= "(" ws expr ws ")"
 call ::= ident (ws "." ws ident)? ws "(" ws (arg ws ("," sp arg ws)*)? ")"
-arg ::= ident ws ":" sp expr | expr
+arg ::= ident ws ":" sp expr | ident sp "=>" sp expr | expr
 list ::= "[" ws (expr ws ("," sp expr ws)*)? "]"
 map ::= "{" ws (expr ":" sp expr ws ("," sp expr ":" sp expr ws)*)? "}"
 decimal ::= [0-9]+ "." [0-9]+

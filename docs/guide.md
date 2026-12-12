@@ -955,6 +955,39 @@ pub fn weighted(xs: list<i64>) -> i64 | err(Overflow)
   the body never shortens `xs` (`xs = push(xs, v)` and `xs = set(xs, i, v)` keep the proof;
   any other `xs = ...` loses it).
 
+### Closures: `filter`, `map`, `any`, `every`, `first_where`, `sort_by`
+
+A closure `x => expression` says what to do with one element. It is only the last argument
+of these list functions; `sum` adds a list up.
+
+```irq
+mod shop
+
+pub struct Order
+  total: i64
+  paid: bool
+
+pub fn paid_total(orders: list<Order>, minimum: i64) -> i64
+  body:
+    let paid: list<Order> = filter(orders, o => o.paid and o.total >= minimum)
+    return sum(map(paid, o => o.total))
+```
+
+| Call | Gives |
+|---|---|
+| `filter(xs, x => cond)` | the elements where `cond` is true, in order |
+| `map(xs, x => value)` | `list<T>` of each element's value |
+| `any(xs, x => cond)` / `every(xs, x => cond)` | `bool`; stops at the first answer |
+| `first_where(xs, x => cond)` | `opt<T>`: the first element where `cond` is true |
+| `sort_by(xs, x => key)` | the list ordered by the key (an integer, `dec`, `str` or `bool`); equal keys keep their order |
+| `sum(xs)` | the total of a list of integers or `dec`; traps on `Overflow` like `+` |
+
+- The body is one expression. It reads the locals around it (`minimum` above) and changes
+  none; its effects (`reads: io`, a database) belong to the function it is in.
+- The parameter is a new name: not a local, a parameter or a constant of the function.
+- A closure cannot use `try`. When a step can fail, write a `for` loop.
+- `all`, `find` and `count` are spelled `every`, `first_where` and `len(filter(...))`.
+
 ### The proven-in-bounds loop
 
 Inside `while i < len(xs):` (also when combined with `and`), `get(xs, i)` and
@@ -1525,6 +1558,11 @@ fallible and needs `try` or `match`.
 | `parse_dec(s)` | `str` | `dec` | `InvalidNumber` |
 | `round_dec(d, p)` / `format_dec(d, p)` | `dec`, literal 0-6 | `dec` / `str` | |
 | `sort(xs)` / `reverse(xs)` | a list (`sort`: of integers, `str` or `bool`) | that list type | |
+| `filter(xs, x => c)` / `sort_by(xs, x => k)` | a list, a closure | that list type | |
+| `map(xs, x => v)` | a list, a closure | `list<V>` | |
+| `any` / `every(xs, x => c)` | a list, a closure | `bool` | |
+| `first_where(xs, x => c)` | a list, a closure | `opt<T>` | |
+| `sum(xs)` | a list of integers or `dec` | its element type | traps on `Overflow` |
 | `contains`, `starts_with`, `ends_with` | two `str` | `bool` | |
 | `index_of(s, part)` | two `str` | `opt<u64>` | |
 | `replace(s, from, to)`, `trim(s)`, `upper(s)`, `lower(s)` | `str` | `str` | |
