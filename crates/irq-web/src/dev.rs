@@ -730,7 +730,7 @@ fn handle(
                 if media != "application/json" {
                     return __RtResponse::error(415, "UnsupportedMediaType", None);
                 }
-                let ty = Type::Struct(format!("{prefix}_Payload"));
+                let ty = Type::Struct(format!("{prefix}_Payload"), Vec::new());
                 match irq_interp::decode_json_at(body, &ty, &loaded.modules, index) {
                     Ok(v) => args.push(v),
                     Err(at) => {

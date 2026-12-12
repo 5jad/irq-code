@@ -1,0 +1,16 @@
+use shared
+
+pub struct Query
+  number: opt<u64>
+
+# One page of the catalog, two products at a time.
+pub fn get(query: Query) -> shared.Page<Product>
+  auth: none
+  body:
+    match query.number:
+      some(n):
+        if n >= 1000:
+          return shared.paginate(catalog(), 1000, 2)
+        return shared.paginate(catalog(), n, 2)
+      none:
+        return shared.paginate(catalog(), 0, 2)

@@ -834,7 +834,7 @@ fn interpret(module: &irq_hir::Module, function: &str, args: &[String]) -> ExitC
                 None => return usage(format!("argument `{name}` must be a decimal such as 12.5")),
             },
             irq_hir::Type::List(_)
-            | irq_hir::Type::Struct(_)
+            | irq_hir::Type::Struct(..)
             | irq_hir::Type::Enum(_)
             | irq_hir::Type::Opt(_)
             | irq_hir::Type::Map(..) => {

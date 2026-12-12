@@ -19,3 +19,13 @@ expect = { status = 200, body = { name = "cake", price = 7 } }
 name = "an unknown product is 404"
 request = { method = "GET", path = "/products/9" }
 expect = { status = 404, body = { error = "NotFound" } }
+
+[[case]]
+name = "the catalog comes a page at a time"
+request = { method = "GET", path = "/products/pages" }
+expect = { status = 200, body = { items = [{ name = "tea" }, { name = "cake" }], number = 0, more = true } }
+
+[[case]]
+name = "the last page says there is no more"
+request = { method = "GET", path = "/products/pages?number=1" }
+expect = { status = 200, body = { items = [{ name = "coffee" }], number = 1, more = false } }

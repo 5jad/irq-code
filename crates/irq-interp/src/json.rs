@@ -389,6 +389,30 @@ fn integer(text: &str, ty: &Type) -> Option<Value> {
     fits.then_some(Value::Int(n))
 }
 
+/// `ty` with local struct and enum names of `module` written `module.Name`.
+fn qualified(ty: &Type, module: &str) -> Type {
+    let name = |n: &String| {
+        if n.contains('.') {
+            n.clone()
+        } else {
+            format!("{module}.{n}")
+        }
+    };
+    match ty {
+        Type::Struct(n, args) => {
+            Type::Struct(name(n), args.iter().map(|a| qualified(a, module)).collect())
+        }
+        Type::Enum(n) => Type::Enum(name(n)),
+        Type::List(inner) => Type::List(Box::new(qualified(inner, module))),
+        Type::Opt(inner) => Type::Opt(Box::new(qualified(inner, module))),
+        Type::Map(k, v) => Type::Map(
+            Box::new(qualified(k, module)),
+            Box::new(qualified(v, module)),
+        ),
+        other => other.clone(),
+    }
+}
+
 /// The fields of a struct, or of a variant payload `Enum::Variant`.
 fn fields_of(name: &str, module: &Module) -> Option<Vec<(String, Type)>> {
     if let Some(s) = module.structs.iter().find(|s| s.name == name) {
@@ -459,10 +483,29 @@ fn from_json(json: &Json, ty: &Type, scope: &Scope, crumbs: &mut Vec<String>) ->
             }
             Some(Value::Map(map))
         }
-        (Type::Struct(name), Json::Obj(entries)) => {
+        (Type::Struct(name, args), Json::Obj(entries)) => {
+            // Type arguments are written in the caller's module; name them from there.
+            let args: Vec<Type> = if name.contains('.') {
+                args.iter()
+                    .map(|a| qualified(a, &scope.module.name))
+                    .collect()
+            } else {
+                args.clone()
+            };
             let (scope, local) = scope.of(name)?;
             let scope = &scope;
             let fields = fields_of(local, scope.module)?;
+            let fields = match scope.module.structs.iter().find(|s| s.name == local) {
+                Some(def) if !def.type_params.is_empty() => {
+                    let bindings: Vec<(String, Type)> =
+                        def.type_params.iter().cloned().zip(args).collect();
+                    fields
+                        .into_iter()
+                        .map(|(f, t)| (f, t.substitute(&bindings)))
+                        .collect()
+                }
+                _ => fields,
+            };
             if let Some((k, _)) = entries
                 .iter()
                 .find(|(k, _)| !fields.iter().any(|(f, _)| f == k))
@@ -506,7 +549,7 @@ fn from_json(json: &Json, ty: &Type, scope: &Scope, crumbs: &mut Vec<String>) ->
                         .find(|(v, fields)| v == variant && fields.is_some())?;
                     let Some(payload) = from_json(
                         inner,
-                        &Type::Struct(irq_ast::payload_type(local, variant)),
+                        &Type::Struct(irq_ast::payload_type(local, variant), Vec::new()),
                         scope,
                         crumbs,
                     ) else {

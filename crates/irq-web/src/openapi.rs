@@ -57,12 +57,52 @@ impl<'m> Schemas<'m> {
                 "{{\"type\":\"object\",\"additionalProperties\":{}}}",
                 self.of(module, value)
             ),
-            Type::Struct(name) | Type::Enum(name) => match self.component(module, name) {
+            Type::Struct(name, args) if !args.is_empty() => {
+                match self.generic_component(module, name, args) {
+                    Some(component) => {
+                        format!("{{\"$ref\":\"#/components/schemas/{component}\"}}")
+                    }
+                    None => "{}".into(),
+                }
+            }
+            Type::Struct(name, _) | Type::Enum(name) => match self.component(module, name) {
                 Some(component) => format!("{{\"$ref\":\"#/components/schemas/{component}\"}}"),
                 None => "{}".into(),
             },
             _ => "{}".into(),
         }
+    }
+
+    /// Registers `Page<Order>` as the component `shop.Page_Order`, its fields with
+    /// the type arguments in place; returns its name.
+    fn generic_component(
+        &mut self,
+        module: &'m Module,
+        name: &str,
+        args: &[Type],
+    ) -> Option<String> {
+        let (owner, local) = owner(self.modules, module, name)?;
+        let def = owner.structs.iter().find(|s| s.name == local)?;
+        // The arguments are written in `module`; name them from there.
+        let args: Vec<Type> = args
+            .iter()
+            .map(|a| qualified(a, &module.name, owner.name != module.name))
+            .collect();
+        let suffix: Vec<String> = args.iter().map(|a| spelled(a, &owner.name)).collect();
+        let component = format!("{}.{}_{}", owner.name, local, suffix.join("_"));
+        if self.done.contains_key(&component) || !self.pending.insert(component.clone()) {
+            return Some(component);
+        }
+        let bindings: Vec<(String, Type)> = def.type_params.iter().cloned().zip(args).collect();
+        let fields: Vec<(String, Type)> = def
+            .fields
+            .iter()
+            .map(|(f, t)| (f.clone(), t.substitute(&bindings)))
+            .collect();
+        let schema = self.object(owner, &fields);
+        self.pending.remove(&component);
+        self.done.insert(component.clone(), schema);
+        Some(component)
     }
 
     /// Registers the struct or enum `name` as a component; returns its name.
@@ -124,6 +164,65 @@ impl<'m> Schemas<'m> {
             properties.join(","),
             list(required)
         )
+    }
+}
+
+/// `ty` with the local struct and enum names of `module` written `module.Name`
+/// (when `qualify`), so it means the same from another module.
+fn qualified(ty: &Type, module: &str, qualify: bool) -> Type {
+    let name = |n: &String| {
+        if !qualify || n.contains('.') {
+            n.clone()
+        } else {
+            format!("{module}.{n}")
+        }
+    };
+    match ty {
+        Type::Struct(n, args) => Type::Struct(
+            name(n),
+            args.iter().map(|a| qualified(a, module, qualify)).collect(),
+        ),
+        Type::Enum(n) => Type::Enum(name(n)),
+        Type::List(inner) => Type::List(Box::new(qualified(inner, module, qualify))),
+        Type::Opt(inner) => Type::Opt(Box::new(qualified(inner, module, qualify))),
+        Type::Map(k, v) => Type::Map(
+            Box::new(qualified(k, module, qualify)),
+            Box::new(qualified(v, module, qualify)),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// A type argument in a component name: `Order`, `list_Order`, `shop.Order`
+/// (without its module when it is `owner`'s).
+fn spelled(ty: &Type, owner: &str) -> String {
+    let local = |n: &str| {
+        n.strip_prefix(owner)
+            .and_then(|rest| rest.strip_prefix('.'))
+            .unwrap_or(n)
+            .to_owned()
+    };
+    match ty {
+        Type::Struct(n, args) => {
+            let mut out = local(n);
+            for a in args {
+                out.push('_');
+                out.push_str(&spelled(a, owner));
+            }
+            out
+        }
+        Type::Enum(n) => local(n),
+        Type::List(inner) => format!("list_{}", spelled(inner, owner)),
+        Type::Opt(inner) => format!("opt_{}", spelled(inner, owner)),
+        Type::Map(k, v) => format!("map_{}_{}", spelled(k, owner), spelled(v, owner)),
+        Type::I32 => "i32".into(),
+        Type::I64 => "i64".into(),
+        Type::U32 => "u32".into(),
+        Type::U64 => "u64".into(),
+        Type::Bool => "bool".into(),
+        Type::Str => "str".into(),
+        Type::Dec => "dec".into(),
+        _ => "value".into(),
     }
 }
 

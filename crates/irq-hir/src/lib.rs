@@ -25,8 +25,10 @@ pub enum Type {
     Dir,
     /// Another host-granted capability: `Stdout`, `Stderr`, `Stdin`, `Env`, `Clock`.
     Cap(String),
-    /// A user struct, by name. Also the payload of an enum variant (`Shape::Circle`).
-    Struct(String),
+    /// A user struct, by name, with the type arguments of a generic struct
+    /// (`Page<Order>`; empty otherwise). Also the payload of an enum variant
+    /// (`Shape::Circle`).
+    Struct(String, Vec<Type>),
     /// A user enum, by name.
     Enum(String),
     /// `opt<T>`: a value or nothing.
@@ -60,6 +62,7 @@ impl Type {
             Self::Param(_) => true,
             Self::List(inner) | Self::Opt(inner) => inner.mentions_param(),
             Self::Map(key, value) => key.mentions_param() || value.mentions_param(),
+            Self::Struct(_, args) => args.iter().any(Self::mentions_param),
             _ => false,
         }
     }
@@ -78,6 +81,11 @@ impl Type {
                 pk.bind(ak, bindings);
                 pv.bind(av, bindings);
             }
+            (Self::Struct(pn, pa), Self::Struct(an, aa)) if pn == an && pa.len() == aa.len() => {
+                for (p, a) in pa.iter().zip(aa) {
+                    p.bind(a, bindings);
+                }
+            }
             _ => {}
         }
     }
@@ -94,6 +102,10 @@ impl Type {
             Self::Map(key, value) => Self::Map(
                 Box::new(key.substitute(bindings)),
                 Box::new(value.substitute(bindings)),
+            ),
+            Self::Struct(name, args) => Self::Struct(
+                name.clone(),
+                args.iter().map(|a| a.substitute(bindings)).collect(),
             ),
             other => other.clone(),
         }
@@ -135,7 +147,15 @@ impl Type {
                 None if ENUMS.with(|e| e.borrow().contains_key(other)) => {
                     Ok(Self::Enum(other.to_owned()))
                 }
-                None => Ok(Self::Struct(other.to_owned())),
+                None => match irq_ast::struct_args(other) {
+                    Some((base, args)) => Ok(Self::Struct(
+                        base.to_owned(),
+                        args.into_iter()
+                            .map(Self::parse)
+                            .collect::<Result<_, _>>()?,
+                    )),
+                    None => Ok(Self::Struct(other.to_owned(), Vec::new())),
+                },
             },
         }
     }
@@ -162,6 +182,8 @@ pub struct EnumDef {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StructDef {
     pub name: String,
+    /// `struct Page<T>`: the type parameters, used as `Type::Param` in the fields.
+    pub type_params: Vec<String>,
     pub fields: Vec<(String, Type)>,
 }
 
@@ -173,6 +195,9 @@ thread_local! {
     static STRUCTS: std::cell::RefCell<HashMap<String, Vec<(String, Type)>>> =
         std::cell::RefCell::new(HashMap::new());
     /// Enum type -> variant names in declaration order.
+    /// Generic struct -> its type parameters (`Page` -> `["T"]`).
+    static STRUCT_PARAMS: std::cell::RefCell<HashMap<String, Vec<String>>> =
+        std::cell::RefCell::new(HashMap::new());
     static ENUMS: std::cell::RefCell<HashMap<String, Vec<String>>> =
         std::cell::RefCell::new(HashMap::new());
     /// Variant as written in source (`Circle`, `geo.Circle`) -> (enum type, variant, has fields).
@@ -196,15 +221,66 @@ fn variant_of(expr: &ast::Expression, locals: &Locals) -> Option<(String, String
     VARIANTS.with(|v| v.borrow().get(&written).cloned())
 }
 
-fn field_type(struct_name: &str, field: &str) -> Result<Type, LowerError> {
-    STRUCTS.with(|structs| {
+/// The type of `field` in struct `struct_name` with type arguments `args`.
+fn field_type(struct_name: &str, args: &[Type], field: &str) -> Result<Type, LowerError> {
+    let declared = STRUCTS.with(|structs| {
         structs
             .borrow()
             .get(struct_name)
             .and_then(|fields| fields.iter().find(|(n, _)| n == field))
             .map(|(_, ty)| ty.clone())
             .ok_or_else(|| LowerError(format!("unknown field `{struct_name}.{field}`")))
+    })?;
+    Ok(declared.substitute(&struct_bindings(struct_name, args)))
+}
+
+/// `[("T", Order)]` for `Page<Order>`.
+fn struct_bindings(struct_name: &str, args: &[Type]) -> Vec<(String, Type)> {
+    STRUCT_PARAMS.with(|p| {
+        p.borrow()
+            .get(struct_name)
+            .map(|params| params.iter().cloned().zip(args.iter().cloned()).collect())
+            .unwrap_or_default()
     })
+}
+
+/// The type a struct literal builds: a generic struct's arguments come from the
+/// expected type, or else from the field values (the checker made sure they agree).
+fn construct_type(
+    name: &str,
+    fields: &[(String, ast::Expression)],
+    hint: Option<&Type>,
+    locals: &Locals,
+    signatures: &Signatures,
+) -> Result<Type, LowerError> {
+    let Some(params) = STRUCT_PARAMS.with(|p| p.borrow().get(name).cloned()) else {
+        return Ok(Type::Struct(name.to_owned(), Vec::new()));
+    };
+    if let Some(Type::Struct(hinted, args)) = hint
+        && hinted == name
+        && args.len() == params.len()
+    {
+        return Ok(Type::Struct(name.to_owned(), args.clone()));
+    }
+    let mut bindings = Vec::new();
+    for (field, value) in fields {
+        let declared = field_type(name, &[], field)?;
+        if declared.mentions_param() && !irq_ast::needs_context(value) {
+            let actual = expression_type(value, locals, signatures)?;
+            declared.bind(&actual, &mut bindings);
+        }
+    }
+    let args = params
+        .iter()
+        .map(|p| {
+            bindings
+                .iter()
+                .find(|(b, _)| b == p)
+                .map(|(_, ty)| ty.clone())
+                .ok_or_else(|| LowerError(format!("cannot tell `{p}` of `{name}`")))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Type::Struct(name.to_owned(), args))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -474,8 +550,10 @@ pub fn lower_with(module: &ast::Module, imports: &[ast::Interface]) -> Result<Mo
         .structs
         .iter()
         .map(|s| {
+            set_type_params(&s.type_params);
             Ok(StructDef {
                 name: s.name.clone(),
+                type_params: s.type_params.clone(),
                 fields: s
                     .fields
                     .iter()
@@ -484,19 +562,32 @@ pub fn lower_with(module: &ast::Module, imports: &[ast::Interface]) -> Result<Mo
             })
         })
         .collect::<Result<Vec<_>, LowerError>>()?;
+    set_type_params(&[]);
+    let mut struct_params: HashMap<String, Vec<String>> = module
+        .structs
+        .iter()
+        .filter(|s| !s.type_params.is_empty())
+        .map(|s| (s.name.clone(), s.type_params.clone()))
+        .collect();
     let mut known_structs: HashMap<String, Vec<(String, Type)>> = structs
         .iter()
         .map(|s| (s.name.clone(), s.fields.clone()))
         .collect();
     for iface in imports {
         for item in &iface.structs {
+            set_type_params(&item.type_params);
             let fields = item
                 .fields
                 .iter()
                 .map(|(f, ty)| Ok((f.clone(), Type::parse(ty)?)))
                 .collect::<Result<Vec<_>, LowerError>>()?;
-            known_structs.insert(format!("{}.{}", iface.module, item.name), fields);
+            let qualified = format!("{}.{}", iface.module, item.name);
+            if !item.type_params.is_empty() {
+                struct_params.insert(qualified.clone(), item.type_params.clone());
+            }
+            known_structs.insert(qualified, fields);
         }
+        set_type_params(&[]);
         for item in iface.enums.iter().filter(|e| e.public) {
             let qualified = format!("{}.{}", iface.module, item.name);
             for (v, fields) in &item.variants {
@@ -544,6 +635,7 @@ pub fn lower_with(module: &ast::Module, imports: &[ast::Interface]) -> Result<Mo
         }
     }
     STRUCTS.with(|map| *map.borrow_mut() = known_structs);
+    STRUCT_PARAMS.with(|map| *map.borrow_mut() = struct_params);
     let mut signatures: Signatures = module
         .functions
         .iter()
@@ -732,10 +824,10 @@ fn lower_block(
                     .0
                     .clone();
                 for field in path {
-                    let Type::Struct(struct_name) = &ty else {
+                    let Type::Struct(struct_name, args) = &ty else {
                         return Err(LowerError(format!("`{name}` is not a struct")));
                     };
-                    ty = field_type(struct_name, field)?;
+                    ty = field_type(struct_name, args, field)?;
                 }
                 Ok(Statement::SetField {
                     name: name.clone(),
@@ -808,9 +900,10 @@ fn lower_block(
                         let mut arm_locals = locals.clone();
                         if let Some(binding) = &arm.binding {
                             let bound = match (&enum_name, &scrutinee.ty) {
-                                (Some(enum_name), _) => {
-                                    Type::Struct(irq_ast::payload_type(enum_name, &arm.variant))
-                                }
+                                (Some(enum_name), _) => Type::Struct(
+                                    irq_ast::payload_type(enum_name, &arm.variant),
+                                    Vec::new(),
+                                ),
                                 (None, Type::Opt(inner)) => (**inner).clone(),
                                 _ => unreachable!("checked above"),
                             };
@@ -866,7 +959,7 @@ fn lower_expr(
                     fields
                         .iter()
                         .map(|(field, value)| {
-                            let ty = field_type(&payload, field)?;
+                            let ty = field_type(&payload, &[], field)?;
                             Ok((
                                 field.clone(),
                                 lower_expr(value, Some(&ty), locals, signatures)?,
@@ -950,10 +1043,14 @@ fn lower_expr(
             (inner.ty.clone(), ExpressionKind::Try(Box::new(inner)))
         }
         E::Construct { name, fields } => {
+            let built = construct_type(name, fields, hint, locals, signatures)?;
+            let Type::Struct(_, args) = &built else {
+                unreachable!("a struct literal builds a struct")
+            };
             let fields = fields
                 .iter()
                 .map(|(field, value)| {
-                    let ty = field_type(name, field)?;
+                    let ty = field_type(name, args, field)?;
                     Ok((
                         field.clone(),
                         lower_expr(value, Some(&ty), locals, signatures)?,
@@ -961,7 +1058,7 @@ fn lower_expr(
                 })
                 .collect::<Result<Vec<_>, LowerError>>()?;
             (
-                Type::Struct(name.clone()),
+                built.clone(),
                 ExpressionKind::Construct {
                     name: name.clone(),
                     fields,
@@ -970,11 +1067,11 @@ fn lower_expr(
         }
         E::Field { value, field } => {
             let value = lower_expr(value, None, locals, signatures)?;
-            let Type::Struct(struct_name) = &value.ty else {
+            let Type::Struct(struct_name, args) = &value.ty else {
                 return Err(LowerError(format!("field `{field}` of a non-struct")));
             };
             (
-                field_type(struct_name, field)?,
+                field_type(struct_name, args, field)?,
                 ExpressionKind::Field {
                     value: Box::new(value),
                     field: field.clone(),
@@ -1378,7 +1475,7 @@ fn type_name(ty: &Type) -> &'static str {
         Type::Download => "Download",
         Type::Error => "error",
         Type::List(_) => "list",
-        Type::Struct(_) => "struct",
+        Type::Struct(..) => "struct",
         Type::Enum(_) => "enum",
         Type::Opt(_) => "opt",
         Type::Map(..) => "map",
@@ -1428,10 +1525,12 @@ fn expression_type(
             .get(name)
             .map(|(ty, _)| ty.clone())
             .ok_or_else(|| LowerError(format!("unknown local `{name}`"))),
-        ast::Expression::Construct { name, .. } => Ok(Type::Struct(name.clone())),
+        ast::Expression::Construct { name, fields } => {
+            construct_type(name, fields, None, locals, signatures)
+        }
         ast::Expression::Field { value, field } => {
             match expression_type(value, locals, signatures)? {
-                Type::Struct(struct_name) => field_type(&struct_name, field),
+                Type::Struct(struct_name, args) => field_type(&struct_name, &args, field),
                 _ => Err(LowerError(format!("field `{field}` of a non-struct"))),
             }
         }

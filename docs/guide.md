@@ -199,7 +199,7 @@ use <other_module>             # zero or more, right after `mod`
 | `opt<T>` | `some(value)`, `none` | a value that may be missing; read it with `match` ([below](#optional-values-optt)) |
 | `Dir` | — | a directory capability; only the host can create one ([§16](#16-files-and-capabilities)) |
 
-There are **no** floats (use `dec`), chars, tuples, generic structs, references or `null`. Use the patterns in [§22](#22-cookbook) instead.
+There are **no** floats (use `dec`), chars, tuples, generic enums, references or `null`. Use the patterns in [§22](#22-cookbook) instead.
 
 ### Value semantics
 
@@ -699,6 +699,43 @@ fn total<T: Number>(xs: list<T>) -> T
   sum leaves `i32`.
 - A function with `<U: Number>` may pass a `U` where `T: Ordered` or `T: Number` is needed;
   with `<U: Ordered>` it may not call `total`.
+
+#### Generic structs: `struct Page<T>`
+
+```irq
+mod paging
+
+pub struct Order
+  id: u64
+
+pub struct Page<T>
+  items: list<T>
+  number: u64
+  more: bool
+
+fn page_of<T>(xs: list<T>, number: u64) -> Page<T>
+  body:
+    return Page(items: xs, number: number, more: false)
+
+pub fn first_page(orders: list<Order>) -> Page<Order>
+  body:
+    return page_of(orders, 0)
+
+pub fn empty() -> Page<str>
+  body:
+    return Page(items: [], number: 0, more: false)
+```
+
+- A struct can take type parameters: `struct Pair<A, B>`. Each one is used by a field, and
+  they take no constraints (put `T: Ordered` on the functions that need it).
+- Name it with its types everywhere: `Page<Order>`, `list<Page<str>>`, `shop.Page<Order>`.
+  A bare `Page` is an error.
+- Building one finds `T` from its fields (`items: orders` makes `Page<Order>`) or, when the
+  fields do not tell (`items: []`), from the expected type. A field of a `Page<Order>` has
+  `Order` in place of `T`: `page.items` is a `list<Order>`.
+- A generic struct is a value like any other: JSON, route answers (the OpenAPI schema is
+  `Page_Order`), `==`. It cannot be a database row, and it cannot hold itself except
+  through a list.
 
 ---
 
@@ -1982,7 +2019,7 @@ syntax that is not in this guide: anything not described here does not exist.
 ## 24. Limits and what does not exist
 
 **Not in the language (yet):** floating point (`dec` covers money), `char`, tuples,
-generic structs and enums, bounds on type parameters, closures, traits/interfaces, references, `null`, exceptions, global
+generic enums, traits/interfaces, references, `null`, exceptions, global
 variables, hexadecimal literals, multi-line strings, network,
 randomness, processes, files other than through `Dir`, and binary data (`bytes`).
 

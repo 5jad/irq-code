@@ -108,7 +108,7 @@ fn column(modules: &[Module], module: &Module, value: &DbValue, ty: &Type) -> Op
         (Type::Str, DbValue::Text(s)) => Value::Str(s.clone()),
         (Type::Dec, DbValue::Text(s)) => Value::Dec(crate::dec::__rt_dec_parse(s)?),
         (Type::Dec, DbValue::Int(n)) => Value::Dec(crate::dec::__rt_dec_from_int(i128::from(*n))),
-        (Type::Struct(name), v) if is_typed_id(modules, module, name) => {
+        (Type::Struct(name, _), v) if is_typed_id(modules, module, name) => {
             let (owner, fields) = fields_of(modules, module, name)?;
             let (field, field_ty) = &fields[0];
             Value::Struct(vec![(field.clone(), column(modules, owner, v, field_ty)?)])
@@ -126,7 +126,7 @@ pub fn row(
     values: &[DbValue],
     ty: &Type,
 ) -> Option<Value> {
-    if let Type::Struct(name) = ty
+    if let Type::Struct(name, _) = ty
         && !is_typed_id(modules, module, name)
     {
         let (owner, fields) = fields_of(modules, module, name)?;

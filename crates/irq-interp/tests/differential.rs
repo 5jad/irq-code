@@ -237,7 +237,7 @@ fn printable(ty: &Type) -> bool {
     match ty {
         Type::List(e) | Type::Opt(e) => printable(e),
         Type::Map(k, v) => printable(k) && printable(v),
-        Type::Struct(_) | Type::Enum(_) | Type::Dir | Type::Cap(_) | Type::Error => false,
+        Type::Struct(..) | Type::Enum(_) | Type::Dir | Type::Cap(_) | Type::Error => false,
         _ => true,
     }
 }

@@ -366,7 +366,7 @@ pub(crate) fn check_sql(app: &WebApp, modules: &[Module], schema: &Schema) -> Ve
                 let names: Vec<&str> = columns.iter().map(|c| c.name()).collect();
                 let row = row_type(call.op, call.ty);
                 match row {
-                    Type::Struct(name) if row_fields(modules, module, name).is_some() => {
+                    Type::Struct(name, _) if row_fields(modules, module, name).is_some() => {
                         let fields = row_fields(modules, module, name).unwrap_or_default();
                         let shown = crate::unmangle(name);
                         for (field, ty) in fields {
@@ -428,7 +428,7 @@ fn irq_type_name(ty: &Type) -> String {
         Type::Dec => "dec".into(),
         Type::Opt(inner) => format!("opt<{}>", irq_type_name(inner)),
         Type::List(inner) => format!("list<{}>", irq_type_name(inner)),
-        Type::Struct(name) | Type::Enum(name) => crate::unmangle(name),
+        Type::Struct(name, _) | Type::Enum(name) => crate::unmangle(name),
         other => format!("{other:?}"),
     }
 }

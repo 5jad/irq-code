@@ -233,13 +233,45 @@ pub struct InterfaceFn {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InterfaceStruct {
     pub name: String,
+    pub type_params: Vec<String>,
     /// `(field, type)` in declaration order.
     pub fields: Vec<(String, String)>,
     pub public: bool,
 }
 
+/// `Page<Order, str>` → `("Page", ["Order", "str"])`: a generic struct type with
+/// its arguments (not `list`, `opt` or `map`).
+pub fn struct_args(ty: &str) -> Option<(&str, Vec<&str>)> {
+    let open = ty.find('<')?;
+    let base = &ty[..open];
+    if matches!(base, "list" | "opt" | "map") || !ty.ends_with('>') {
+        return None;
+    }
+    let inner = &ty[open + 1..ty.len() - 1];
+    let mut args = Vec::new();
+    let mut depth = 0;
+    let mut start = 0;
+    for (i, c) in inner.char_indices() {
+        match c {
+            '<' => depth += 1,
+            '>' => depth -= 1,
+            ',' if depth == 0 => {
+                args.push(inner[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    args.push(inner[start..].trim());
+    Some((base, args))
+}
+
 /// Rewrites a type of `module` so local struct names become `module.Name`.
 pub fn qualify_type(ty: &str, module: &Module) -> String {
+    if let Some((base, args)) = struct_args(ty) {
+        let args: Vec<String> = args.iter().map(|a| qualify_type(a, module)).collect();
+        return format!("{}<{}>", qualify_type(base, module), args.join(", "));
+    }
     if let Some(elem) = list_element(ty) {
         return format!("list<{}>", qualify_type(elem, module));
     }
@@ -289,6 +321,7 @@ pub fn interface(module: &Module) -> Interface {
             .iter()
             .map(|s| InterfaceStruct {
                 name: s.name.clone(),
+                type_params: s.type_params.clone(),
                 fields: s
                     .fields
                     .iter()
@@ -327,6 +360,8 @@ pub fn interface(module: &Module) -> Interface {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StructDef {
     pub name: String,
+    /// `struct Page<T>`: the type parameters (empty for a plain struct).
+    pub type_params: Vec<String>,
     /// `pub struct`: visible to modules that `use` this one.
     pub public: bool,
     pub line: usize,
@@ -1072,6 +1107,13 @@ pub fn bind_type_params(
     } else if let (Some((pk, pv)), Some((ak, av))) = (map_types(pattern), map_types(actual)) {
         bind_type_params(pk, ak, params, bindings);
         bind_type_params(pv, av, params, bindings);
+    } else if let (Some((pb, pa)), Some((ab, aa))) = (struct_args(pattern), struct_args(actual))
+        && pb == ab
+        && pa.len() == aa.len()
+    {
+        for (p, a) in pa.iter().zip(&aa) {
+            bind_type_params(p, a, params, bindings);
+        }
     }
 }
 
@@ -1093,6 +1135,10 @@ pub fn substitute_type(ty: &str, bindings: &[(String, String)]) -> String {
             substitute_type(value, bindings)
         );
     }
+    if let Some((base, args)) = struct_args(ty) {
+        let args: Vec<String> = args.iter().map(|a| substitute_type(a, bindings)).collect();
+        return format!("{base}<{}>", args.join(", "));
+    }
     ty.to_owned()
 }
 
@@ -1103,6 +1149,8 @@ pub fn mentions_type_param(ty: &str, params: &[String]) -> bool {
         || opt_element(ty).is_some_and(|e| mentions_type_param(e, params))
         || map_types(ty)
             .is_some_and(|(k, v)| mentions_type_param(k, params) || mentions_type_param(v, params))
+        || struct_args(ty)
+            .is_some_and(|(_, args)| args.iter().any(|a| mentions_type_param(a, params)))
 }
 
 /// An argument whose type comes from its context (`[]`, `none`, `5`, `[1, 2]`):

@@ -666,6 +666,26 @@ impl __RtJsonParser {
 /// `IrqJson` for a struct (also a variant payload): an object with every field,
 /// in declaration order; decoding rejects unknown fields and needs every non-`opt` one.
 fn emit_struct_json(path: &str, fields: &[(String, Type)], out: &mut String) {
+    emit_generic_struct_json(path, &[], fields, out);
+}
+
+/// `emit_struct_json` for a struct with type parameters (`Page<T>`).
+fn emit_generic_struct_json(
+    path: &str,
+    params: &[String],
+    fields: &[(String, Type)],
+    out: &mut String,
+) {
+    let (generics, path) = if params.is_empty() {
+        (String::new(), path.to_owned())
+    } else {
+        let names: Vec<String> = params.iter().map(|p| format!("IrqParam{p}")).collect();
+        let bounded: Vec<String> = names.iter().map(|n| format!("{n}: IrqJson")).collect();
+        (
+            format!("<{}>", bounded.join(", ")),
+            format!("{path}<{}>", names.join(", ")),
+        )
+    };
     let mut encode = String::from("out.push('{');");
     for (i, (name, _)) in fields.iter().enumerate() {
         if i > 0 {
@@ -685,7 +705,7 @@ fn emit_struct_json(path: &str, fields: &[(String, Type)], out: &mut String) {
         .collect();
     writeln!(
         out,
-        "impl IrqJson for {path} {{\n    fn irq_json(&self, out: &mut String) {{ {encode} }}\n    fn irq_from_json(v: &IrqJsonValue) -> Option<Self> {{\n        let IrqJsonValue::Obj(entries) = v else {{ return None }};\n        if let Some((k, _)) = entries.iter().find(|(k, _)| !matches!(k.as_str(), {})) {{ __rt_json_crumb(format!(\".{{}}\", k)); return None; }}\n        Some(Self {{ {} }})\n    }}\n}}\n",
+        "impl{generics} IrqJson for {path} {{\n    fn irq_json(&self, out: &mut String) {{ {encode} }}\n    fn irq_from_json(v: &IrqJsonValue) -> Option<Self> {{\n        let IrqJsonValue::Obj(entries) = v else {{ return None }};\n        if let Some((k, _)) = entries.iter().find(|(k, _)| !matches!(k.as_str(), {})) {{ __rt_json_crumb(format!(\".{{}}\", k)); return None; }}\n        Some(Self {{ {} }})\n    }}\n}}\n",
         names.join(" | "),
         decoded.join(", ")
     )
@@ -919,8 +939,8 @@ fn db_scalar(ty: &Type) -> bool {
 fn db_column(ty: &Type, module: &str, ids: &BTreeSet<String>) -> bool {
     match ty {
         Type::Opt(inner) => db_column(inner, module, ids) && !matches!(**inner, Type::Opt(_)),
-        Type::Struct(name) if name.contains('.') => ids.contains(name),
-        Type::Struct(name) => ids.contains(&format!("{module}.{name}")),
+        Type::Struct(name, _) if name.contains('.') => ids.contains(name),
+        Type::Struct(name, _) => ids.contains(&format!("{module}.{name}")),
         other => db_scalar(other),
     }
 }
@@ -982,15 +1002,27 @@ fn emit_items(module: &Module, db: &DbIds, out: &mut String) -> Result<(), Codeg
             .iter()
             .map(|(name, ty)| format!("pub __irq_{name}: {}", rust_type(ty)))
             .collect();
+        let generics = if def.type_params.is_empty() {
+            String::new()
+        } else {
+            let names: Vec<String> = def
+                .type_params
+                .iter()
+                .map(|p| format!("IrqParam{p}"))
+                .collect();
+            format!("<{}>", names.join(", "))
+        };
         writeln!(
             out,
-            "#[derive(Debug, Clone, PartialEq, Eq)]\n#[allow(non_camel_case_types)]\npub struct __irqs_{} {{ {} }}\n",
+            "#[derive(Debug, Clone, PartialEq, Eq)]\n#[allow(non_camel_case_types)]\npub struct __irqs_{}{generics} {{ {} }}\n",
             def.name,
             fields.join(", ")
         )
         .unwrap();
-        emit_struct_json(&struct_path(&def.name), &def.fields, out);
-        if let Some(ids) = db {
+        emit_generic_struct_json(&struct_path(&def.name), &def.type_params, &def.fields, out);
+        if let Some(ids) = db
+            && def.type_params.is_empty()
+        {
             emit_struct_db(&module.name, &def.name, &def.fields, ids, out);
         }
     }
@@ -1177,9 +1209,23 @@ fn runner(
                     format!("format!(\"\\\"{name}\\\":{{}}\", __RtJson::json(&self.__irq_{name}))")
                 })
                 .collect();
+            let (generics, args) = if def.type_params.is_empty() {
+                (String::new(), String::new())
+            } else {
+                let names: Vec<String> = def
+                    .type_params
+                    .iter()
+                    .map(|p| format!("IrqParam{p}"))
+                    .collect();
+                let bounded: Vec<String> = names.iter().map(|n| format!("{n}: __RtJson")).collect();
+                (
+                    format!("<{}>", bounded.join(", ")),
+                    format!("<{}>", names.join(", ")),
+                )
+            };
             writeln!(
                 out,
-                "impl __RtJson for {path}__irqs_{} {{ fn json(&self) -> String {{ format!(\"{{{{{{}}}}}}\", [{}].join(\",\")) }} }}",
+                "impl{generics} __RtJson for {path}__irqs_{}{args} {{ fn json(&self) -> String {{ format!(\"{{{{{{}}}}}}\", [{}].join(\",\")) }} }}",
                 def.name,
                 fields.join(", ")
             )
@@ -1280,7 +1326,7 @@ fn runner(
             ),
             // Lists, structs, enums, maps and `opt` come as JSON, read like
             // `decode_json` (`'[1, 2]'`, `'{"x": 1}'`, `null`).
-            Type::List(_) | Type::Struct(_) | Type::Enum(_) | Type::Opt(_) | Type::Map(..) => {
+            Type::List(_) | Type::Struct(..) | Type::Enum(_) | Type::Opt(_) | Type::Map(..) => {
                 format!(
                     "__rt_json_decode::<{}>(&args[{at}]).unwrap_or_else(|_| __rt_usage(\"argument `{name}` must be JSON of its type, as `decode_json` reads it\"))",
                     rust_type(ty)
@@ -1857,7 +1903,7 @@ fn emit_expr(expr: &Expression) -> Result<String, CodegenError> {
                         | Type::Upload
                         | Type::Download
                         | Type::List(_)
-                        | Type::Struct(_)
+                        | Type::Struct(..)
                         | Type::Opt(_)
                         | Type::Map(..)
                         | Type::Enum(_)
@@ -1994,7 +2040,11 @@ fn emit_binary(
 fn irq_type(ty: &Type) -> String {
     match ty {
         Type::List(elem) => format!("list<{}>", irq_type(elem)),
-        Type::Struct(name) | Type::Enum(name) | Type::Param(name) => name.clone(),
+        Type::Struct(name, args) if !args.is_empty() => {
+            let args: Vec<String> = args.iter().map(irq_type).collect();
+            format!("{name}<{}>", args.join(", "))
+        }
+        Type::Struct(name, _) | Type::Enum(name) | Type::Param(name) => name.clone(),
         Type::Opt(inner) => format!("opt<{}>", irq_type(inner)),
         Type::Map(key, value) => format!("map<{}, {}>", irq_type(key), irq_type(value)),
         Type::Dir => "Dir".into(),
@@ -2019,7 +2069,11 @@ fn rust_type(ty: &Type) -> String {
         Type::Str | Type::Html | Type::Redirect | Type::Upload | Type::Download => "String".into(),
         Type::Error => "IrqError".into(),
         Type::List(elem) => format!("Vec<{}>", rust_type(elem)),
-        Type::Struct(name) => struct_path(name),
+        Type::Struct(name, args) if !args.is_empty() => {
+            let args: Vec<String> = args.iter().map(rust_type).collect();
+            format!("{}<{}>", struct_path(name), args.join(", "))
+        }
+        Type::Struct(name, _) => struct_path(name),
         Type::Enum(name) => enum_path(name),
         Type::Opt(inner) => format!("Option<{}>", rust_type(inner)),
         Type::Cap(cap) => format!("Irq{cap}"),

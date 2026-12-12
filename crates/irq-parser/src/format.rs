@@ -191,7 +191,13 @@ fn type_tokens(tokens: &[Token]) -> Vec<bool> {
     }
     let mut i = 0;
     while i < tokens.len() {
-        let starts_type = matches!(ident(&tokens[i]), Some("list" | "opt" | "map"))
+        // `Page<T>`: a generic struct (a CamelCase name; `MAX < LIMIT` is a comparison).
+        let generic_struct = ident(&tokens[i]).is_some_and(|name| {
+            name.starts_with(|c: char| c.is_ascii_uppercase())
+                && name.chars().any(|c| c.is_ascii_lowercase())
+        });
+        let starts_type = (matches!(ident(&tokens[i]), Some("list" | "opt" | "map"))
+            || generic_struct)
             && matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokenKind::Lt))
             && matches!(
                 tokens.get(i + 2).map(|t| &t.kind),

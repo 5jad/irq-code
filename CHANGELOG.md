@@ -5,6 +5,13 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **Generic structs.** `struct Page<T>` declares a struct with type parameters; it is named
+  with its types (`Page<Order>`, `shop.Page<Order>`), built with `Page(items: xs, ...)` (the
+  fields or the expected type decide `T`), and its fields have the argument in place of `T`.
+  JSON, route answers, OpenAPI (`Page_Order`), the interpreter and the Rust backend all
+  support it. The shop example has a paged route, `/products/pages`
+  ([guide](docs/guide.md#generic-structs-struct-paget)).
+
 - **Constraints on type parameters.** `fn largest<T: Ordered>(...)` may use `<` `<=` `>` `>=`,
   `sort`, `min`, `max` and a `sort_by` key on a `T`; `fn total<T: Number>(...)` may also use
   `+` `-` `*` and `sum`. Calls must give an integer type or `dec` (`Ordered`: also `str`).

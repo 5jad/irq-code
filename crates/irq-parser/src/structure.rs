@@ -650,9 +650,11 @@ impl<'t> Parser<'_, 't> {
         } else {
             line.tokens
         };
-        let name = match tokens {
-            [kw, name_tok] if self.spaced(kw, name_tok) => match &name_tok.kind {
-                TokenKind::Ident(name) if valid_ident(name) => name.clone(),
+        let (name, type_params) = match tokens {
+            [kw, name_tok, rest @ ..] if self.spaced(kw, name_tok) => match &name_tok.kind {
+                TokenKind::Ident(name) if valid_ident(name) => {
+                    (name.clone(), self.struct_type_params(name_tok, rest, span)?)
+                }
                 _ => return Err(at(span, "invalid struct name")),
             },
             _ => return Err(at(span, "invalid struct name")),
@@ -704,10 +706,76 @@ impl<'t> Parser<'_, 't> {
         }
         Ok(StructDef {
             name,
+            type_params,
             public,
             line: number,
             fields,
         })
+    }
+
+    /// `<T, U>` after a struct name (nothing for a plain struct).
+    fn struct_type_params(
+        &self,
+        name_tok: &Token,
+        rest: &[Token],
+        span: Span,
+    ) -> Result<Vec<String>, ParseError> {
+        if rest.is_empty() {
+            return Ok(Vec::new());
+        }
+        let list_error = || {
+            at(
+                span,
+                "a generic struct is written `struct Name<T, U>`: uppercase names, `, ` between them",
+            )
+        };
+        if !matches!(rest[0].kind, TokenKind::Lt) || !self.adjacent(name_tok, &rest[0]) {
+            return Err(at(span, "invalid struct name"));
+        }
+        let mut params: Vec<String> = Vec::new();
+        let mut k = 1;
+        loop {
+            let tok = rest.get(k).ok_or_else(list_error)?;
+            let TokenKind::Ident(param) = &tok.kind else {
+                return Err(list_error());
+            };
+            if !self.adjacent(&rest[k - 1], tok) && !matches!(rest[k - 1].kind, TokenKind::Comma) {
+                return Err(list_error());
+            }
+            if !valid_ident(param) || !param.starts_with(|c: char| c.is_ascii_uppercase()) {
+                return Err(at(
+                    span,
+                    &format!(
+                        "type parameter `{param}` must start with an uppercase letter, like `T`"
+                    ),
+                ));
+            }
+            if params.contains(param) {
+                return Err(at(span, &format!("duplicate type parameter `{param}`")));
+            }
+            params.push(param.clone());
+            let sep = rest.get(k + 1).ok_or_else(list_error)?;
+            if !self.adjacent(tok, sep) {
+                return Err(list_error());
+            }
+            match sep.kind {
+                TokenKind::Comma => {
+                    let next = rest.get(k + 2).ok_or_else(list_error)?;
+                    if self.gap(sep, next) != " " {
+                        return Err(list_error());
+                    }
+                    k += 2;
+                }
+                TokenKind::Gt if k + 2 == rest.len() => return Ok(params),
+                TokenKind::Colon => {
+                    return Err(at(
+                        span,
+                        "a struct's type parameters have no constraints; put `T: Ordered` on the functions that need it",
+                    ));
+                }
+                _ => return Err(list_error()),
+            }
+        }
     }
 
     fn enum_decl(&mut self) -> Result<EnumDef, ParseError> {
@@ -900,11 +968,45 @@ impl<'t> Parser<'_, 't> {
                     && self.adjacent(dot, next)
                     && let TokenKind::Ident(member) = &next.kind
                 {
-                    return Some((format!("{name}.{member}"), i + 3));
+                    return self.type_arguments(tokens, i + 3, format!("{name}.{member}"));
                 }
-                Some((name.clone(), i + 1))
+                self.type_arguments(tokens, i + 1, name.clone())
             }
             _ => None,
+        }
+    }
+
+    /// `Base` or `Base<A, B>` (a generic struct): `i` is the token after `Base`.
+    fn type_arguments(&self, tokens: &[Token], i: usize, base: String) -> Option<(String, usize)> {
+        let Some(open) = tokens.get(i) else {
+            return Some((base, i));
+        };
+        if !matches!(open.kind, TokenKind::Lt)
+            || !self.adjacent(&tokens[i - 1], open)
+            || !base
+                .split('.')
+                .next_back()?
+                .starts_with(|c: char| c.is_ascii_uppercase())
+        {
+            return Some((base, i));
+        }
+        if !self.adjacent(open, tokens.get(i + 1)?) {
+            return None;
+        }
+        let mut args: Vec<String> = Vec::new();
+        let mut k = i + 1;
+        loop {
+            let (arg, next) = self.parse_type(tokens, k)?;
+            args.push(arg);
+            let sep = tokens.get(next)?;
+            if !self.adjacent(&tokens[next - 1], sep) {
+                return None;
+            }
+            match sep.kind {
+                TokenKind::Comma if self.gap(sep, tokens.get(next + 1)?) == " " => k = next + 1,
+                TokenKind::Gt => return Some((format!("{base}<{}>", args.join(", ")), next + 1)),
+                _ => return None,
+            }
         }
     }
 

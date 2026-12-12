@@ -1,0 +1,49 @@
+mod generic_structs
+
+# `struct Page<T>`: a struct with a type parameter. Name it with its type, like
+# `Page<Order>`; building one finds `T` from its fields or from the context.
+pub struct Order
+  id: u64
+  total: i64
+
+pub struct Page<T>
+  items: list<T>
+  number: u64
+  more: bool
+
+pub struct Pair<A, B>
+  first: A
+  second: B
+
+fn page_of<T>(xs: list<T>, number: u64, size: u64) -> Page<T>
+  body:
+    let mut items: list<T> = []
+    let start: u64 = number * size
+    for i in range(0, len(xs)):
+      if i >= start and i < start + size:
+        items = push(items, get(xs, i))
+    return Page(items: items, number: number, more: len(xs) > start + size)
+
+fn count<T>(page: Page<T>) -> u64
+  body:
+    return len(page.items)
+
+pub fn order_page(totals: list<i64>, number: u64) -> Page<Order>
+  requires: number < 1000
+  body:
+    let mut orders: list<Order> = []
+    for t in totals:
+      orders = push(orders, Order(id: len(orders) + 1, total: t))
+    return page_of(orders, number, 2)
+
+pub fn order_count(totals: list<i64>) -> u64
+  body:
+    return count(order_page(totals, 0))
+
+pub fn empty_page() -> Page<str>
+  body:
+    return Page(items: [], number: 0, more: false)
+
+pub fn swap(pair: Pair<i32, str>) -> Pair<str, i32>
+  body:
+    return Pair(first: pair.second, second: pair.first)

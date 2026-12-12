@@ -97,6 +97,7 @@ pub(crate) fn parse_inner(source: &str) -> Result<Module, ParseError> {
             }
             structs.push(StructDef {
                 name: struct_name.to_owned(),
+                type_params: Vec::new(),
                 public: struct_public,
                 line,
                 fields,

@@ -1,4 +1,21 @@
 # Pure rules that any feature may use: no capabilities, no effects, no `use`.
+
+# One page of any list: `Page<Product>`, `Page<Order>`.
+pub struct Page<T>
+  items: list<T>
+  number: u64
+  more: bool
+
+pub fn paginate<T>(xs: list<T>, number: u64, size: u64) -> Page<T>
+  requires: size > 0 and number < 1000000 and size < 1000
+  body:
+    let start: u64 = number * size
+    let mut items: list<T> = []
+    for i in range(0, len(xs)):
+      if i >= start and i < start + size:
+        items = push(items, get(xs, i))
+    return Page(items: items, number: number, more: len(xs) > start + size)
+
 pub fn within(value: u64, limit: opt<u64>) -> bool
   body:
     match limit:
@@ -12,3 +29,11 @@ test "no limit lets everything through"
     assert(within(1000, none))
     assert(within(5, some(5)))
     assert(not within(6, some(5)))
+
+test "a page holds its slice of the list"
+  body:
+    let xs: list<i32> = [1, 2, 3]
+    let page: Page<i32> = paginate(xs, 1, 2)
+    assert(page.items == [3])
+    assert(not page.more)
+    assert(paginate(xs, 0, 2).more)

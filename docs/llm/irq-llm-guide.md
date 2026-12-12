@@ -23,7 +23,7 @@ mod <name>
 ## Types
 `i32` `i64` `u32` `u64` `bool` `str` `()`, your structs and enums, `list<T>` where T is any of
 those except `()` (lists may nest: `list<list<i64>>`), `map<K, V>` and `opt<T>` (below).
-Nothing else: no floats, references or null. Generic functions exist (below); generic structs do not.
+Nothing else: no floats, references or null. Generic functions and generic structs exist (below).
 - Integer literals take the type their context expects. Two operands must have the same type.
 - Convert integers explicitly with `to_i32(x)`, `to_i64(x)`, `to_u32(x)`, `to_u64(x)`.
   Lossless conversions (`u32`->`u64`, `i32`->`i64`, `u32`->`i64`) are plain calls. Every other
@@ -207,7 +207,12 @@ let c: u64 = count_of(names, "Ada")    # names: list<str>, so T = str
 - Each call decides `T` from arguments with a known type; `[]`, `none` and numbers do not
   decide it. `count_of(xs, 3)` works (`xs` decides), `wrap(3)` alone does not: write
   `let w: opt<i64> = wrap(3)`. `T` is never `()`, `Dir` or `opt<...>` inside `opt<T>`.
-- No `decode_json`/`query` into a type with `T`; no generic `main`; no generic structs.
+- No `decode_json`/`query` into a type with `T`; no generic `main`.
+- Generic structs: `struct Page<T>` with fields that use `T` (no constraints on a struct).
+  Always name it with its types: `Page<Order>`, `shop.Page<Order>`; a bare `Page` is an
+  error. `Page(items: orders, number: 0)` finds `T` from the fields; with `items: []` it
+  needs a typed context (`let p: Page<str> = Page(items: [], number: 0)`). `p.items` is a
+  `list<Order>`. Not a database row.
 
 ## Lists and strings (built-in functions)
 Positions are `u64` and start at 0. Strings are indexed by Unicode character.

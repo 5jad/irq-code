@@ -145,9 +145,12 @@ fn shop_routes_are_listed_with_inputs_outputs_and_errors() {
             r#""GET" "/products" "app/products/routes/index.irq""#,
             r#""GET" "/health" "app/root/routes/health.irq""#,
             r#""POST" "/orders/quote" "app/orders/routes/quote.irq""#,
+            r#""GET" "/products/pages" "app/products/routes/pages.irq""#,
             r#""GET" "/products/:id" "app/products/routes/[id].irq""#,
         ]
     );
+    // A generic struct answer keeps its type argument.
+    assert_eq!(routes["routes"][3]["output"], "shared.Page<Product>");
     assert_eq!(
         routes["routes"][2]["errors"],
         serde_json::json!(["NotFound", "OutOfStock", "InvalidQuantity"])
