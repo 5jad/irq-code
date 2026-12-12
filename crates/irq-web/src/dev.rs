@@ -124,6 +124,8 @@ pub(crate) fn open_database(loaded: &Loaded, target: &DbTarget) -> Result<(), Ve
         timeout_ms: web.timeout_ms,
         max_connections: web.max_connections,
         cors: web.cors.clone(),
+        public_writes_per_minute: web.public_writes_per_minute,
+        behind_proxy: web.behind_proxy,
     });
     crate::db_runtime::__rt_http_set_allow(&loaded.app.http);
     let files = crate::statics::read_all(&loaded.app)
@@ -643,6 +645,8 @@ fn handle(
     bearer: Option<&str>,
 ) -> __RtResponse {
     let label = format!("{} {}", route.method.to_uppercase(), route.path);
+    // No rate limit here: `dev` serves one developer and their tools, which
+    // send many requests in a row. Built servers count public writes.
     // Who may call it comes first: an unauthorized client learns nothing more.
     let user = match __rt_authorize(&route.auth, bearer) {
         Ok(user) => user,

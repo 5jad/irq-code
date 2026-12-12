@@ -1214,6 +1214,65 @@ fn settings_limits_cors_and_security_headers() {
     let _ = std::fs::remove_dir_all(&app);
 }
 
+#[test]
+fn public_writes_are_rate_limited_per_client() {
+    let app = temp_dir("ratelimit");
+    copy_tree(&shop(), &app);
+    std::fs::write(
+        app.join("irq.toml"),
+        "[package]\nname = \"shop\"\n\n[web]\nport = 8080\npublic_writes_per_minute = 3\nbehind_proxy = true\n",
+    )
+    .unwrap();
+    let app_s = app.to_str().unwrap();
+    let binary = app.join(format!("shop{}", std::env::consts::EXE_SUFFIX));
+    let built = irq()
+        .args(["web", "build", app_s])
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stdout)
+    );
+    let built = start(&binary);
+    let dev = start_dev(&app);
+    let quote = |port: u16, client: &str| {
+        let text = format!(
+            "POST /orders/quote HTTP/1.1\r\nX-Forwarded-For: 203.0.113.9, {client}\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}"
+        );
+        raw(port, text.as_bytes())
+    };
+    // `irq web dev` serves one developer and their tools: it counts nothing.
+    for _ in 0..7 {
+        assert_ne!(quote(dev.port, "198.51.100.1").0, 429);
+    }
+    {
+        let port = built.port;
+        // Seven requests span at most two minutes, so one minute holds four:
+        // the first three always pass, and at least one is refused.
+        let answers: Vec<(u16, String, String)> =
+            (0..7).map(|_| quote(port, "198.51.100.1")).collect();
+        for (status, head, _) in &answers[..3] {
+            assert_ne!(*status, 429, "{head}");
+        }
+        let refused = answers
+            .iter()
+            .find(|(status, _, _)| *status == 429)
+            .expect("the fourth request in a minute is refused");
+        assert!(refused.1.contains("Retry-After: "), "{}", refused.1);
+        assert_eq!(refused.2, "{\"error\":\"TooManyRequests\"}");
+        // Another client behind the same proxy is counted on its own.
+        assert_ne!(quote(port, "198.51.100.2").0, 429);
+        // Reading is never limited.
+        for _ in 0..5 {
+            assert_eq!(raw(port, b"GET /health HTTP/1.1\r\n\r\n").0, 200);
+        }
+    }
+    drop((built, dev));
+    let _ = std::fs::remove_dir_all(&app);
+}
+
 /// A tiny upstream service: answers every request with `{"echo":<body>}` (or
 /// `{"rate":3}` without a body), and 500 for `/broken`.
 fn upstream() -> u16 {

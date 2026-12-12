@@ -5,6 +5,13 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **irq-web: a rate limit on public writes.** A route with `auth: none` that is not a GET
+  (a login, a sign-up, a form) takes `public_writes_per_minute` requests a minute from each
+  client (default 20), then answers 429 with `Retry-After`. Built servers only; `dev`
+  counts nothing. `behind_proxy = true` counts
+  the client from the proxy's `X-Forwarded-For` ([web.md](docs/web.md#what-the-server-enforces)).
+- **irq-site:** registering is closed once the admin account exists, and the site runs
+  behind a proxy. A deploy guide: [docs/deploy.md](docs/deploy.md).
 - `irq fix --write file.irq` saves the fixed source to the file; `irq --help` (also `-h`,
   `help`) prints the commands as plain text and exits 0.
 - **Generic functions** ([spec §18](docs/spec.md#18-الدوال-العامة-generics), [guide](docs/guide.md#generic-functions)):

@@ -795,7 +795,7 @@ file and line:
 | --- | --- | --- |
 | high | `write_without_where` | `UPDATE`/`DELETE` with no `WHERE` changes every row |
 | review | `public_write` | an `auth: none` route changes data. Sign-up is one: are the others meant to be public? |
-| review | `public_session` | a public route starts sessions (a login). There is no rate limit in the framework; limit attempts at the proxy |
+| review | `public_session` | a public route starts sessions (a login). Each client may try `public_writes_per_minute` times a minute; behind a proxy, set `behind_proxy = true` |
 | review | `raised_limit` | a `[web]` limit is above its default |
 | review | `cors_origins` | browsers on these origins may call the API with the user's token |
 | review | `trusted_html` | text sent as HTML without escaping: it must never contain anything a user wrote |
@@ -865,6 +865,17 @@ The tasks app passes all its HTTP cases on PostgreSQL, and its built server answ
 - A read and write timeout of `timeout_ms` (408), and at most `max_connections`
   concurrent connections (503).
 - HTTP/1.0 and HTTP/1.1 only (505). Each response closes the connection.
+- **A rate limit on public writes** (built servers). A route with `auth: none` and a method other than
+  GET (a login, a sign-up, a contact form) takes `public_writes_per_minute` requests a
+  minute from each client (default 20). More get `429 {"error":"TooManyRequests"}` with
+  `Retry-After`, the seconds left in the minute. Reading is never limited, and routes
+  that need a session are not counted: their callers are known.
+- **The client is the connection's address.** Behind a reverse proxy every connection
+  comes from the proxy, so set `behind_proxy = true`: a connection from a loopback
+  address (`127.0.0.1`, `::1`) is then the proxy, and the client is the last address of
+  its `X-Forwarded-For`. Anyone else's `X-Forwarded-For` is ignored, so a client cannot
+  pick its own address. The limit is the built server's: `irq web dev` and `irq web
+  test` serve one developer and count nothing.
 - No route gives 404. A known URL with another method gives 405 with `Allow`.
 - Every response carries `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`,
   `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`,
@@ -879,6 +890,8 @@ port = 8080
 max_body_bytes = 1048576      # 1 .. 64 MiB; default 1 MiB
 timeout_ms = 10000            # 100 .. 300000; default 10 s
 max_connections = 256         # 1 .. 65535; default 256
+public_writes_per_minute = 20 # 1 .. 10000; default 20
+behind_proxy = false          # true behind Caddy or nginx on the same machine
 cors = ["https://app.example"]
 ```
 

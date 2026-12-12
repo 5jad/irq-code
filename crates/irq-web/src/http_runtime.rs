@@ -18,6 +18,13 @@ pub(crate) struct __RtConfig {
     pub(crate) max_connections: usize,
     /// Origins allowed to call the API from a browser (CORS); empty = none.
     pub(crate) cors: Vec<String>,
+    /// Requests a client may send per minute to a public route that is not a
+    /// GET (a login, a sign-up, a contact form); more get 429.
+    pub(crate) public_writes_per_minute: u32,
+    /// The server runs behind a reverse proxy on this machine: a connection
+    /// from a loopback address is the proxy, and the client is the last
+    /// address of its `X-Forwarded-For`.
+    pub(crate) behind_proxy: bool,
 }
 
 impl Default for __RtConfig {
@@ -27,6 +34,8 @@ impl Default for __RtConfig {
             timeout_ms: 10_000,
             max_connections: 256,
             cors: Vec::new(),
+            public_writes_per_minute: 20,
+            behind_proxy: false,
         }
     }
 }
@@ -338,6 +347,7 @@ fn __rt_reason(status: u16) -> &'static str {
         413 => "Content Too Large",
         415 => "Unsupported Media Type",
         422 => "Unprocessable Content",
+        429 => "Too Many Requests",
         431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",
         501 => "Not Implemented",
@@ -392,6 +402,71 @@ fn __rt_write_as(stream: &mut std::net::TcpStream, r: &__RtResponse, head_only: 
         }
     }
     let _ = stream.flush();
+}
+
+std::thread_local! {
+    /// Who sent the request this thread is answering (an IP address), for the
+    /// rate limit; `None` outside a server (`irq web test`).
+    static __RT_CLIENT: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Per client: the minute counted, and the requests in it.
+static __RT_WRITES: std::sync::Mutex<Option<std::collections::HashMap<String, (u64, u32)>>> =
+    std::sync::Mutex::new(None);
+
+/// The client of a connection: its address, or with `behind_proxy` and a
+/// connection from this machine, the last `X-Forwarded-For` address.
+pub(crate) fn __rt_client(
+    peer: Option<std::net::IpAddr>,
+    forwarded: Option<&str>,
+    behind_proxy: bool,
+) -> String {
+    let from_proxy = behind_proxy && peer.is_some_and(|p| p.is_loopback());
+    let last = forwarded
+        .and_then(|f| f.rsplit(',').next())
+        .and_then(|a| a.trim().parse::<std::net::IpAddr>().ok());
+    match (from_proxy, last) {
+        (true, Some(address)) => address.to_string(),
+        _ => peer.map(|p| p.to_string()).unwrap_or_default(),
+    }
+}
+
+/// Counts one public write for the current client; true when it is over
+/// `public_writes_per_minute` this minute and must be refused.
+pub(crate) fn __rt_rate_limited() -> bool {
+    let Some(client) = __RT_CLIENT.with(|c| c.borrow().clone()) else {
+        return false;
+    };
+    let limit = __rt_config().public_writes_per_minute;
+    let minute = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() / 60)
+        .unwrap_or(0);
+    let mut guard = __RT_WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    let counts = guard.get_or_insert_with(std::collections::HashMap::new);
+    // Forget earlier minutes before the table grows large.
+    if counts.len() > 10_000 {
+        counts.retain(|_, (m, _)| *m == minute);
+    }
+    let entry = counts.entry(client).or_insert((minute, 0));
+    if entry.0 != minute {
+        *entry = (minute, 0);
+    }
+    entry.1 = entry.1.saturating_add(1);
+    entry.1 > limit
+}
+
+/// 429, with the seconds until the next minute in `Retry-After`.
+pub(crate) fn __rt_too_many() -> __RtResponse {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| 60 - d.as_secs() % 60)
+        .unwrap_or(60);
+    let mut response = __RtResponse::error(429, "TooManyRequests", None);
+    response
+        .headers
+        .push(("Retry-After".into(), seconds.to_string()));
+    response
 }
 
 fn __rt_fail(stream: &mut std::net::TcpStream, status: u16, name: &str) -> (String, String, u16) {
@@ -449,6 +524,7 @@ fn __rt_serve(stream: &mut std::net::TcpStream, router: &__RtRouter) -> (String,
     let mut cross_site = false;
     let mut preflight = false;
     let mut if_none_match: Option<String> = None;
+    let mut forwarded: Option<String> = None;
     for line in lines {
         let (name, value) = match line.split_once(':') {
             Some(pair) => pair,
@@ -484,6 +560,7 @@ fn __rt_serve(stream: &mut std::net::TcpStream, router: &__RtRouter) -> (String,
             }
             "access-control-request-method" => preflight = true,
             "if-none-match" => if_none_match = Some(value.to_string()),
+            "x-forwarded-for" => forwarded = Some(value.to_string()),
             "authorization" => {
                 bearer = value
                     .strip_prefix("Bearer ")
@@ -493,6 +570,12 @@ fn __rt_serve(stream: &mut std::net::TcpStream, router: &__RtRouter) -> (String,
             _ => {}
         }
     }
+    let client = __rt_client(
+        stream.peer_addr().ok().map(|a| a.ip()),
+        forwarded.as_deref(),
+        config.behind_proxy,
+    );
+    __RT_CLIENT.with(|c| *c.borrow_mut() = Some(client));
     // A form with files may be as large as `[uploads] max_bytes`.
     let uploads = __rt_uploads();
     let multipart = media == "multipart/form-data";
