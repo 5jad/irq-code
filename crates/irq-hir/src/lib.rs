@@ -633,7 +633,41 @@ fn lower_block(
                 iterable,
                 body,
             } => {
-                let iterable = lower_expr(iterable, None, locals, signatures)?;
+                let iterable = match iterable {
+                    // `range(a, b)`: an `Intrinsic` typed `list<T>` that only a
+                    // `for` holds; backends count instead of building the list.
+                    ast::Expression::Call { callee, arguments }
+                        if callee == "range" && arguments.len() == 2 =>
+                    {
+                        let (a, b) = (&arguments[0], &arguments[1]);
+                        let lower = |e: &ast::Expression, h: Option<&Type>| {
+                            lower_expr(e, h, locals, signatures)
+                        };
+                        let (la, lb) = match (is_const_expr(a), is_const_expr(b)) {
+                            (true, true) => {
+                                (lower(a, Some(&Type::I64))?, lower(b, Some(&Type::I64))?)
+                            }
+                            (true, false) => {
+                                let lb = lower(b, None)?;
+                                (lower(a, Some(&lb.ty))?, lb)
+                            }
+                            _ => {
+                                let la = lower(a, None)?;
+                                let lb = lower(b, Some(&la.ty))?;
+                                (la, lb)
+                            }
+                        };
+                        Expression {
+                            ty: Type::List(Box::new(la.ty.clone())),
+                            kind: ExpressionKind::Intrinsic {
+                                name: "range".into(),
+                                args: vec![la, lb],
+                                fallible: false,
+                            },
+                        }
+                    }
+                    _ => lower_expr(iterable, None, locals, signatures)?,
+                };
                 let Type::List(elem) = &iterable.ty else {
                     return Err(LowerError("`for` needs a list".into()));
                 };

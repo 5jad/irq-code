@@ -5,6 +5,10 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **`for i in range(a, b):`** counts from `a` up to `b` (excluded) without building a list.
+  Both ends have one integer type; `range` is allowed only there. With
+  `range(a, len(xs))`, `get(xs, i)` and `set(xs, i, v)` need no `try` while the body does not
+  shorten `xs` ([spec §3](docs/spec.md#3-الجمل), [guide](docs/guide.md#counting-for-i-in-rangea-b)).
 - **irq-web: keep-alive.** An HTTP/1.1 connection carries up to 100 requests, waiting at
   most 5 seconds between them; near `max_connections` each answer closes its connection.
   Each answer is one write with `TCP_NODELAY`. Locally `/health` went from about 10,000

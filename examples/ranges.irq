@@ -1,0 +1,27 @@
+mod ranges
+
+# `for i in range(a, b):` counts from a up to b (b excluded), and never builds a list.
+pub fn sum_below(n: u64) -> u64
+  body:
+    let mut total: u64 = 0
+    for i in range(0, min(n, 1000)):
+      total = total + i
+    return total
+
+# With `range(0, len(xs))`, `get(xs, i)` needs no `try`: the compiler proves it in bounds.
+pub fn weighted(xs: list<i64>) -> i64 | err(Overflow)
+  body:
+    let mut total: i64 = 0
+    for i in range(0, len(xs)):
+      let weight: i64 = try to_i64(i + 1)
+      total = total + weight * get(xs, i)
+    return ok(total)
+
+pub fn countdown(from: i32) -> list<i32>
+  body:
+    let mut out: list<i32> = []
+    for i in range(-3, max(-3, min(from, 20))):
+      if i == 7:
+        continue
+      out = push(out, from - i)
+    return out

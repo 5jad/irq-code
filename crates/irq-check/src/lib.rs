@@ -1288,7 +1288,14 @@ fn check_statement(
                 iterable,
                 body,
             } => {
-                let elem = match infer(iterable, env, ctx) {
+                // `for i in range(a, b):` counts; it is never a list in memory.
+                let list = match iterable {
+                    Expression::Call { callee, arguments } if callee == "range" => {
+                        range_element(arguments, env, ctx).map(|ty| format!("list<{ty}>"))
+                    }
+                    _ => infer(iterable, env, ctx),
+                };
+                let elem = match list {
                     Ok(ty) => match list_element(&ty) {
                         Some(elem) => elem.to_owned(),
                         None => {
@@ -1312,10 +1319,31 @@ fn check_statement(
                         format!("loop variable `{binding}` is already defined"),
                     ));
                 }
+                // `for i in range(a, len(xs)):` proves `get(xs, i)` in bounds when
+                // the body never shortens `xs` (the end is counted once) and `i` is
+                // unsigned; the loop variable cannot be assigned.
+                let saved = ctx.in_bounds.borrow().clone();
+                if let Expression::Call { callee, arguments } = iterable
+                    && callee == "range"
+                    && elem == "u64"
+                    && let [_, Expression::Call { callee: len, arguments: of }] =
+                        arguments.as_slice()
+                    && len == "len"
+                    && let [Expression::Name(list)] = of.as_slice()
+                {
+                    let mut assigned = Vec::new();
+                    collect_assignments(body, &mut assigned);
+                    if !assigned.iter().any(|(name, keeps)| name == list && !keeps) {
+                        ctx.in_bounds
+                            .borrow_mut()
+                            .push((binding.clone(), list.clone()));
+                    }
+                }
                 let mut loop_env = env.clone();
                 loop_env.insert(binding.clone(), (elem, false));
                 // Like `while`, a `for` loop may run zero times and never proves a return.
                 check_block(body, f, &loop_env, ctx, true, errors);
+                *ctx.in_bounds.borrow_mut() = saved;
             }
             Statement::Expr(value) => match infer(value, env, ctx) {
                 Ok(t) if t == "()" => {}
@@ -1875,7 +1903,8 @@ fn intrinsic(
         | "int_part" | "parse_dec" | "error_message" => 1,
         "round_dec" | "format_dec" => 2,
         "format_time" | "parse_time" => 2,
-        "contains" | "starts_with" | "ends_with" | "index_of" | "join" | "min" | "max" => 2,
+        "contains" | "starts_with" | "ends_with" | "index_of" | "join" | "min" | "max"
+        | "range" => 2,
         "replace" => 3,
         "get" | "push" | "char_at" | "code_at" | "split" | "read_text" | "list_dir"
         | "path_exists" | "subdir" | "remove" | "lookup" | "has" => 2,
@@ -2295,6 +2324,13 @@ fn intrinsic(
             }
             ty
         }
+        // Only a `for` loop's list (see `range_element`): as a value it would be
+        // a whole list in memory.
+        "range" => {
+            return Err(
+                "`range(a, b)` is only the list of a `for` loop: `for i in range(0, n):`".into(),
+            );
+        }
         "min" | "max" => {
             let (a, b) = (&arguments[0], &arguments[1]);
             let ty = if is_const_integer(a) && !is_const_integer(b) {
@@ -2496,6 +2532,34 @@ fn check_arguments(
         }
     }
     Ok(())
+}
+
+/// The type `for i in range(a, b):` counts in: the type of an end that is not
+/// a literal (a literal takes the other end's type), or `i64` when both are.
+fn range_element(arguments: &[Expression], env: &Env, ctx: &Ctx) -> Result<String, String> {
+    let [a, b] = arguments else {
+        return Err(format!(
+            "`range` takes 2 arguments, `range(start, end)`, found {}",
+            arguments.len()
+        ));
+    };
+    let ty = match (is_const_integer(a), is_const_integer(b)) {
+        (true, true) => "i64".to_owned(),
+        (true, false) => infer(b, env, ctx)?,
+        _ => infer(a, env, ctx)?,
+    };
+    if !integer_type(&ty) {
+        return Err(format!("`range` counts in an integer type, found `{ty}`"));
+    }
+    for end in [a, b] {
+        let found = infer_expected(end, &ty, env, ctx)?;
+        if found != ty {
+            return Err(format!(
+                "both ends of `range` have one type: `{ty}` and `{found}`; convert one with `to_{ty}`"
+            ));
+        }
+    }
+    Ok(ty)
 }
 
 fn integer_type(ty: &str) -> bool {

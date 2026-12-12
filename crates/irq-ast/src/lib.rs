@@ -666,6 +666,7 @@ pub const INTRINSICS: &[(&str, &[&str])] = &[
     ("reverse", &[]),
     ("min", &[]),
     ("max", &[]),
+    ("range", &[]),
     ("abs", &["Overflow"]),
     ("format_time", &[]),
     ("to_dec", &[]),

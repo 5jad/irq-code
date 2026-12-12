@@ -517,6 +517,29 @@ impl<'m, 'h> Machine<'m, 'h> {
                 iterable,
                 body,
             } => {
+                // `range(a, b)`: a, a + 1, ... up to b, never held as a list.
+                if let ExpressionKind::Intrinsic { name, args, .. } = &iterable.kind
+                    && name == "range"
+                {
+                    let (Value::Int(start), Value::Int(end)) = (eval!(&args[0]), eval!(&args[1]))
+                    else {
+                        unreachable!("checked integers")
+                    };
+                    let mut i = start;
+                    while i < end {
+                        self.tick()?;
+                        env.insert(binding.clone(), Value::Int(i));
+                        let flow = self.block(body, env)?;
+                        env.remove(binding);
+                        match flow {
+                            Flow::Break => break,
+                            Flow::Return(r) => return Ok(Flow::Return(r)),
+                            Flow::Normal | Flow::Continue => {}
+                        }
+                        i += 1;
+                    }
+                    return Ok(Flow::Normal);
+                }
                 let Value::List(items) = eval!(iterable) else {
                     unreachable!("checked list")
                 };

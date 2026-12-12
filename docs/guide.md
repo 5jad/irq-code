@@ -882,6 +882,31 @@ let r: list<i64> = reverse(xs)      # last first
   list in place. Write them exactly in this form.
 - Prefer `for x in xs:` when you do not need the position.
 
+### Counting: `for i in range(a, b):`
+
+`range(a, b)` counts from `a` up to `b`, without `b`. It is only the list of a `for` loop:
+it is never built in memory, so `range(0, 1000000)` costs nothing until it runs.
+
+```irq
+mod ranges
+
+pub fn weighted(xs: list<i64>) -> i64 | err(Overflow)
+  body:
+    let mut total: i64 = 0
+    for i in range(0, len(xs)):
+      let weight: i64 = try to_i64(i + 1)
+      total = total + weight * get(xs, i)
+    return ok(total)
+```
+
+- Both ends have one integer type. A literal takes the other end's type
+  (`range(0, len(xs))` counts in `u64`); two literals count in `i64`.
+- `a` and `b` are worked out once, before the first step. When `a >= b` the body never runs.
+- The loop variable cannot be assigned.
+- With `range(a, len(xs))`, `get(xs, i)` and `set(xs, i, v)` need **no** `try`, as long as
+  the body never shortens `xs` (`xs = push(xs, v)` and `xs = set(xs, i, v)` keep the proof;
+  any other `xs = ...` loses it).
+
 ### The proven-in-bounds loop
 
 Inside `while i < len(xs):` (also when combined with `and`), `get(xs, i)` and
@@ -1443,6 +1468,7 @@ fallible and needs `try` or `match`.
 | `to_i32(x)` `to_i64(x)` `to_u32(x)` `to_u64(x)` | any integer | that type | `Overflow` when lossy (§4) |
 | `checked_add/sub/mul(a, b)` | two of the same integer type | that type | `Overflow` |
 | `min(a, b)` / `max(a, b)` | two integers of one type, two `dec` or two `str` | that type | |
+| `range(a, b)` | two integers of one type | only in `for i in range(a, b):` | |
 | `abs(n)` | `i32`, `i64` or `dec` | that type | `Overflow` (only for the smallest value) |
 | `to_dec(n)` / `int_part(d)` | integer / `dec` | `dec` / `i64` | — / `Overflow` |
 | `parse_dec(s)` | `str` | `dec` | `InvalidNumber` |
@@ -1809,8 +1835,8 @@ constrained decoding that accepts every valid program.
 8. End every function with a `return` after any `if` without `else` and after any loop.
 9. `return`, `break`, `continue` are the last statement of their block.
 10. Comments only on their own lines. Operators are `and`, `or`, `not`.
-11. Prefer `for x in xs:`; when indexing, loop with `while i < len(xs):` so `get`/`set` need
-    no `try`.
+11. Prefer `for x in xs:`; when you need the position, loop with
+    `for i in range(0, len(xs)):` so `get`/`set` need no `try`.
 12. For values by key use `map<K, V>`; read with `lookup(m, k)` (an `opt<V>`), update with
     `m = put(m, k, v)`. There is no `m[k]`.
 13. For a value that may be missing use `opt<T>` (`some(v)` / `none`), never a sentinel like

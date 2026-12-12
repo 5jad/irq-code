@@ -296,3 +296,31 @@ fn dir_capabilities_cannot_be_compared() {
         "cannot be compared",
     );
 }
+
+#[test]
+fn range_counts_in_one_integer_type_and_only_in_a_for_loop() {
+    let ok = "mod r\n\nfn f(xs: list<i64>, n: u32) -> i64\n  body:\n    let mut t: i64 = 0\n    for i in range(0, len(xs)):\n      t = t + get(xs, i)\n    for j in range(1, n):\n      t = t + 1\n    for k in range(-2, 2):\n      t = t + k\n    return t\n";
+    assert!(errors(ok).is_empty(), "{:?}", errors(ok));
+    assert_rejects(
+        "mod r\nfn f() -> list<i64>\n  body:\n    return range(0, 3)\n",
+        "only the list of a `for` loop",
+    );
+    assert_rejects(
+        "mod r\nfn f(a: u32, b: i64) -> i64\n  body:\n    for i in range(a, b):\n      return 1\n    return 0\n",
+        "both ends of `range` have one type",
+    );
+    assert_rejects(
+        "mod r\nfn f() -> i64\n  body:\n    for i in range(\"a\", \"b\"):\n      return 1\n    return 0\n",
+        "counts in an integer type",
+    );
+    // The end is counted once: a body that shortens the list loses the proof.
+    assert_rejects(
+        "mod r\nfn f(ys: list<u64>) -> u64\n  body:\n    let mut xs: list<u64> = ys\n    let mut t: u64 = 0\n    for i in range(0, len(xs)):\n      t = t + get(xs, i)\n      xs = []\n    return t\n",
+        "`get` can fail with OutOfBounds",
+    );
+    // The loop variable cannot be assigned.
+    assert_rejects(
+        "mod r\nfn f() -> u64\n  body:\n    for i in range(0, 3):\n      i = 5\n    return 0\n",
+        "",
+    );
+}

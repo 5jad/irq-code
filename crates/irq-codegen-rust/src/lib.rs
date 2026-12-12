@@ -1553,6 +1553,26 @@ fn emit_block(body: &[Statement], depth: usize, out: &mut String) -> Result<(), 
                 binding,
                 iterable,
                 body,
+            } if matches!(&iterable.kind, ExpressionKind::Intrinsic { name, .. } if name == "range") =>
+            {
+                let ExpressionKind::Intrinsic { args, .. } = &iterable.kind else {
+                    unreachable!()
+                };
+                // Both ends are evaluated once, before the first step.
+                writeln!(
+                    out,
+                    "{pad}for __irq_{binding} in ({})..({}) {{",
+                    emit_expr(&args[0])?,
+                    emit_expr(&args[1])?
+                )
+                .unwrap();
+                emit_block(body, depth + 1, out)?;
+                writeln!(out, "{pad}}}").unwrap();
+            }
+            Statement::For {
+                binding,
+                iterable,
+                body,
             } => {
                 // Iterate over a snapshot so the body may reassign the original list.
                 writeln!(

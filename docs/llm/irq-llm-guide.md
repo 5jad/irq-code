@@ -222,7 +222,10 @@ Positions are `u64` and start at 0. Strings are indexed by Unicode character.
 Write `xs = push(xs, v)` and `xs = try set(xs, i, v)`: the compiler turns these into
 in-place updates. A list literal is `[1, 2, 3]`; an empty one needs a declared type:
 `let mut xs: list<i64> = []`. Prefer `for x in xs:` over indexing with `get`, which
-forces you to handle `OutOfBounds`. Exception: inside `while i < len(xs):` the compiler proves
+forces you to handle `OutOfBounds`. To count, write `for i in range(0, n):` (n excluded; both
+ends one integer type; `range` is only allowed there). With `for i in range(0, len(xs)):`
+`get(xs, i)` and `set(xs, i, v)` need no `try` unless the body replaces `xs` with something
+other than `push`/`set` on itself. Also inside `while i < len(xs):` the compiler proves
 `get(xs, i)` and `set(xs, i, v)` in bounds, so they need no `try` until `i` or `xs` changes in
 that iteration (updating `xs` with `push`/`set` on itself keeps the proof).
 
