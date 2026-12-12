@@ -156,7 +156,7 @@ pub fn demo() -> u64 | err(Overflow)
 | `irq run-project dir module fn args...` | Run a function of a project |
 | `irq verify file.irq` | Prove contracts with Z3: `proven` / `refuted` + counterexample / `unknown` |
 | `irq fmt file.irq` | Canonical formatting (keeps comments) |
-| `irq fix file.irq` | Apply the machine fixes from the diagnostics |
+| `irq fix [--write] file.irq` | Apply the machine fixes from the diagnostics (print, or save with `--write`) |
 | `irq lsp` | Language server: diagnostics, formatting, go to definition, hover |
 | `irq prompt` | Print the compact guide to put in a model's prompt |
 | `irq build --bin file.irq name` | Build `pub fn main` into a native command-line program |

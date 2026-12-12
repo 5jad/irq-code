@@ -18,6 +18,12 @@ fn main() -> ExitCode {
     if program {
         args.remove(2);
     }
+    // `irq fix --write <file.irq>` writes the fixed source back to the file.
+    let write_fixes =
+        args.get(1).is_some_and(|c| c == "fix") && args.get(2).is_some_and(|a| a == "--write");
+    if write_fixes {
+        args.remove(2);
+    }
     let command = args.get(1).map(String::as_str).unwrap_or("");
     if command == "lsp" && args.len() == 2 {
         let stdin = std::io::stdin();
@@ -29,6 +35,10 @@ fn main() -> ExitCode {
     }
     if matches!(command, "--version" | "version") && args.len() == 2 {
         println!("irq {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
+    if matches!(command, "--help" | "-h" | "help") && args.len() == 2 {
+        print!("{HELP}");
         return ExitCode::SUCCESS;
     }
     if command == "prompt" && args.len() == 2 {
@@ -48,7 +58,7 @@ fn main() -> ExitCode {
             &[Diagnostic::error(
                 codes::INVALID_USAGE,
                 "usage_error",
-                "usage: irq <check|check-project|emit-rust|fmt|fix|verify|test> <file.irq|project-dir> | irq build [--bin] <file.irq> <output> | irq run <file.irq> <function> [args...] | irq interpret <file.irq> <function> [args...] | irq emit-rust-project <dir> | irq run-project <dir> <module> <function> [args...] | irq web <check|routes|build|serve> <app> ... | irq prompt | irq lsp | irq --version",
+                "usage: irq <check|check-project|emit-rust|fmt|fix [--write]|verify|test> <file.irq|project-dir> | irq build [--bin] <file.irq> <output> | irq run <file.irq> <function> [args...] | irq interpret <file.irq> <function> [args...] | irq emit-rust-project <dir> | irq run-project <dir> <module> <function> [args...] | irq web <check|routes|build|serve> <app> ... | irq prompt | irq lsp | irq --version | irq --help",
             )],
             &SourceMap::default(),
         );
@@ -142,7 +152,7 @@ fn main() -> ExitCode {
     let mut sources = SourceMap::default();
     let file_id = sources.add_file(input_path.to_string_lossy().into_owned(), source.clone());
     if command == "fix" {
-        return apply_fixes(&source);
+        return apply_fixes(&source, write_fixes.then_some(input_path.as_path()));
     }
 
     let module = match irq_parser::parse_all(&source) {
@@ -515,7 +525,9 @@ fn apply_fix(source: &str, fix: &irq_check::CheckFix) -> Option<String> {
 
 /// `irq fix`: repeatedly applies the checker's mechanical fixes (one per round, then
 /// re-checks), prints the resulting source, and reports on stderr what is left.
-fn apply_fixes(source: &str) -> ExitCode {
+/// Applies machine fixes until none is left. Prints the result, or with `write`
+/// saves it to that file (only when a fix changed it).
+fn apply_fixes(source: &str, write: Option<&Path>) -> ExitCode {
     let mut current = source.to_owned();
     let mut applied = 0;
     let mut remaining = 0;
@@ -540,8 +552,30 @@ fn apply_fixes(source: &str) -> ExitCode {
             None => break,
         }
     }
-    print!("{current}");
-    eprintln!("{{\"status\":\"fix\",\"applied\":{applied},\"remaining_errors\":{remaining}}}");
+    let written = match write {
+        Some(path) if current != source => {
+            if let Err(error) = fs::write(path, &current) {
+                emit_error(
+                    &[Diagnostic::error(
+                        codes::IO_ERROR,
+                        "io_error",
+                        format!("cannot write `{}`: {error}", path.display()),
+                    )],
+                    &SourceMap::default(),
+                );
+                return ExitCode::FAILURE;
+            }
+            ",\"written\":true"
+        }
+        Some(_) => ",\"written\":false",
+        None => {
+            print!("{current}");
+            ""
+        }
+    };
+    eprintln!(
+        "{{\"status\":\"fix\",\"applied\":{applied},\"remaining_errors\":{remaining}{written}}}"
+    );
     if remaining == 0 {
         ExitCode::SUCCESS
     } else {
@@ -582,6 +616,41 @@ fn add_line_label(
 fn emit_error(diagnostics: &[Diagnostic], sources: &SourceMap) {
     println!("{}", render_json(diagnostics, sources));
 }
+
+const HELP: &str = "\
+irq: a programming language for AI-written code
+
+Usage: irq <command> [arguments]
+
+Single files:
+  check <file.irq>              type-check; print JSON diagnostics
+  fmt <file.irq>                print the formatted source
+  fix [--write] <file.irq>      apply machine fixes; print the result, or save it with --write
+  test <file.irq>               run the file's test blocks
+  verify <file.irq>             prove contracts with an SMT solver (z3, or IRQ_Z3)
+  interpret <file.irq> <fn> [args...]   run a function in the interpreter
+  run <file.irq> <fn> [args...]         compile through Rust and run a function
+  emit-rust <file.irq>          print the generated Rust
+  build [--bin] <file.irq> <out>        build a Rust library, or with --bin a program
+
+Projects (a directory with irq.toml):
+  check-project <dir>           check every module and the imports between them
+  run-project <dir> <module> <fn> [args...]
+  emit-rust-project <dir>
+
+Web apps:
+  web <new|check|routes|dev|serve|build|test|audit|...> <app>
+                                run `irq web` alone for every web command
+
+Other:
+  prompt                        print the language guide written for language models
+  lsp                           start the language server on stdin/stdout
+  --version                     print the version
+  --help                        print this help
+
+Every command except --help, --version and prompt prints JSON.
+Guide: docs/guide.md
+";
 
 const LLM_GUIDE: &str = include_str!("../../../docs/llm/irq-llm-guide.md");
 

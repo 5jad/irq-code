@@ -1543,6 +1543,8 @@ What it means precisely:
 | `irq test <file.irq>` | run the file's `test` blocks in the interpreter ([§11](#tests-test-and-irq-test)) |
 | `irq fmt <file.irq>` | print the canonical formatting to stdout (comments kept) |
 | `irq fix <file.irq>` | apply machine fixes from the diagnostics; print the result to stdout |
+| `irq fix --write <file.irq>` | the same, but save the result to the file |
+| `irq --help` | list the commands (plain text, not JSON) |
 | `irq emit-rust <file.irq>` | print the generated Rust |
 | `irq emit-rust-project <dir>` | print the generated Rust of a project |
 | `irq build <file.irq> <out.rlib>` | compile to a Rust library |
@@ -1618,7 +1620,8 @@ When a program does not compile, every command prints:
   statement.
 - `fixes` is a list of mechanical edits. `irq fix file.irq` applies them repeatedly and
   prints the fixed source to stdout and `{"status":"fix","applied":N,"remaining_errors":M}`
-  to stderr.
+  to stderr. `irq fix --write file.irq` saves the result to the file instead and adds
+  `"written":true` (or `false` when there was nothing to fix).
 - The full JSON Schema is [`diagnostic.schema.json`](diagnostic.schema.json).
 
 ### Error codes

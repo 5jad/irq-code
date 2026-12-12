@@ -405,7 +405,59 @@ fn fixes_are_reported_and_irq_fix_applies_them_until_the_program_checks() {
     assert!(source.contains("let mut n: i32 = 0"));
     let module = irq_parser::parse(&source).unwrap();
     assert!(irq_check::check(&module).is_ok());
+
+    // `--write` saves the same result to the file and prints no source.
+    let original = std::fs::read_to_string(&path).unwrap();
+    let written = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .args(["fix", "--write"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(written.status.success());
+    assert!(written.stdout.is_empty());
+    let status: Value = serde_json::from_slice(&written.stderr).unwrap();
+    assert_eq!(status["written"], true);
+    assert_ne!(std::fs::read_to_string(&path).unwrap(), original);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+
+    // Nothing left to fix: the file is left alone.
+    let again = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .args(["fix", "--write"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(again.status.success());
+    let status: Value = serde_json::from_slice(&again.stderr).unwrap();
+    assert_eq!(status["applied"], 0);
+    assert_eq!(status["written"], false);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn help_prints_usage_and_succeeds() {
+    for flag in ["--help", "-h", "help"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+            .arg(flag)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{flag}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.starts_with("irq: "), "{flag}");
+        assert!(text.contains("fix [--write] <file.irq>"));
+    }
+    // A wrong command is still a JSON usage error.
+    let wrong = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .arg("nope")
+        .output()
+        .unwrap();
+    assert_eq!(wrong.status.code(), Some(2));
+    let error: Value = serde_json::from_slice(&wrong.stdout).unwrap();
+    assert!(
+        error["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("irq --help")
+    );
 }
 
 #[test]

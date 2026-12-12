@@ -119,7 +119,7 @@ irq interpret hello.irq greet IRQ   # نفس النتيجة بالمفسّر ا�
 | `irq run-project dir module fn args...` | تشغيل دالة من مشروع |
 | `irq verify file.irq` | إثبات العقود بـZ3: `proven` أو `refuted` مع مثال مضاد أو `unknown` |
 | `irq fmt file.irq` | التنسيق القانوني (يحفظ التعليقات) |
-| `irq fix file.irq` | تطبيق الإصلاحات الآلية من التشخيصات |
+| `irq fix [--write] file.irq` | تطبيق الإصلاحات الآلية من التشخيصات (طباعة، أو حفظ في الملف مع `--write`) |
 | `irq lsp` | خادم لغة للمحررات: تشخيصات، تنسيق، الانتقال للتعريف، hover |
 | `irq prompt` | طباعة الدليل المختصر لوضعه في prompt النموذج |
 

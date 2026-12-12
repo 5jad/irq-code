@@ -5,6 +5,8 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- `irq fix --write file.irq` saves the fixed source to the file; `irq --help` (also `-h`,
+  `help`) prints the commands as plain text and exits 0.
 - **Generic functions** ([spec §18](docs/spec.md#18-الدوال-العامة-generics), [guide](docs/guide.md#generic-functions)):
   - `fn first<T>(xs: list<T>) -> opt<T>`. The body is checked once with `T` unknown: its
     values are stored, passed, returned and compared with `==`/`!=`, nothing more.

@@ -359,5 +359,5 @@ fn describe(n: u64) -> str
 
 ## Tooling the reviewer will run
 `irq check file.irq` prints JSON diagnostics; a diagnostic may carry `fixes`
-(`{"line", "find", "replace"}`) that `irq fix file.irq` applies. `irq run file.irq fn args...` prints
+(`{"line", "find", "replace"}`) that `irq fix file.irq` applies (`irq fix --write file.irq` saves them to the file). `irq run file.irq fn args...` prints
 `{"status":"ok","value":...}`, `{"status":"err","error":"Name"}` or `{"status":"trap",...}`.
