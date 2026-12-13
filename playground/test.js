@@ -1,9 +1,9 @@
 // node playground/test.js target/wasm32-unknown-unknown/release/irq_playground.wasm
 const fs = require("fs");
 const assert = require("assert");
-const { load } = require("./irq.js");
-const samples = require("./examples.js");
-const splitArgs = require("./args.js");
+const { load } = require("../site/static/playground/irq.js");
+const samples = require("../site/static/playground/examples.js");
+const splitArgs = require("../site/static/playground/args.js");
 
 load(fs.readFileSync(process.argv[2])).then((irq) => {
   const hello = 'mod hello\n\npub fn greet(name: str) -> str\n  body:\n    return "Hello, " + name\n';

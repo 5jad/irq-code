@@ -1,0 +1,50 @@
+use i18n
+
+# A link inside the site, in the visitor's language.
+pub fn href(lang: i18n.Lang, path: str) -> str
+  body:
+    return path + "?lang=" + i18n.code(lang)
+
+fn nav_link(lang: i18n.Lang, path: str, label: i18n.Text, current: str) -> Html
+  body:
+    if path == current:
+      return element("a", {"href": href(lang, path), "aria-current": "page"}, [text(i18n.t(lang, label))])
+    return element("a", {"href": href(lang, path)}, [text(i18n.t(lang, label))])
+
+# Every page: the header with the menu and the language switch, the content,
+# and the footer. `current` is the page's path, marked in the menu.
+pub fn frame(lang: i18n.Lang, title: str, current: str, scripts: list<Html>, parts: list<Html>) -> Html
+  body:
+    let mut other: str = "ar"
+    if i18n.code(lang) == "ar":
+      other = "en"
+    let brand: Html = element("a", {"href": href(lang, "/"), "class": "brand", "dir": "ltr"}, [element("strong", {}, [text("IRQ")])])
+    let links: list<Html> = [nav_link(lang, "/", i18n.Home, current), nav_link(lang, "/install", i18n.Install, current), nav_link(lang, "/playground", i18n.Playground, current), nav_link(lang, "/learn", i18n.Learn, current), element("a", {"href": "https://github.com/5jad/irq-code"}, [text(i18n.t(lang, i18n.Source))])]
+    let switch: Html = element("a", {"href": current + "?lang=" + other, "class": "switch", "lang": other}, [text(i18n.t(lang, i18n.OtherLanguage))])
+    let menu: Html = element("nav", {"class": "nav"}, push(links, switch))
+    let top: Html = element("header", {"class": "top"}, [brand, menu])
+    let bottom: Html = element("footer", {"class": "bottom"}, [text(i18n.t(lang, i18n.Footer))])
+    let site: Html = element("div", {"class": "site", "lang": i18n.code(lang), "dir": i18n.dir(lang)}, [top, element("main", {}, parts), bottom])
+    let mut all: list<Html> = [stylesheet("/static/site.css")]
+    for s in scripts:
+      all = push(all, s)
+    return page(title, push(all, site))
+
+# A card: a title and a sentence.
+pub fn card(title: str, line: str) -> Html
+  body:
+    return element("article", {"class": "card"}, [element("h3", {}, [text(title)]), element("p", {}, [text(line)])])
+
+# A card that links to a document.
+pub fn doc_card(title: str, line: str, url: str) -> Html
+  body:
+    return element("article", {"class": "card"}, [element("h3", {}, [element("a", {"href": url}, [text(title)])]), element("p", {}, [text(line)])])
+
+# A block of shell commands, always left to right.
+pub fn commands(label: str, lines: str) -> Html
+  body:
+    return element("figure", {"class": "commands"}, [element("figcaption", {}, [text(label)]), element("pre", {"dir": "ltr"}, [element("code", {}, [text(lines)])])])
+
+test "links keep the language"
+  body:
+    assert(href(i18n.pick("ar"), "/install") == "/install?lang=ar")

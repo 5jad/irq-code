@@ -1,0 +1,41 @@
+# Every page answers in both languages; an unknown language falls back to English.
+
+[[case]]
+name = "the home page"
+request = { method = "GET", path = "/" }
+expect = { status = 200 }
+
+[[case]]
+name = "the home page in Arabic"
+request = { method = "GET", path = "/?lang=ar" }
+expect = { status = 200 }
+
+[[case]]
+name = "an unknown language falls back"
+request = { method = "GET", path = "/?lang=xx" }
+expect = { status = 200 }
+
+[[case]]
+name = "install"
+request = { method = "GET", path = "/install?lang=ar" }
+expect = { status = 200 }
+
+[[case]]
+name = "playground"
+request = { method = "GET", path = "/playground" }
+expect = { status = 200 }
+
+[[case]]
+name = "learn"
+request = { method = "GET", path = "/learn?lang=en" }
+expect = { status = 200 }
+
+[[case]]
+name = "pages are read-only"
+request = { method = "POST", path = "/install" }
+expect = { status = 405 }
+
+[[case]]
+name = "unknown pages"
+request = { method = "GET", path = "/nope" }
+expect = { status = 404 }

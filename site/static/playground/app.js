@@ -109,7 +109,8 @@
     }
   });
   buttons.forEach((b) => (b.disabled = true));
-  IrqPlayground.load("irq_playground.wasm")
+  const holder = document.querySelector("[data-wasm]");
+  IrqPlayground.load(holder ? holder.getAttribute("data-wasm") : "irq_playground.wasm")
     .then((loaded) => {
       irq = loaded;
       buttons.forEach((b) => (b.disabled = false));

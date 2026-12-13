@@ -5,6 +5,13 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **The language's site** in `site/`: home, install, playground and learn pages, in
+  English and Arabic, written in IRQ with irq-web and serving the Wasm playground at
+  `/playground`. A new setting, `[web] wasm = true`, lets an app's pages compile
+  WebAssembly from `static/` (`'wasm-unsafe-eval'` only); `.wasm` files are sent as
+  `application/wasm`, and `irq web audit` lists the setting
+  ([site](site/README.md), [settings](docs/web.md#settings-1)).
+
 - **Wasm playground.** `crates/irq-playground` builds the checker, formatter and
   interpreter for `wasm32-unknown-unknown`, and `playground/` is a static page that
   runs them in the browser. What a program prints is shown; an endless loop stops after

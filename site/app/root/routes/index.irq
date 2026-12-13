@@ -1,0 +1,12 @@
+use i18n
+
+# GET /: what IRQ is, and the way in.
+pub fn get(lang: i18n.Lang) -> Html
+  auth: none
+  cache: 1h
+  body:
+    let hero: Html = element("section", {"class": "hero"}, [element("h1", {}, [text(i18n.t(lang, i18n.Tagline))]), element("p", {"class": "lead"}, [text(i18n.t(lang, i18n.Lead))]), element("p", {"class": "actions"}, [element("a", {"class": "button primary", "href": href(lang, "/playground")}, [text(i18n.t(lang, i18n.TryIt))]), element("a", {"class": "button", "href": href(lang, "/install")}, [text(i18n.t(lang, i18n.GetIt))])])])
+    let sample: Html = element("pre", {"class": "sample", "dir": "ltr"}, [element("code", {}, [text("pub fn parse_digit(text: str) -> u32 | err(NotADigit, Empty)\n  body:\n    if len(text) == 0:\n      return err(Empty)\n    let digits: list<str> = [\"0\", \"1\", \"2\", \"3\", \"4\", \"5\", \"6\", \"7\", \"8\", \"9\"]\n    let mut value: u32 = 0\n    for d in digits:\n      if d == text:\n        return ok(value)\n      value = value + 1\n    return err(NotADigit)\n\n# The compiler makes the caller handle both errors, or pass them on.\npub fn next_digit(text: str) -> u32 | err(NotADigit, Empty)\n  body:\n    let d: u32 = try parse_digit(text)\n    return ok(d + 1)")])])
+    let cards: list<Html> = [card(i18n.t(lang, i18n.Why1Title), i18n.t(lang, i18n.Why1)), card(i18n.t(lang, i18n.Why2Title), i18n.t(lang, i18n.Why2)), card(i18n.t(lang, i18n.Why3Title), i18n.t(lang, i18n.Why3)), card(i18n.t(lang, i18n.Why4Title), i18n.t(lang, i18n.Why4)), card(i18n.t(lang, i18n.Why5Title), i18n.t(lang, i18n.Why5)), card(i18n.t(lang, i18n.Why6Title), i18n.t(lang, i18n.Why6))]
+    let why: Html = element("section", {}, [element("h2", {}, [text(i18n.t(lang, i18n.WhyTitle))]), element("div", {"class": "cards"}, cards)])
+    return frame(lang, i18n.t(lang, i18n.Title), "/", [], [hero, sample, why])

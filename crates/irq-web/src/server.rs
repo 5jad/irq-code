@@ -404,7 +404,7 @@ pub fn emit_server(app: &WebApp, modules: &[irq_hir::Module]) -> Result<String, 
     };
     writeln!(
         out,
-        "fn __rt_settings() {{ __rt_configure(__RtConfig {{ max_body: {}, timeout_ms: {}, max_connections: {}, cors: vec![{}], public_writes_per_minute: {}, behind_proxy: {} }}); __rt_set_static(vec![{}]); {} {} }}",
+        "fn __rt_settings() {{ __rt_configure(__RtConfig {{ max_body: {}, timeout_ms: {}, max_connections: {}, cors: vec![{}], public_writes_per_minute: {}, behind_proxy: {}, wasm: {} }}); __rt_set_static(vec![{}]); {} {} }}",
         app.web.max_body_bytes,
         app.web.timeout_ms,
         app.web.max_connections,
@@ -416,6 +416,7 @@ pub fn emit_server(app: &WebApp, modules: &[irq_hir::Module]) -> Result<String, 
             .join(", "),
         app.web.public_writes_per_minute,
         app.web.behind_proxy,
+        app.web.wasm,
         statics,
         uploads,
         mail

@@ -126,6 +126,7 @@ pub(crate) fn open_database(loaded: &Loaded, target: &DbTarget) -> Result<(), Ve
         cors: web.cors.clone(),
         public_writes_per_minute: web.public_writes_per_minute,
         behind_proxy: web.behind_proxy,
+        wasm: web.wasm,
     });
     crate::db_runtime::__rt_http_set_allow(&loaded.app.http);
     let files = crate::statics::read_all(&loaded.app)

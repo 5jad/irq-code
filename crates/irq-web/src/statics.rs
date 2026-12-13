@@ -38,6 +38,7 @@ pub fn content_type(extension: &str) -> Option<&'static str> {
         "svg" => "image/svg+xml",
         "ico" => "image/x-icon",
         "woff2" => "font/woff2",
+        "wasm" => "application/wasm",
         "woff" => "font/woff",
         "txt" => "text/plain; charset=utf-8",
         "pdf" => "application/pdf",

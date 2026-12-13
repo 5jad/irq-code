@@ -1,0 +1,11 @@
+use i18n
+
+# GET /learn: where everything is written down.
+pub fn get(lang: i18n.Lang) -> Html
+  auth: none
+  cache: 1h
+  body:
+    let base: str = "https://github.com/5jad/irq-code/blob/main/"
+    let docs: list<Html> = [doc_card(i18n.t(lang, i18n.Guide), i18n.t(lang, i18n.GuideLine), base + "docs/guide.md"), doc_card(i18n.t(lang, i18n.Web), i18n.t(lang, i18n.WebLine), base + "docs/web.md"), doc_card(i18n.t(lang, i18n.LlmGuide), i18n.t(lang, i18n.LlmGuideLine), base + "docs/llm/irq-llm-guide.md"), doc_card(i18n.t(lang, i18n.Spec), i18n.t(lang, i18n.SpecLine), base + "docs/spec.md"), doc_card(i18n.t(lang, i18n.Bench), i18n.t(lang, i18n.BenchLine), base + "bench/README.md")]
+    let content: Html = element("section", {}, [element("h1", {}, [text(i18n.t(lang, i18n.LearnTitle))]), element("p", {"class": "lead"}, [text(i18n.t(lang, i18n.LearnLead))]), element("div", {"class": "cards"}, docs)])
+    return frame(lang, i18n.t(lang, i18n.LearnTitle) + " | IRQ", "/learn", [], [content])

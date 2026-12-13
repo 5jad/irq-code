@@ -25,6 +25,8 @@ pub(crate) struct __RtConfig {
     /// from a loopback address is the proxy, and the client is the last
     /// address of its `X-Forwarded-For`.
     pub(crate) behind_proxy: bool,
+    /// `[web] wasm`: pages may compile WebAssembly (`'wasm-unsafe-eval'`).
+    pub(crate) wasm: bool,
 }
 
 impl Default for __RtConfig {
@@ -36,6 +38,7 @@ impl Default for __RtConfig {
             cors: Vec::new(),
             public_writes_per_minute: 20,
             behind_proxy: false,
+            wasm: false,
         }
     }
 }
@@ -212,7 +215,15 @@ impl __RtResponse {
             bytes: None,
             headers: vec![
                 ("Content-Type".into(), "text/html; charset=utf-8".into()),
-                ("Content-Security-Policy".into(), __RT_PAGE_POLICY.into()),
+                (
+                    "Content-Security-Policy".into(),
+                    if __rt_config().wasm {
+                        __RT_PAGE_POLICY
+                            .replace("script-src 'self'", "script-src 'self' 'wasm-unsafe-eval'")
+                    } else {
+                        __RT_PAGE_POLICY.into()
+                    },
+                ),
             ],
         }
     }

@@ -1,0 +1,21 @@
+use i18n
+
+# GET /playground: the checker and the interpreter, as WebAssembly in the page
+# ([web] wasm = true lets the page compile it; nothing runs on the server).
+pub fn get(lang: i18n.Lang) -> Html
+  auth: none
+  cache: 1h
+  body:
+    let scripts: list<Html> = [script("/static/playground/irq.js"), script("/static/playground/examples.js"), script("/static/playground/args.js"), script("/static/playground/app.js")]
+    let example: Html = element("label", {}, [text(i18n.t(lang, i18n.Example) + " "), element("select", {"id": "example"}, [])])
+    let left_bar: Html = element("div", {"class": "bar", "dir": "ltr"}, [example, element("button", {"id": "format", "type": "button"}, [text(i18n.t(lang, i18n.Format))]), element("button", {"id": "check", "type": "button"}, [text(i18n.t(lang, i18n.Check))])])
+    let editor: Html = element("section", {"class": "editor"}, [left_bar, element("textarea", {"id": "source", "dir": "ltr", "autocomplete": "off", "aria-label": "IRQ"}, [])])
+    let function: Html = element("label", {}, [text(i18n.t(lang, i18n.Function) + " "), element("select", {"id": "function"}, [])])
+    let arguments: Html = element("label", {"class": "grow"}, [text(i18n.t(lang, i18n.Arguments) + " "), element("input", {"id": "args", "type": "text", "placeholder": i18n.t(lang, i18n.ArgumentsHint)}, [])])
+    let right_bar: Html = element("div", {"class": "bar", "dir": "ltr"}, [function, arguments, element("button", {"id": "run", "type": "button", "class": "primary"}, [text(i18n.t(lang, i18n.Run))])])
+    let results: list<Html> = [right_bar, element("div", {"id": "status", "class": "status", "role": "status", "dir": "ltr"}, [text(i18n.t(lang, i18n.Loading))]), element("pre", {"id": "printed", "class": "printed", "hidden": "hidden", "dir": "ltr"}, []), element("pre", {"id": "output", "class": "output", "dir": "ltr"}, [])]
+    let run: Html = element("section", {"class": "run"}, results)
+    let tool: Html = element("div", {"class": "playground", "data-wasm": "/static/playground/irq_playground.wasm", "dir": "ltr"}, [editor, run])
+    let heading: Html = element("section", {}, [element("h1", {}, [text(i18n.t(lang, i18n.PlaygroundTitle))]), element("p", {"class": "lead"}, [text(i18n.t(lang, i18n.PlaygroundLead))])])
+    let note: Html = element("p", {"class": "note"}, [text(i18n.t(lang, i18n.StepNote))])
+    return frame(lang, i18n.t(lang, i18n.PlaygroundTitle) + " | IRQ", "/playground", scripts, [heading, tool, note])

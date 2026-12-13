@@ -14,7 +14,8 @@
 //! - **network**: routes that call other services (and which hosts);
 //! - **secrets**: routes that read one (the value must not reach a response);
 //! - **unconditional writes**: `UPDATE`/`DELETE` without `WHERE`;
-//! - **settings**: limits raised above the defaults, and CORS origins;
+//! - **settings**: limits raised above the defaults, CORS origins, and
+//!   `wasm = true` (pages may compile WebAssembly);
 //! - **rows chosen by the URL alone**: a route with `[id]` whose SQL selects
 //!   or changes a row with one condition only. With a signed-in user that is
 //!   the classic "edit another user's record" bug (IDOR). It is a heuristic: a
@@ -357,6 +358,16 @@ pub fn audit(app: &WebApp, modules: &[Module]) -> Audit {
                 ),
             });
         }
+    }
+    if app.web.wasm {
+        findings.push(Finding {
+            level: "review",
+            kind: "wasm_pages",
+            route: None,
+            file: manifest.clone(),
+            line: None,
+            message: "`wasm = true`: pages may compile WebAssembly (`'wasm-unsafe-eval'`); only modules from static/ can load, so review what static/ holds".into(),
+        });
     }
     if !app.web.cors.is_empty() {
         findings.push(Finding {

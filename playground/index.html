@@ -10,7 +10,7 @@
   <script src="args.js" defer></script>
   <script src="app.js" defer></script>
 </head>
-<body>
+<body data-wasm="irq_playground.wasm">
   <header>
     <h1>IRQ playground</h1>
     <p>Check and run IRQ in your browser. Nothing leaves this page: the checker and the
@@ -23,7 +23,7 @@
         <button id="format" type="button">Format</button>
         <button id="check" type="button">Check</button>
       </div>
-      <textarea id="source" spellcheck="false" autocomplete="off" aria-label="IRQ source"></textarea>
+      <textarea id="source" autocomplete="off" aria-label="IRQ source"></textarea>
     </section>
     <section class="run">
       <div class="bar">

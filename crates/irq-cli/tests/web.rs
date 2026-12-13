@@ -3756,3 +3756,85 @@ fn published_messages_reach_the_listeners_of_their_topic() {
     assert!(!ok && report.to_string().contains("events"), "{report}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn site() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../site")
+}
+
+/// The language's own site: `[web] wasm = true` lets its pages compile
+/// WebAssembly (and only that: no inline or eval'd scripts), `.wasm` files are
+/// sent as `application/wasm`, and every page answers in both languages, on
+/// both servers. An app without the setting keeps the strict policy.
+#[test]
+fn the_site_serves_the_playground_and_both_languages() {
+    let dir = temp_dir("site");
+    let app = dir.join("app");
+    copy_tree(&site(), &app);
+    let _ = std::fs::remove_dir_all(app.join("data"));
+    // The real module is built by playground/build.sh; any bytes will do here.
+    let wasm: &[u8] = b"\0asm\x01\0\0\0";
+    std::fs::write(app.join("static/playground/irq_playground.wasm"), wasm).unwrap();
+    let tested = irq().args(["web", "test"]).arg(&app).output().unwrap();
+    assert!(
+        tested.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tested.stdout)
+    );
+    let (_, audit) = json_of(&["web", "audit", app.to_str().unwrap()]);
+    assert!(audit.to_string().contains("wasm_pages"), "{audit}");
+    let binary = dir.join(format!("site{}", std::env::consts::EXE_SUFFIX));
+    let built = irq()
+        .args(["web", "build"])
+        .arg(&app)
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&built.stdout),
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let built = start(&binary);
+    let dev = start_dev(&app);
+    let get = |path: &str| format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n");
+    for server in [&dev, &built] {
+        let p = server.port;
+        let (status, head, body) = raw_bytes(p, &get("/playground"));
+        assert_eq!(status, 200, "{head}");
+        let policy = header(&head, "content-security-policy").unwrap();
+        assert!(
+            policy.contains("script-src 'self' 'wasm-unsafe-eval';"),
+            "{policy}"
+        );
+        assert!(!policy.contains("unsafe-inline"), "{policy}");
+        let page = String::from_utf8(body).unwrap();
+        for part in [
+            "data-wasm=\"/static/playground/irq_playground.wasm\"",
+            "src=\"/static/playground/app.js\"",
+            "id=\"source\"",
+            "id=\"run\"",
+        ] {
+            assert!(page.contains(part), "{part}: {page}");
+        }
+        let (status, head, body) = raw_bytes(p, &get("/static/playground/irq_playground.wasm"));
+        assert_eq!(status, 200, "{head}");
+        assert_eq!(header(&head, "content-type"), Some("application/wasm"));
+        assert_eq!(body, wasm);
+        let (_, _, english) = raw_bytes(p, &get("/"));
+        let english = String::from_utf8(english).unwrap();
+        assert!(english.contains("dir=\"ltr\""), "{english}");
+        assert!(english.contains("href=\"/install?lang=en\""), "{english}");
+        let (_, _, arabic) = raw_bytes(p, &get("/install?lang=ar"));
+        let arabic = String::from_utf8(arabic).unwrap();
+        assert!(arabic.contains("dir=\"rtl\" lang=\"ar\""), "{arabic}");
+        assert!(arabic.contains("href=\"/install?lang=en\""), "{arabic}");
+        assert!(arabic.contains("install.sh | sh"), "{arabic}");
+    }
+    // Without the setting a page may not compile WebAssembly.
+    let shop = start_dev(&shop());
+    let (_, head, _) = raw_bytes(shop.port, &get("/"));
+    if let Some(policy) = header(&head, "content-security-policy") {
+        assert!(!policy.contains("wasm"), "{policy}");
+    }
+}

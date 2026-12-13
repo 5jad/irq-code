@@ -1179,6 +1179,7 @@ max_connections = 256         # 1 .. 65535; default 256
 public_writes_per_minute = 20 # 1 .. 10000; default 20
 behind_proxy = false          # true behind Caddy or nginx on the same machine
 cors = ["https://app.example"]
+wasm = false                  # true: pages may run WebAssembly from static/
 ```
 
 - **Defaults are the safe values**, and an unknown key is an error.
@@ -1191,6 +1192,10 @@ cors = ["https://app.example"]
   route table without running a route. It returns 204 with the URL's methods and
   `Content-Type, Authorization`.
 - **Any other origin** gets no CORS headers, so the browser blocks it.
+- **`wasm = true`** adds `'wasm-unsafe-eval'` to the pages' `script-src`, so a script
+  from `static/` may compile a `.wasm` file (sent as `application/wasm`). Inline and
+  `eval`'d scripts stay blocked, and `irq web audit` lists the setting. The language's
+  site ([`site/`](../site/README.md)) uses it for its playground.
 - Request state is isolated: IRQ values have no shared memory, and a trap affects only its
   own request.
 

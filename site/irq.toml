@@ -1,0 +1,12 @@
+[package]
+name = "irq_lang"
+
+[web]
+port = 8090
+# Caddy (or another proxy) sits in front in production: see docs/deploy.md.
+behind_proxy = true
+# The playground runs the IRQ checker and interpreter as WebAssembly.
+wasm = true
+
+[i18n]
+languages = ["en", "ar"]

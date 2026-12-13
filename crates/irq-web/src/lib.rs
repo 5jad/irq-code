@@ -295,6 +295,8 @@ pub struct WebSettings {
     /// Behind a reverse proxy on the same machine: the client is the last
     /// `X-Forwarded-For` address of a connection from a loopback address.
     pub behind_proxy: bool,
+    /// Pages may run WebAssembly from `static/` (CSP `'wasm-unsafe-eval'`).
+    pub wasm: bool,
 }
 
 impl Default for WebSettings {
@@ -306,6 +308,7 @@ impl Default for WebSettings {
             cors: Vec::new(),
             public_writes_per_minute: 20,
             behind_proxy: false,
+            wasm: false,
         }
     }
 }
@@ -640,6 +643,13 @@ fn parse_manifest(text: &str) -> Result<Manifest, String> {
                             "irq.toml line {at}: `behind_proxy` is true or false"
                         ));
                     }
+                };
+            }
+            ("web", "wasm") => {
+                web.wasm = match value {
+                    "true" => true,
+                    "false" => false,
+                    _ => return Err(format!("irq.toml line {at}: `wasm` is true or false")),
                 };
             }
             ("web", "cors") => {
@@ -2368,6 +2378,7 @@ mod tests {
                 cors: vec!["https://app.example".into(), "http://localhost:5173".into()],
                 public_writes_per_minute: 20,
                 behind_proxy: false,
+                wasm: false,
             }
         );
         let web = parse_manifest(

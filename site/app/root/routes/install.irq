@@ -1,0 +1,14 @@
+use i18n
+
+# GET /install: one command, with the checksum checked.
+pub fn get(lang: i18n.Lang) -> Html
+  auth: none
+  cache: 1h
+  body:
+    let unix: Html = commands(i18n.t(lang, i18n.InstallUnix), "curl -fsSL https://raw.githubusercontent.com/5jad/irq-code/main/install.sh | sh")
+    let windows: Html = commands(i18n.t(lang, i18n.InstallWindows), "irm https://raw.githubusercontent.com/5jad/irq-code/main/install.ps1 | iex")
+    let source: Html = commands(i18n.t(lang, i18n.InstallSource), "git clone https://github.com/5jad/irq-code.git\ncd irq-code\ncargo install --locked --path crates/irq-cli")
+    let first: Html = commands("hello.irq", "irq check hello.irq\nirq interpret hello.irq greet World")
+    let needs: Html = element("p", {}, [text(i18n.t(lang, i18n.InstallNeeds))])
+    let content: Html = element("section", {}, [element("h1", {}, [text(i18n.t(lang, i18n.InstallTitle))]), element("p", {"class": "lead"}, [text(i18n.t(lang, i18n.InstallLead))]), unix, windows, source, needs, first])
+    return frame(lang, i18n.t(lang, i18n.InstallTitle) + " | IRQ", "/install", [], [content])

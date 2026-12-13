@@ -1,0 +1,75 @@
+:root {
+  --bg: #fbfaf7; --fg: #1d1d1b; --muted: #6b6a66; --line: #dcd9d1; --panel: #ffffff;
+  --accent: #0f6e5a; --ok: #0f6e5a; --bad: #b3261e; --code: #f3f1ec;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #151514; --fg: #eceae4; --muted: #a09d96; --line: #33322f; --panel: #1d1d1b;
+    --accent: #4cc3a3; --ok: #4cc3a3; --bad: #ff8a80; --code: #232321; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg);
+  font: 16px/1.6 system-ui, -apple-system, "Segoe UI", "Noto Sans Arabic", sans-serif; }
+a { color: var(--accent); }
+.site { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+@media (max-width: 700px) { .site { padding: 0 16px; } }
+
+.top { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between;
+  padding: 18px 0; border-bottom: 1px solid var(--line); }
+.brand { color: var(--fg); text-decoration: none; font-size: 22px; letter-spacing: .04em; }
+.nav { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 15px; }
+.nav a { color: var(--muted); text-decoration: none; padding: 4px 0; }
+.nav a:hover, .nav a[aria-current="page"] { color: var(--fg); }
+.nav a[aria-current="page"] { border-bottom: 2px solid var(--accent); }
+.nav .switch { color: var(--accent); }
+
+main { padding: 32px 0 48px; }
+h1 { font-size: 36px; line-height: 1.2; margin: 0 0 12px; }
+h2 { font-size: 24px; margin: 40px 0 16px; }
+h3 { font-size: 17px; margin: 0 0 6px; }
+.lead { font-size: 19px; color: var(--muted); max-width: 46em; margin: 0 0 20px; }
+.note { color: var(--muted); font-size: 14px; }
+@media (max-width: 700px) { h1 { font-size: 28px; } .lead { font-size: 17px; } }
+
+.hero { padding: 24px 0 8px; }
+.actions { display: flex; flex-wrap: wrap; gap: 12px; }
+.button { display: inline-block; padding: 9px 18px; border: 1px solid var(--line); border-radius: 8px;
+  color: var(--fg); text-decoration: none; background: var(--panel); }
+.button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+pre, code { font: 14px/1.55 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+pre { margin: 0; padding: 14px 16px; background: var(--code); border: 1px solid var(--line);
+  border-radius: 10px; overflow-x: auto; text-align: left; }
+.sample { margin: 28px 0 0; }
+.commands { margin: 0 0 20px; }
+.commands figcaption { color: var(--muted); font-size: 14px; margin-bottom: 6px; }
+
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px; }
+.card p { margin: 0; color: var(--muted); }
+
+.bottom { border-top: 1px solid var(--line); padding: 18px 0 28px; color: var(--muted); font-size: 14px; }
+
+/* The playground: the same layout as playground/index.html, kept inside .playground. */
+.playground { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 8px 0 12px; }
+@media (max-width: 900px) { .playground { grid-template-columns: 1fr; } }
+.playground section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+  display: flex; flex-direction: column; min-height: 65vh; overflow: hidden; }
+.playground .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px;
+  border-bottom: 1px solid var(--line); }
+.playground .bar label { display: flex; gap: 6px; align-items: center; color: var(--muted); font-size: 13px; }
+.playground .bar .grow { flex: 1; min-width: 180px; }
+.playground .bar .grow input { flex: 1; min-width: 0; }
+.playground select, .playground input, .playground button { font: inherit; font-size: 13px; color: var(--fg);
+  background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
+.playground button { cursor: pointer; }
+.playground button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.playground button:disabled { opacity: .5; cursor: default; }
+.playground textarea { flex: 1; border: 0; resize: none; padding: 12px; background: var(--code); color: var(--fg);
+  font: 13px/1.55 ui-monospace, "SF Mono", Menlo, Consolas, monospace; tab-size: 2; outline: none; }
+.playground pre { border: 0; border-radius: 0; padding: 12px; font-size: 13px;
+  white-space: pre-wrap; word-break: break-word; background: transparent; }
+.playground .output { flex: 1; overflow: auto; }
+.playground .printed { border-bottom: 1px dashed var(--line); background: var(--code); }
+.playground .status { padding: 8px 12px; font-size: 13px; color: var(--muted); border-bottom: 1px solid var(--line); }
+.playground .status.ok { color: var(--ok); }
+.playground .status.bad { color: var(--bad); }
