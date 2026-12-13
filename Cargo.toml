@@ -32,6 +32,7 @@ rustls = { version = "=0.23.46", default-features = false, features = ["ring", "
 webpki-roots = "=1.0.12"
 postgres = "=0.19.14"
 tokio-postgres-rustls = { version = "=0.14.0", features = ["ring", "webpki-roots"] }
+image = { version = "=0.25.9", default-features = false, features = ["png", "jpeg"] }
 
 # The reference interpreter runs large test workloads; optimize it in test builds.
 [profile.dev.package.irq-interp]

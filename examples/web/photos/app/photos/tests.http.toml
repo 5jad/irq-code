@@ -70,6 +70,11 @@ request = { method = "GET", path = "/photos/1/file" }
 expect = { status = 200 }
 
 [[case]]
+name = "and its small copy"
+request = { method = "GET", path = "/photos/1/thumb" }
+expect = { status = 200 }
+
+[[case]]
 name = "a text file is not an image"
 request = { method = "POST", path = "/photos", token = "{ada}", body = { title = "Notes" }, files = { file = "tests/fixtures/notes.txt" } }
 expect = { status = 415, body = { error = "UnsupportedFileType", field = "file" } }
@@ -122,4 +127,9 @@ expect = { status = 204 }
 [[case]]
 name = "and its file is gone"
 request = { method = "GET", path = "/photos/1/file" }
+expect = { status = 404 }
+
+[[case]]
+name = "with its small copy"
+request = { method = "GET", path = "/photos/1/thumb" }
 expect = { status = 404 }

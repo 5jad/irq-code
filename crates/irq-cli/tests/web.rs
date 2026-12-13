@@ -2579,6 +2579,38 @@ fn uploads_are_checked_kept_only_on_success_and_sent_back_safely() {
             send_bytes(p, b"GET /photos/1/file HTTP/1.1\r\nHost: x\r\n\r\n").0,
             404
         );
+        // A real image gets a small copy, 320 pixels wide, in the same shape; a
+        // file that is not a whole image (above) keeps itself as its copy.
+        let picture =
+            image::RgbImage::from_fn(800, 200, |x, _| image::Rgb([(x % 256) as u8, 90, 160]));
+        let mut wide = std::io::Cursor::new(Vec::new());
+        picture
+            .write_to(&mut wide, image::ImageFormat::Png)
+            .unwrap();
+        let wide = wide.into_inner();
+        let (status, photo) = up(&[("title", "Wide")], &[("file", "wide.png", &wide)]);
+        assert_eq!(status, 200, "{photo}");
+        let (file, thumb) = (
+            photo["file"].as_str().unwrap(),
+            photo["thumb"].as_str().unwrap(),
+        );
+        assert!(thumb != file && thumb.ends_with(".png"), "{photo}");
+        let mut both = vec![file.to_owned(), thumb.to_owned()];
+        both.sort();
+        assert_eq!(stored(), both);
+        let number = photo["id"].as_i64().unwrap();
+        let (status, _, body) = send_bytes(
+            p,
+            format!("GET /photos/{number}/thumb HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes(),
+        );
+        assert_eq!(status, 200);
+        let small = image::load_from_memory(&body).unwrap();
+        assert_eq!((small.width(), small.height()), (320, 80));
+        let delete = format!(
+            "DELETE /photos/{number} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\n\r\n"
+        );
+        assert_eq!(send_bytes(p, delete.as_bytes()).0, 204);
+        assert!(stored().is_empty(), "the copy goes with the photo");
     }
     // Too large a form (over `[uploads] max_bytes`) is refused before it is read.
     for p in [dev.port, built.port] {

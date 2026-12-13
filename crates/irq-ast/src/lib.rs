@@ -835,6 +835,7 @@ pub const INTRINSICS: &[(&str, &[&str])] = &[
     ("save_upload", &[]),
     ("download", &["NotFound"]),
     ("delete_upload", &["NotFound"]),
+    ("thumbnail", &["NotFound", "InvalidImage"]),
     ("send_mail", &["InvalidMail"]),
     ("publish", &[]),
     ("listen", &[]),
@@ -995,6 +996,7 @@ pub const UPLOAD_INTRINSICS: &[&str] = &[
     "save_upload",
     "download",
     "delete_upload",
+    "thumbnail",
 ];
 
 /// Whether a type is or holds `Upload` (a file sent with a form).
@@ -1029,6 +1031,7 @@ pub const NATIVE_INTRINSICS: &[&str] = &[
     "send_mail",
     "publish",
     "listen",
+    "thumbnail",
 ];
 
 /// Database built-ins: `(db, "literal SQL", [params])`.
@@ -1092,6 +1095,7 @@ pub const BUILTIN_ERROR_TAGS: &[&str] = &[
     "HttpError",
     "InvalidMail",
     "InvalidToken",
+    "InvalidImage",
     "InvalidTime",
 ];
 
@@ -1119,7 +1123,7 @@ pub fn intrinsic_effects(name: &str) -> (&'static [&'static str], &'static [&'st
             (&[], &["db"])
         }
         "download" => (&["uploads"], &[]),
-        "save_upload" | "delete_upload" => (&[], &["uploads"]),
+        "save_upload" | "delete_upload" | "thumbnail" => (&[], &["uploads"]),
         "send_mail" => (&[], &["mail"]),
         "publish" => (&[], &["events"]),
         "listen" => (&["events"], &[]),

@@ -1139,3 +1139,41 @@ pub(crate) fn __rt_mail_start_sender(
         }
     });
 }
+
+// ---------------------------------------------------------------- images
+//
+// `thumbnail` scales a stored PNG or JPEG down to a width, keeping its shape.
+// Decoding is limited (8192 pixels a side, 256 MiB), so a crafted file cannot
+// take the server's memory; anything that does not decode is `InvalidImage`.
+
+pub(crate) fn __rt_image_resize(bytes: &[u8], extension: &str, width: u32) -> Option<Vec<u8>> {
+    let format = match extension {
+        "png" => image::ImageFormat::Png,
+        "jpg" => image::ImageFormat::Jpeg,
+        _ => return None,
+    };
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(256 * 1024 * 1024);
+    reader.limits(limits);
+    let picture = reader.decode().ok()?;
+    let width = width.clamp(1, 2048);
+    let picture = if picture.width() > width {
+        let height = (u64::from(picture.height()) * u64::from(width) / u64::from(picture.width()))
+            .max(1) as u32;
+        picture.thumbnail_exact(width, height)
+    } else {
+        picture
+    };
+    let mut out = std::io::Cursor::new(Vec::new());
+    match format {
+        image::ImageFormat::Png => picture.write_to(&mut out, image::ImageFormat::Png).ok()?,
+        _ => {
+            let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85);
+            picture.to_rgb8().write_with_encoder(encoder).ok()?
+        }
+    }
+    Some(out.into_inner())
+}

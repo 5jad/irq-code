@@ -1025,6 +1025,10 @@ impl<'m, 'h> Machine<'m, 'h> {
                 DbValue::Text(text(&values[2])),
             ],
             "listen" => vec![DbValue::Text(text(&values[1]))],
+            "thumbnail" => vec![
+                DbValue::Text(text(&values[1])),
+                DbValue::Int(int(&values[2]) as i64),
+            ],
             _ => return None,
         };
         let Some(host) = self.db.as_deref_mut() else {
@@ -1043,6 +1047,11 @@ impl<'m, 'h> Machine<'m, 'h> {
             Ok(DbValue::Int(n)) if name == "upload_size" || name == "redeem_token" => {
                 Ok(Ok(Value::Int(i128::from(n))))
             }
+            Err(e) if name == "thumbnail" => Ok(Err(if e == "NotFound" {
+                "NotFound".into()
+            } else {
+                "InvalidImage".into()
+            })),
             Err(e) if name == "redeem_token" => Ok(Err(if e == "InvalidToken" {
                 "InvalidToken".into()
             } else {

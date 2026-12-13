@@ -2392,6 +2392,11 @@ fn emit_intrinsic(name: &str, args: &[Expression], ty: &Type) -> Result<String, 
         "save_upload" => format!("__rt_upload_save({})", emit_borrow(&args[1])?),
         "download" => format!("__rt_irq_download({})", emit_borrow(&args[1])?),
         "delete_upload" => format!("__rt_irq_delete_upload({})", emit_borrow(&args[1])?),
+        "thumbnail" => format!(
+            "__rt_upload_thumbnail({}, {}, __rt_image_resize).map_err(|e| if e == \"NotFound\" {{ IrqError::NotFound }} else {{ IrqError::InvalidImage }})",
+            emit_borrow(&args[1])?,
+            emit_expr(&args[2])?
+        ),
         "send_mail" => format!(
             "__rt_irq_send_mail({}, {}, {})",
             emit_borrow(&args[1])?,

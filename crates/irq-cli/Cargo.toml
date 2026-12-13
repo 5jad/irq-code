@@ -26,3 +26,4 @@ irq-web = { path = "../irq-web" }
 serde_json.workspace = true
 postgres.workspace = true
 rusqlite.workspace = true
+image.workspace = true

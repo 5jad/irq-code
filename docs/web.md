@@ -754,6 +754,7 @@ pub fn post(payload: Payload, user: CurrentUser, uploads: Uploads, db: Db) -> Ph
 | `save_upload(uploads, f)` | keeps it and gives its id (`str`), such as `3f9c...e1.png`. Declare `writes: uploads` |
 | `download(uploads, id)` | `Download` for a route to answer, or `err(NotFound)`. Declare `reads: uploads` |
 | `delete_upload(uploads, id)` | removes it, or `err(NotFound)`. Declare `writes: uploads` |
+| `thumbnail(uploads, id, width)` | a smaller copy of a stored PNG or JPEG as a new id, or `err(NotFound, InvalidImage)`. Declare `writes: uploads` |
 
 Keep the id in your table and send the file back from a route that returns `Download`:
 
@@ -768,7 +769,34 @@ pub fn get(path: Path, uploads: Uploads, db: Db) -> Download | err(NotFound, DbE
     return ok(file)
 ```
 
-`examples/web/photos` is a whole app: upload, list, download and delete, with tests.
+### Thumbnails
+
+`thumbnail(uploads, id, width)` makes a copy of a stored image, `width` pixels wide and
+the same shape. Its result is the new copy's id, so keep it next to the original's:
+
+```text
+let file: str = save_upload(uploads, f)
+let mut thumb: str = file
+match thumbnail(uploads, file, 320):
+  ok(small):
+    thumb = small
+  err(e):
+    pass
+```
+
+- **Formats.** It reads PNG and JPEG. The copy has the original's format, and a JPEG is
+  written at quality 85. GIF, WebP or anything that does not decode is
+  `err(InvalidImage)`; the example above then shows the original instead.
+- **Size.** An image narrower than `width` keeps its size and is never enlarged. The
+  width is kept within 1..2048.
+- **Limits.** Decoding stops before it starts for an image over 8192 pixels a side or
+  256 MiB of memory, so a small file that claims a huge size cannot exhaust the server.
+- **When it is kept.** The copy is kept only if the request succeeds, like
+  `save_upload`, and it works on a file saved earlier in the same request. Delete it with
+  `delete_upload` when its photo goes.
+
+`examples/web/photos` is a whole app: upload with a thumbnail, list, download and delete,
+with tests.
 
 ### What is checked
 

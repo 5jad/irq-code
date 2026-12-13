@@ -1733,6 +1733,47 @@ pub(crate) fn __rt_upload_delete(id: &str) -> bool {
     true
 }
 
+/// `thumbnail(uploads, id, width)`: a smaller copy of a stored PNG or JPEG
+/// image, saved as a new upload when the request succeeds (like
+/// `save_upload`). `resize` (db_runtime.rs) decodes and scales the image.
+#[allow(dead_code)]
+pub(crate) fn __rt_upload_thumbnail(
+    id: &str,
+    width: u32,
+    resize: fn(&[u8], &str, u32) -> Option<Vec<u8>>,
+) -> Result<String, &'static str> {
+    let (Some(config), Some(source)) = (__rt_uploads(), __rt_upload_source(id)) else {
+        return Err("NotFound");
+    };
+    let extension = id.rsplit('.').next().unwrap_or("");
+    let bytes = std::fs::read(&source).map_err(|_| "NotFound")?;
+    let small = resize(&bytes, extension, width).ok_or("InvalidImage")?;
+    let handle = __rt_random_hex();
+    let path = config.dir.join(".incoming").join(&handle);
+    std::fs::create_dir_all(config.dir.join(".incoming"))
+        .and_then(|()| std::fs::write(&path, &small))
+        .map_err(|_| "InvalidImage")?;
+    let extension: &'static str = if extension == "png" { "png" } else { "jpg" };
+    __RT_INCOMING.with(|list| {
+        list.borrow_mut().push(__RtIncoming {
+            handle: handle.clone(),
+            path: path.clone(),
+            name: String::new(),
+            kind: if extension == "png" {
+                "image/png"
+            } else {
+                "image/jpeg"
+            },
+            extension,
+            size: small.len() as u64,
+        })
+    });
+    let new_id = format!("{}.{extension}", __rt_random_hex());
+    let to = config.dir.join(&new_id);
+    __RT_CHANGES.with(|c| c.borrow_mut().push(__RtUploadChange::Save(path, to)));
+    Ok(new_id)
+}
+
 /// A route's `Download`: the stored file. Images and plain text show in the
 /// browser; anything else (a PDF) is saved as a file. Nothing in it can run.
 #[allow(dead_code)]

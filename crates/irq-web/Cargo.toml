@@ -19,6 +19,7 @@ getrandom.workspace = true
 ureq.workspace = true
 rustls.workspace = true
 webpki-roots.workspace = true
+image.workspace = true
 postgres = { workspace = true, optional = true }
 tokio-postgres-rustls = { workspace = true, optional = true }
 irq-lexer = { path = "../irq-lexer" }

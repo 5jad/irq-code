@@ -155,7 +155,8 @@ Never use `trusted_html` with user text. `Html` cannot be a struct field.
 Files: a `Payload` field `file: Upload` (form with files); route takes `uploads: Uploads`;
 `save_upload(uploads, f) -> str` (id; `writes: uploads`), `upload_name/upload_type/upload_size(f)`,
 `download(uploads, id) -> Download | err(NotFound)` (`reads: uploads`, a route's answer),
-`delete_upload(uploads, id) -> () | err(NotFound)`. Keep the id (`str`) in the database.
+`delete_upload(uploads, id) -> () | err(NotFound)`. `thumbnail(uploads, id, width: u32) -> str | err(NotFound, InvalidImage)`
+(PNG/JPEG; `writes: uploads`; a new id, kept only if the request succeeds). Keep the id (`str`) in the database.
 Mail: `send_mail(mail: Mail, to, subject, text) -> () | err(InvalidMail)` (`writes: mail`;
 sent only if the request succeeds). Jobs: `[jobs.name] run = "feature.function" every = "1h"`
 in irq.toml; the function is a `pub fn` in service.irq taking only capabilities

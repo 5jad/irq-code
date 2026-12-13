@@ -2470,3 +2470,70 @@ mod dialect_tests {
         assert_eq!(__rt_client(Some(local), None, true), "127.0.0.1");
     }
 }
+
+#[cfg(test)]
+mod image_tests {
+    use crate::db_runtime::__rt_image_resize;
+
+    fn encoded(width: u32, height: u32, format: image::ImageFormat) -> Vec<u8> {
+        let picture = image::RgbImage::from_fn(width, height, |x, y| {
+            image::Rgb([(x % 256) as u8, (y % 256) as u8, 128])
+        });
+        let mut out = std::io::Cursor::new(Vec::new());
+        picture.write_to(&mut out, format).unwrap();
+        out.into_inner()
+    }
+
+    fn size(bytes: &[u8]) -> (u32, u32) {
+        let picture = image::load_from_memory(bytes).unwrap();
+        (picture.width(), picture.height())
+    }
+
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = !0u32;
+        for &b in bytes {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                crc = if crc & 1 == 1 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+
+    #[test]
+    fn thumbnails_keep_the_shape_and_never_grow() {
+        let png = encoded(800, 200, image::ImageFormat::Png);
+        let small = __rt_image_resize(&png, "png", 320).unwrap();
+        assert_eq!(&small[1..4], b"PNG");
+        assert_eq!(size(&small), (320, 80));
+        let jpeg = encoded(600, 900, image::ImageFormat::Jpeg);
+        let small = __rt_image_resize(&jpeg, "jpg", 300).unwrap();
+        assert_eq!(&small[..2], &[0xFF, 0xD8]);
+        assert_eq!(size(&small), (300, 450));
+        // Narrower than asked: the same size; and the width is kept within 1..2048.
+        assert_eq!(
+            size(&__rt_image_resize(&png, "png", 1000).unwrap()),
+            (800, 200)
+        );
+        assert_eq!(size(&__rt_image_resize(&png, "png", 0).unwrap()), (1, 1));
+    }
+
+    #[test]
+    fn what_is_not_a_small_enough_png_or_jpeg_is_refused() {
+        let png = encoded(4, 4, image::ImageFormat::Png);
+        assert!(__rt_image_resize(&png, "gif", 2).is_none());
+        assert!(__rt_image_resize(b"not an image", "png", 2).is_none());
+        assert!(__rt_image_resize(&png[..png.len() / 2], "png", 2).is_none());
+        // A header that claims 100000 x 100000 pixels is refused before decoding.
+        let mut huge = png.clone();
+        huge[16..20].copy_from_slice(&100_000u32.to_be_bytes());
+        huge[20..24].copy_from_slice(&100_000u32.to_be_bytes());
+        let crc = crc32(&huge[12..29]);
+        huge[29..33].copy_from_slice(&crc.to_be_bytes());
+        assert!(__rt_image_resize(&huge, "png", 2).is_none());
+    }
+}

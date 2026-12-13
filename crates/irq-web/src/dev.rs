@@ -308,6 +308,19 @@ impl irq_interp::DbHost for Sqlite {
                 return Ok(DbValue::Null);
             }
             "listen" => return Ok(DbValue::Text(text(0))),
+            "thumbnail" => {
+                let width = match args.get(1) {
+                    Some(DbValue::Int(n)) => u32::try_from(*n).unwrap_or(u32::MAX),
+                    _ => 0,
+                };
+                return crate::http_runtime::__rt_upload_thumbnail(
+                    &text(0),
+                    width,
+                    crate::db_runtime::__rt_image_resize,
+                )
+                .map(DbValue::Text)
+                .map_err(str::to_owned);
+            }
             // Not a failure to log: a missing file is the route's `NotFound`.
             "download" => {
                 return if crate::http_runtime::__rt_upload_exists(&text(0)) {

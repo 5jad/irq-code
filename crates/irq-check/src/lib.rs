@@ -2347,6 +2347,7 @@ fn intrinsic(
         "text" | "fragment" | "trusted_html" | "redirect" | "sign_out" | "stylesheet"
         | "script" | "upload_name" | "upload_type" | "upload_size" => 1,
         "save_upload" | "download" | "delete_upload" => 2,
+        "thumbnail" => 3,
         "sign_in" => 2,
         "element" => 3,
         "send_mail" => 4,
@@ -2567,6 +2568,12 @@ fn intrinsic(
             expect(2, "str")?;
             expect(3, "str")?;
             "()".to_owned()
+        }
+        "thumbnail" => {
+            expect(0, "Uploads")?;
+            expect(1, "str")?;
+            expect(2, "u32")?;
+            "str".to_owned()
         }
         "publish" => {
             expect(0, "Events")?;

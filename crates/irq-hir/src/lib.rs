@@ -1389,7 +1389,8 @@ fn lower_expr(
                     ("element", 1) => Some(Type::Map(Box::new(Type::Str), Box::new(Type::Str))),
                     ("sign_in", 1) => Some(Type::Str),
                     ("save_upload", 1) => Some(Type::Upload),
-                    ("download" | "delete_upload", 1) => Some(Type::Str),
+                    ("download" | "delete_upload" | "thumbnail", 1) => Some(Type::Str),
+                    ("thumbnail", 2) => Some(Type::U32),
                     ("send_mail" | "publish" | "listen", _) => Some(Type::Str),
                     ("element", 2) | ("page", 1) => Some(Type::List(Box::new(Type::Html))),
                     ("start_session", 2) => Some(Type::List(Box::new(Type::Str))),
@@ -1431,7 +1432,7 @@ fn lower_expr(
                 "hash_password" | "start_session" | "http_get" | "http_post" => Type::Str,
                 "text" | "element" | "fragment" | "page" | "trusted_html" | "stylesheet"
                 | "script" => Type::Html,
-                "upload_name" | "upload_type" | "save_upload" => Type::Str,
+                "upload_name" | "upload_type" | "save_upload" | "thumbnail" => Type::Str,
                 "upload_size" => Type::U64,
                 "download" => Type::Download,
                 "listen" => Type::EventStream,
@@ -1768,7 +1769,7 @@ fn expression_type(
                 "hash_password" | "start_session" | "http_get" | "http_post" => Type::Str,
                 "text" | "element" | "fragment" | "page" | "trusted_html" | "stylesheet"
                 | "script" => Type::Html,
-                "upload_name" | "upload_type" | "save_upload" => Type::Str,
+                "upload_name" | "upload_type" | "save_upload" | "thumbnail" => Type::Str,
                 "upload_size" => Type::U64,
                 "download" => Type::Download,
                 "listen" => Type::EventStream,

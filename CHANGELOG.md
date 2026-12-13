@@ -5,6 +5,13 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **Thumbnails.** `thumbnail(uploads, id, 320)` saves a copy of a stored PNG or JPEG,
+  320 pixels wide and the same shape, as a new upload when the request succeeds.
+  Decoding is limited (8192 pixels a side, 256 MiB), and an unreadable image is
+  `err(InvalidImage)`. Built servers depend on the `image` crate (PNG and JPEG only).
+  `examples/web/photos` keeps a thumbnail of each photo
+  ([web guide](docs/web.md#thumbnails)).
+
 - **Server-sent events.** A `get` route returning `EventStream` (`listen(events,
   topic)`) keeps the connection open. `publish(events, topic, data)` from any route or
   job reaches every listener of that topic, and only if the request succeeds. Streams
