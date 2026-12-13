@@ -155,6 +155,12 @@ Mail: `send_mail(mail: Mail, to, subject, text) -> () | err(InvalidMail)` (`writ
 sent only if the request succeeds). Jobs: `[jobs.name] run = "feature.function" every = "1h"`
 in irq.toml; the function is a `pub fn` in service.irq taking only capabilities
 (clock, env, secrets, http, uploads, mail, db, in that order) and returning `()`.
+Languages: irq.toml `[i18n] languages = ["ar", "en"]` (default first) and
+`locales/ar.toml` with lines `Welcome = "أهلاً"` (CamelCase keys). `use i18n`; a route takes
+`lang: i18n.Lang` (after `user`); `i18n.t(lang, i18n.Welcome) -> str`, `i18n.dir(lang)`
+(`"rtl"`/`"ltr"`), `i18n.code(lang)` (`"ar"`), `i18n.pick(code) -> i18n.Lang`. Put
+`{"lang": i18n.code(lang), "dir": i18n.dir(lang)}` on the page's outer element.
+Pages: `cache: 5m` after `auth: none` on a `get` that does not write keeps its answer.
 
 ## JSON
 `encode_json(v) -> str` writes any value. `decode_json(text)` reads the type the context

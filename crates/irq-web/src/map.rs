@@ -121,6 +121,7 @@ fn inputs_json(route: &Route) -> String {
                 ),
                 Input::Payload(fields) => s(&payload_shape(fields)),
                 Input::Capability(c) => s(c),
+                Input::Lang => s("i18n.Lang"),
             };
             format!("{}:{detail}", s(name))
         })
@@ -371,7 +372,10 @@ pub fn explain_json(
                 }
             }
             Input::Query(fields) => {
-                let names: Vec<&str> = fields.iter().map(|(n, _)| n.as_str()).collect();
+                let mut names: Vec<&str> = fields.iter().map(|(n, _)| n.as_str()).collect();
+                if route.inputs.iter().any(|(_, i)| *i == Input::Lang) {
+                    names.push("lang");
+                }
                 for part in query.split('&').filter(|p| !p.is_empty()) {
                     let key = part.split_once('=').map_or(part, |(k, _)| k);
                     if !names.contains(&key) {
@@ -402,7 +406,7 @@ pub fn explain_json(
                     format!("the body is not a valid {}", payload_shape(fields)),
                 );
             }
-            Input::Capability(_) => {}
+            Input::Capability(_) | Input::Lang => {}
         }
     }
     for (name, code) in statuses(modules, index, &route.errors) {

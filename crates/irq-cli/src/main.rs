@@ -1239,11 +1239,28 @@ fn web_command(args: &[String]) -> ExitCode {
     };
     match sub.as_str() {
         "check" => {
+            // Warnings do not stop the app (a translation a language lacks).
+            let warnings: Vec<String> = app
+                .warnings
+                .iter()
+                .map(|w| {
+                    format!(
+                        "{{\"code\":{:?},\"kind\":{:?},\"file\":{},\"message\":{}}}",
+                        w.code,
+                        w.kind,
+                        w.file.as_ref().map_or("null".to_owned(), |f| json_string(
+                            &f.to_string_lossy().replace('\\', "/")
+                        )),
+                        json_string(&w.message)
+                    )
+                })
+                .collect();
             println!(
-                "{{\"status\":\"ok\",\"kind\":\"web_check\",\"app\":{:?},\"features\":{},\"routes\":{},\"checks\":[\"features\",\"route_files\",\"route_signatures\",\"error_statuses\",\"types\",\"effects\"]}}",
+                "{{\"status\":\"ok\",\"kind\":\"web_check\",\"app\":{:?},\"features\":{},\"routes\":{},\"checks\":[\"features\",\"route_files\",\"route_signatures\",\"error_statuses\",\"types\",\"effects\"],\"warnings\":[{}]}}",
                 app.name,
                 app.features.len(),
-                app.routes.len()
+                app.routes.len(),
+                warnings.join(",")
             );
             ExitCode::SUCCESS
         }

@@ -30,6 +30,7 @@ pub mod testing;
 pub use map::{explain_json, map_json};
 #[allow(non_camel_case_types, dead_code, clippy::all)]
 mod http_runtime;
+mod i18n;
 mod server;
 
 use irq_ast::{EnumDef, Module, Variant};
@@ -82,6 +83,9 @@ pub enum Input {
     Payload(Vec<(String, String)>),
     /// A capability granted by the runtime (`Clock`, `Env`).
     Capability(String),
+    /// `lang: i18n.Lang` — the visitor's language: `?lang=` when it is one
+    /// of the app's, else the best of `Accept-Language`, else the default.
+    Lang,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,6 +128,11 @@ pub struct NewtypeInput {
 }
 
 impl Route {
+    /// Takes `lang: i18n.Lang`.
+    pub fn takes_lang(&self) -> bool {
+        self.inputs.iter().any(|(_, i)| *i == Input::Lang)
+    }
+
     /// The newtype a field type (`Email`, `accounts.Email`) names, if any.
     pub fn newtype(&self, ty: &str) -> Option<&NewtypeInput> {
         self.newtypes.iter().find(|(t, _)| t == ty).map(|(_, n)| n)
@@ -183,6 +192,10 @@ pub struct WebApp {
     pub mail: MailSettings,
     /// `[jobs.<name>]`: functions the server runs on a schedule.
     pub jobs: Vec<Job>,
+    /// `[i18n] languages`: the default first; empty without translations.
+    pub languages: Vec<String>,
+    /// Problems that do not stop the app (a translation a language lacks).
+    pub warnings: Vec<WebDiagnostic>,
 }
 
 /// `[mail]` in irq.toml.
@@ -265,6 +278,7 @@ struct Manifest {
     uploads: UploadSettings,
     mail: MailSettings,
     jobs: Vec<Job>,
+    languages: Vec<String>,
 }
 
 /// `[web]` settings past the port. The defaults are the safe ones; `irq web
@@ -345,6 +359,7 @@ fn parse_manifest(text: &str) -> Result<Manifest, String> {
         ..MailSettings::default()
     };
     let mut jobs: Vec<Job> = Vec::new();
+    let mut languages: Vec<String> = Vec::new();
     let quoted = |value: &str| -> Option<String> {
         value
             .strip_prefix('"')
@@ -373,7 +388,7 @@ fn parse_manifest(text: &str) -> Result<Manifest, String> {
             continue;
         }
         if let Some(t) = [
-            "package", "web", "database", "secrets", "http", "uploads", "mail",
+            "package", "web", "database", "secrets", "http", "uploads", "mail", "i18n",
         ]
         .into_iter()
         .find(|t| line == format!("[{t}]"))
@@ -638,6 +653,19 @@ fn parse_manifest(text: &str) -> Result<Manifest, String> {
                 }
                 web.cors = origins;
             }
+            ("i18n", "languages") => {
+                let list = string_list(value)
+                    .filter(|l| !l.is_empty() && l.iter().all(|c| i18n::code_ok(c)))
+                    .ok_or_else(|| {
+                        format!(
+                            "irq.toml line {at}: `languages` lists language codes, the default first: [\"ar\", \"en\"]"
+                        )
+                    })?;
+                if list.iter().enumerate().any(|(i, c)| list[..i].contains(c)) {
+                    return Err(format!("irq.toml line {at}: a language is listed twice"));
+                }
+                languages = list;
+            }
             ("web", "port") => {
                 port = value
                     .parse()
@@ -698,6 +726,7 @@ fn parse_manifest(text: &str) -> Result<Manifest, String> {
         uploads,
         mail,
         jobs,
+        languages,
     })
 }
 
@@ -887,7 +916,7 @@ fn resolve_route_newtypes(
                 Input::Path(fields) => (fields, "Path", true),
                 Input::Query(fields) => (fields, "Query", true),
                 Input::Payload(fields) => (fields, "Payload", false),
-                Input::Capability(_) => continue,
+                Input::Capability(_) | Input::Lang => continue,
             };
             for (field, ty) in fields {
                 let inner = irq_ast::opt_element(ty).unwrap_or(ty);
@@ -944,6 +973,7 @@ pub fn load(root: &Path) -> Result<WebApp, Vec<WebDiagnostic>> {
         uploads,
         mail,
         jobs,
+        languages,
     } = parse_manifest(&manifest)
         .map_err(|m| vec![WebDiagnostic::web(Some("irq.toml".into()), None, m)])?;
     let app_dir = Path::new("app");
@@ -965,6 +995,14 @@ pub fn load(root: &Path) -> Result<WebApp, Vec<WebDiagnostic>> {
     let mut routes = Vec::new();
     for feature in &feature_names {
         let dir = app_dir.join(feature);
+        if feature == i18n::FEATURE {
+            problems.push(WebDiagnostic::web(
+                Some(dir.clone()),
+                None,
+                "`i18n` is made from locales/*.toml (`[i18n]` in irq.toml); name this feature otherwise".into(),
+            ));
+            continue;
+        }
         if feature == "static" {
             problems.push(WebDiagnostic::web(
                 Some(dir.clone()),
@@ -1030,6 +1068,46 @@ pub fn load(root: &Path) -> Result<WebApp, Vec<WebDiagnostic>> {
             }
         }
     }
+    // Translations: the generated `i18n` feature.
+    let mut warnings = Vec::new();
+    if languages.is_empty() {
+        if root.join("locales").is_dir() {
+            problems.push(WebDiagnostic::web(
+                Some("locales".into()),
+                None,
+                "locales/ needs `[i18n] languages = [\"ar\", \"en\"]` in irq.toml (the default first)".into(),
+            ));
+        }
+    } else {
+        match i18n::generate(root, &languages, &|file| read(root, file)) {
+            Ok(generated) => match irq_parser::parse_unit(&generated.source, i18n::FEATURE) {
+                Ok(module) => {
+                    let mut origins = BTreeMap::new();
+                    for e in &module.enums {
+                        origins.insert(e.name.clone(), generated.file.clone());
+                    }
+                    for f in &module.functions {
+                        origins.insert(f.name.clone(), generated.file.clone());
+                    }
+                    features.push(Feature {
+                        name: i18n::FEATURE.into(),
+                        module,
+                        origins,
+                        has_status: false,
+                    });
+                    warnings = generated.warnings;
+                }
+                Err(errors) => problems.extend(errors.into_iter().map(|e| {
+                    WebDiagnostic::web(
+                        Some(generated.file.clone()),
+                        None,
+                        format!("the translations do not make a module: {}", e.message),
+                    )
+                })),
+            },
+            Err(mut errors) => problems.append(&mut errors),
+        }
+    }
     check_shared_and_root(&features, &mut problems);
     resolve_route_newtypes(&features, &mut routes, &mut problems);
     if !problems.is_empty() {
@@ -1090,6 +1168,8 @@ pub fn load(root: &Path) -> Result<WebApp, Vec<WebDiagnostic>> {
         uploads,
         mail,
         jobs,
+        languages,
+        warnings,
     };
     // Every SQL literal, prepared against the schema the migrations build.
     let schema = database::build_schema(&app.migrations)?;
@@ -1696,8 +1776,8 @@ fn build_feature(
         {
             let mut inputs = Vec::new();
             let order = [
-                "path", "query", "payload", "user", "clock", "env", "secrets", "http", "uploads",
-                "mail", "db",
+                "path", "query", "payload", "user", "lang", "clock", "env", "secrets", "http",
+                "uploads", "mail", "db",
             ];
             let mut last = 0;
             for p in &f.parameters {
@@ -1752,12 +1832,13 @@ fn build_feature(
                     "uploads" => ("Uploads", Input::Capability("Uploads".into())),
                     "mail" => ("Mail", Input::Capability("Mail".into())),
                     "user" => ("CurrentUser", Input::Capability("CurrentUser".into())),
+                    "lang" => ("i18n.Lang", Input::Lang),
                     other => {
                         problems.push(WebDiagnostic::web(
                             Some(relative.clone()),
                             Some(f.line),
                             format!(
-                                "`{}` parameter `{other}`: a route takes `path: Path`, `query: Query`, `payload: Payload`, `user: CurrentUser`, `clock: Clock`, `env: Env`, `secrets: Secrets`, `http: Http`, `uploads: Uploads`, `mail: Mail` and `db: Db`, in that order",
+                                "`{}` parameter `{other}`: a route takes `path: Path`, `query: Query`, `payload: Payload`, `user: CurrentUser`, `lang: i18n.Lang`, `clock: Clock`, `env: Env`, `secrets: Secrets`, `http: Http`, `uploads: Uploads`, `mail: Mail` and `db: Db`, in that order",
                                 f.name
                             ),
                         ));
@@ -1770,7 +1851,7 @@ fn build_feature(
                         Some(relative.clone()),
                         Some(f.line),
                         format!(
-                            "`{}`: parameters go in the order path, query, payload, user, clock, env, secrets, http, uploads, mail, db",
+                            "`{}`: parameters go in the order path, query, payload, user, lang, clock, env, secrets, http, uploads, mail, db",
                             f.name
                         ),
                     ));
@@ -2133,6 +2214,7 @@ pub fn routes_json(app: &WebApp) -> String {
                             .join(", "),
                         Input::Payload(_) => "Payload".into(),
                         Input::Capability(c) => c.clone(),
+                        Input::Lang => "i18n.Lang".into(),
                     };
                     format!("{name:?}:{detail:?}")
                 })
@@ -2245,6 +2327,7 @@ mod tests {
                 ..MailSettings::default()
             },
             jobs: Vec::new(),
+            languages: Vec::new(),
         };
         assert_eq!(
             parse_manifest("[package]\nname = \"shop\"\n"),

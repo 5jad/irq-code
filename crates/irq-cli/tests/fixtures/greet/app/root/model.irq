@@ -1,0 +1,4 @@
+pub struct Greeting
+  lang: str
+  dir: str
+  text: str

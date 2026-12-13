@@ -368,6 +368,9 @@ pub fn openapi_json(app: &WebApp, modules: &[Module]) -> String {
                     );
                 }
                 Input::Capability(_) => {}
+                Input::Lang => parameters.push(
+                    "{\"name\":\"lang\",\"in\":\"query\",\"required\":false,\"description\":\"the language; without it, the best of Accept-Language, else the default\",\"schema\":{\"type\":\"string\"}}".into(),
+                ),
             }
         }
         let output = output_type(module, route);

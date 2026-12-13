@@ -509,6 +509,12 @@ pub(crate) fn job_log(name: &str, outcome: &Result<(), String>, ms: u128) {
     eprintln!("{line}");
 }
 
+/// The visitor's language among the app's (`__rt_language`).
+fn language_of(loaded: &Loaded, query: &[(String, String)]) -> String {
+    let languages: Vec<&str> = loaded.app.languages.iter().map(String::as_str).collect();
+    crate::http_runtime::__rt_language(query, &languages)
+}
+
 /// The route table: the first route whose pattern matches answers; a URL that
 /// matches only with other methods gets 405 with `Allow`. Also returns the
 /// index of the route that answered.
@@ -534,7 +540,16 @@ pub(crate) fn route(
                 crate::http_runtime::__rt_matched(&r.path);
                 let run = || handle(loaded, r, &params, query, body, media, bearer);
                 let response = match r.cache {
-                    Some(seconds) => crate::http_runtime::__rt_cached(seconds, segs, query, run),
+                    Some(seconds) => {
+                        let language = r.takes_lang().then(|| language_of(loaded, query));
+                        crate::http_runtime::__rt_cached(
+                            seconds,
+                            language.as_deref(),
+                            segs,
+                            query,
+                            run,
+                        )
+                    }
                     None => run(),
                 };
                 return (response, Some(index));
@@ -705,7 +720,9 @@ fn handle(
             }
             Input::Query(fields) => {
                 for (k, _) in query {
-                    if !fields.iter().any(|(n, _)| n == k) {
+                    let known = fields.iter().any(|(n, _)| n == k);
+                    let lang = k == "lang" && route.takes_lang();
+                    if !(known || lang) {
                         return __RtResponse::error(400, "InvalidData", Some(k));
                     }
                 }
@@ -770,6 +787,19 @@ fn handle(
                 ]));
             }
             Input::Capability(cap) => args.push(Value::Cap(cap.clone())),
+            Input::Lang => {
+                let code = language_of(loaded, query);
+                let owner = loaded
+                    .modules
+                    .iter()
+                    .position(|m| m.name == crate::i18n::FEATURE);
+                match owner.map(|i| {
+                    irq_interp::call_in(&loaded.modules, i, "pick", vec![Value::Str(code)], 10_000)
+                }) {
+                    Some(Outcome::Ok(v)) => args.push(v),
+                    _ => return __rt_trap("the language could not be chosen", &route.path),
+                }
+            }
         }
     }
     // A route with `db: Db` runs in one transaction: `ok` commits, `err` and

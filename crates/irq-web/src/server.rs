@@ -125,8 +125,9 @@ fn emit_handler(index: usize, route: &Route, out: &mut String) {
                 let known: Vec<String> = fields.iter().map(|(n, _)| format!("\"{n}\"")).collect();
                 writeln!(
                     out,
-                    "    for (k, _) in query {{ if ![{}].contains(&k.as_str()) {{ return __RtResponse::error(400, \"InvalidData\", Some(k)); }} }}",
-                    known.join(", ")
+                    "    for (k, _) in query {{ if ![{}].contains(&k.as_str()){} {{ return __RtResponse::error(400, \"InvalidData\", Some(k)); }} }}",
+                    known.join(", "),
+                    if route.takes_lang() { " && k != \"lang\"" } else { "" }
                 )
                 .unwrap();
                 let mut values = Vec::new();
@@ -225,6 +226,11 @@ fn emit_handler(index: usize, route: &Route, out: &mut String) {
                 "{ let (id, roles, session) = __user.clone().unwrap_or_default(); IrqCurrentUser { id, roles, session } }".to_owned(),
             ),
             Input::Capability(cap) => args.push(format!("Irq{cap}")),
+            Input::Lang => args.push(format!(
+                "match {}(__rt_language(query, __LANGUAGES)) {{ Ok(v) => v, Err(_) => return __rt_trap(\"the language could not be chosen\", {:?}) }}",
+                function_path(crate::i18n::FEATURE, "pick"),
+                route.path
+            )),
         }
         let _ = name;
     }
@@ -324,9 +330,16 @@ pub fn emit_server(app: &WebApp, modules: &[irq_hir::Module]) -> Result<String, 
             })
             .collect();
         let call = match route.cache {
-            Some(seconds) => format!(
-                "__rt_cached({seconds}, segs, query, || __handle_{index}(&params, query, body, media, bearer))"
-            ),
+            Some(seconds) => {
+                let language = if route.takes_lang() {
+                    "Some(&__rt_language(query, __LANGUAGES))"
+                } else {
+                    "None"
+                };
+                format!(
+                    "__rt_cached({seconds}, {language}.map(|l: &String| l.as_str()), segs, query, || __handle_{index}(&params, query, body, media, bearer))"
+                )
+            }
             None => format!("__handle_{index}(&params, query, body, media, bearer)"),
         };
         writeln!(
@@ -341,6 +354,17 @@ pub fn emit_server(app: &WebApp, modules: &[irq_hir::Module]) -> Result<String, 
     }
     out.push_str("    if allowed.is_empty() { __RtResponse::error(404, \"NotFound\", None) } else { let mut r = __RtResponse::error(405, \"MethodNotAllowed\", None); r.allow = Some(allowed.join(\", \")); r }\n}\n\n");
     writeln!(out, "const __DEFAULT_PORT: u16 = {};", app.port).unwrap();
+    // `[i18n] languages`, the default first.
+    writeln!(
+        out,
+        "#[allow(dead_code)]\nconst __LANGUAGES: &[&str] = &[{}];",
+        app.languages
+            .iter()
+            .map(|l| format!("{l:?}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
+    .unwrap();
     // The files of static/ go inside the binary: the server needs nothing beside it.
     let mut embedded = Vec::new();
     for file in &app.statics {

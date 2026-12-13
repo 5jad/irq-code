@@ -1,0 +1,12 @@
+use i18n
+
+# GET /: the home page, in the visitor's language.
+pub fn get(lang: i18n.Lang) -> Html
+  auth: none
+  cache: 1m
+  body:
+    let heading: Html = element("h1", {}, [text(i18n.t(lang, i18n.Welcome))])
+    let lead: Html = element("p", {}, [text(i18n.t(lang, i18n.Lead))])
+    let link: Html = element("a", {"href": "/contact"}, [text(i18n.t(lang, i18n.Contact))])
+    let site: Html = element("div", {"lang": i18n.code(lang), "dir": i18n.dir(lang)}, [heading, lead, link])
+    return page(i18n.t(lang, i18n.Welcome), [site])

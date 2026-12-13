@@ -1,0 +1,16 @@
+use i18n
+
+pub struct Query
+  name: opt<str>
+
+# GET /greeting?name=...
+pub fn get(query: Query, lang: i18n.Lang) -> Greeting
+  auth: none
+  body:
+    let mut words: str = i18n.t(lang, i18n.Welcome)
+    match query.name:
+      some(n):
+        words = words + " " + n
+      none:
+        pass
+    return Greeting(lang: i18n.code(lang), dir: i18n.dir(lang), text: words)

@@ -1,0 +1,24 @@
+[[case]]
+name = "the default language"
+request = { method = "GET", path = "/greeting" }
+expect = { status = 200, body = { lang = "ar", dir = "rtl", text = "أهلاً وسهلاً" } }
+
+[[case]]
+name = "English, asked for in the query"
+request = { method = "GET", path = "/greeting?lang=en&name=Sara" }
+expect = { status = 200, body = { lang = "en", dir = "ltr", text = "Welcome Sara" } }
+
+[[case]]
+name = "an unknown language is the default"
+request = { method = "GET", path = "/greeting?lang=xx" }
+expect = { status = 200, body = { lang = "ar" } }
+
+[[case]]
+name = "other query fields are still refused"
+request = { method = "GET", path = "/greeting?nom=x" }
+expect = { status = 400, body = { error = "InvalidData", field = "nom" } }
+
+[[case]]
+name = "the page in English"
+request = { method = "GET", path = "/?lang=en" }
+expect = { status = 200 }

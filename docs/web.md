@@ -203,6 +203,53 @@ pub fn get() -> Html
 - `irq web dev` keeps answers the same way; `irq web test` empties the cache with each
   test file's fresh database.
 
+## Languages: `[i18n]`
+
+```toml
+# irq.toml
+[i18n]
+languages = ["ar", "en"]   # the default first
+```
+
+```toml
+# locales/ar.toml: every key           # locales/en.toml
+Welcome = "أهلاً وسهلاً"                 Welcome = "Welcome"
+Contact = "تواصل معنا"                   Contact = "Contact us"
+```
+
+```text
+use i18n
+
+# GET /
+pub fn get(lang: i18n.Lang) -> Html
+  auth: none
+  cache: 1m
+  body:
+    let heading: Html = element("h1", {}, [text(i18n.t(lang, i18n.Welcome))])
+    let site: Html = element("div", {"lang": i18n.code(lang), "dir": i18n.dir(lang)}, [heading])
+    return page(i18n.t(lang, i18n.Welcome), [site])
+```
+
+- The framework makes a feature `i18n` from the files, in plain IRQ: `enum Lang` (one
+  variant per language: `Ar`, `En`), `enum Text` (one variant per key), and
+  `t(lang, key) -> str`, `dir(lang) -> str` (`"rtl"` for Arabic, Persian, Hebrew, Urdu,
+  Kurdish (Sorani) and the like, else `"ltr"`), `code(lang) -> str`, `pick(code) -> Lang`
+  and `languages() -> list<Lang>`. **A key that does not exist is a type error** where it
+  is used (`i18n.Leed`), like any unknown name.
+- A key is CamelCase; a text is one quoted line (`\"`, `\\`, `\n`, `\t`). Each key once.
+- The default language's file gives every key. A key another language lacks shows the
+  default's text, and `irq web check` lists it under `warnings` (`missing_translation`);
+  a key that only another language has is an error.
+- **A route takes `lang: i18n.Lang`** (after `user`) to answer in the visitor's
+  language: `?lang=en` when it is one of the app's, else the best match of the browser's
+  `Accept-Language` (by `q`; `en-GB` counts as `en`), else the default. The query field
+  `lang` is allowed beside the route's own `Query`. In OpenAPI it is an optional query
+  parameter.
+- A kept page (`cache:`) that takes `lang` is kept once per language and says
+  `Vary: Accept-Language`.
+- An app's own feature cannot be called `i18n`, and `locales/` without `[i18n]` is an
+  error.
+
 ## Tests
 
 Two kinds of test run with one command, `irq web test <app>`:

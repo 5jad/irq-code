@@ -5,6 +5,14 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **Languages.** `[i18n] languages = ["ar", "en"]` in irq.toml and `locales/<code>.toml`
+  files of `Key = "text"` make a generated `i18n` module: `i18n.t(lang, i18n.Welcome)`,
+  `i18n.dir(lang)` (`rtl`/`ltr`), `i18n.code(lang)`. A key that does not exist is a type
+  error; a key a language lacks shows the default's text and is a `missing_translation`
+  warning in `irq web check`. A route that takes `lang: i18n.Lang` answers in `?lang=`,
+  else the best of `Accept-Language`, else the default; kept pages are kept per language
+  ([web guide](docs/web.md#languages-i18n)).
+
 - **Kept pages.** `cache: 5m` on a public `get` route keeps its answer in memory for that
   long (`30s`, `5m`, `1h`, at most a day), with `Cache-Control: public` and an `ETag`
   (`If-None-Match` gets `304`). Any successful change empties the cache. Only `auth: none`

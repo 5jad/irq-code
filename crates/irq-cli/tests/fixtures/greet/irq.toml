@@ -1,0 +1,5 @@
+[package]
+name = "greet"
+
+[i18n]
+languages = ["ar", "en"]

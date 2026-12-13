@@ -545,6 +545,7 @@ fn __rt_serve(
     use std::io::Read;
     __RT_KEEP.with(|k| k.set(false));
     __RT_ROUTE.with(|r| r.borrow_mut().clear());
+    __RT_ACCEPT_LANGUAGE.with(|a| *a.borrow_mut() = None);
     let config = __rt_config();
     let timeout = Some(std::time::Duration::from_millis(config.timeout_ms));
     let idle = Some(std::time::Duration::from_millis(
@@ -650,6 +651,9 @@ fn __rt_serve(
                 }
             }
             // A browser opening a page; `fetch` and API clients do not ask for HTML.
+            "accept-language" => {
+                __RT_ACCEPT_LANGUAGE.with(|a| *a.borrow_mut() = Some(value.to_string()));
+            }
             "accept" => wants_html = value.to_ascii_lowercase().contains("text/html"),
             "authorization" => {
                 bearer = value
@@ -1164,6 +1168,60 @@ fn __rt_health(method: &str) -> __RtResponse {
     __RtResponse::json(200, "{\"status\":\"ok\"}".into())
 }
 
+// ---------------------------------------------------------------- languages
+
+std::thread_local! {
+    /// The request's `Accept-Language`.
+    static __RT_ACCEPT_LANGUAGE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The visitor's language among the app's (the default first): `?lang=` when
+/// it names one, else the best of `Accept-Language` (by `q`, then order; a
+/// region such as `en-GB` counts as `en`), else the default.
+pub(crate) fn __rt_language(query: &[(String, String)], languages: &[&str]) -> String {
+    let known = |code: &str| {
+        languages
+            .iter()
+            .find(|l| **l == code)
+            .map(|l| l.to_string())
+    };
+    if let Some(code) = query
+        .iter()
+        .find(|(k, _)| k == "lang")
+        .and_then(|(_, v)| known(v))
+    {
+        return code;
+    }
+    let header = __RT_ACCEPT_LANGUAGE
+        .with(|a| a.borrow().clone())
+        .unwrap_or_default();
+    let mut asked: Vec<(u32, usize, String)> = Vec::new();
+    for (i, part) in header.split(',').take(20).enumerate() {
+        let mut pieces = part.split(';');
+        let tag = pieces.next().unwrap_or("").trim().to_ascii_lowercase();
+        let primary = tag.split('-').next().unwrap_or("").to_string();
+        let mut q = 1000u32;
+        for p in pieces {
+            if let Some(v) = p.trim().strip_prefix("q=") {
+                q = v
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|q| (0.0..=1.0).contains(q))
+                    .map_or(0, |q| (q * 1000.0) as u32);
+            }
+        }
+        if q > 0 {
+            asked.push((q, i, primary));
+        }
+    }
+    asked.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    asked
+        .iter()
+        .find_map(|(_, _, code)| known(code))
+        .unwrap_or_else(|| languages.first().map(|l| l.to_string()).unwrap_or_default())
+}
+
 // ---------------------------------------------------------------- page cache
 //
 // A public GET route with `cache: 60s` answers from memory for 60 seconds
@@ -1204,11 +1262,13 @@ fn __rt_etag(body: &str) -> String {
 /// `run`'s (kept when it can be).
 pub(crate) fn __rt_cached(
     seconds: u32,
+    language: Option<&str>,
     segs: &[String],
     query: &[(String, String)],
     run: impl FnOnce() -> __RtResponse,
 ) -> __RtResponse {
-    let key = format!("{segs:?}{query:?}");
+    // A page in the visitor's language is kept once per language.
+    let key = format!("{segs:?}{query:?}{language:?}");
     let now = std::time::Instant::now();
     let fresh = |kept: &__RtKept| {
         let left = kept.expires.saturating_duration_since(now).as_secs().max(1);
@@ -1237,6 +1297,11 @@ pub(crate) fn __rt_cached(
     response
         .headers
         .push(("ETag".into(), __rt_etag(&response.body)));
+    if language.is_some() {
+        response
+            .headers
+            .push(("Vary".into(), "Accept-Language".into()));
+    }
     let kept = __RtKept {
         expires: now + std::time::Duration::from_secs(u64::from(seconds)),
         response,

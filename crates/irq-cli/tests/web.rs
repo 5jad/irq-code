@@ -3197,3 +3197,113 @@ fn the_members_app_checks_new_types_counts_and_caches() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Translations: `[i18n]` and locales/*.toml make the `i18n` module; a route
+/// that takes `lang: i18n.Lang` answers in `?lang=`, else the best of
+/// `Accept-Language`, else the default, alike in both servers.
+#[test]
+fn a_site_answers_in_the_visitors_language() {
+    let app = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/greet");
+    let dir = temp_dir("greet");
+    let copy = dir.join("app");
+    copy_tree(&app, &copy);
+    let (ok, report) = json_of(&["web", "check", copy.to_str().unwrap()]);
+    assert!(ok, "{report}");
+    assert_eq!(
+        report["warnings"][0]["kind"], "missing_translation",
+        "{report}"
+    );
+    assert!(
+        report["warnings"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("`Contact`")
+    );
+    let (ok, report) = json_of(&["web", "test", copy.to_str().unwrap()]);
+    assert!(ok, "{report}");
+    assert_eq!(report["passed"], 5, "{report}");
+    let binary = dir.join(format!("greet{}", std::env::consts::EXE_SUFFIX));
+    let built = irq()
+        .args(["web", "build"])
+        .arg(&copy)
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&built.stdout),
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let server = launch(Command::new(&binary));
+    let p = server.port;
+    let ask = |accept: &str, path: &str| {
+        let header = if accept.is_empty() {
+            String::new()
+        } else {
+            format!("Accept-Language: {accept}\r\n")
+        };
+        raw(
+            p,
+            format!("GET {path} HTTP/1.1\r\nHost: x\r\n{header}\r\n").as_bytes(),
+        )
+    };
+    for (accept, path, lang) in [
+        ("", "/greeting", "ar"),
+        ("en-GB,en;q=0.9,ar;q=0.5", "/greeting", "en"),
+        ("fr, ar;q=0.3, en;q=0.2", "/greeting", "ar"),
+        ("fr;q=1, en;q=0.4", "/greeting", "en"),
+        ("en", "/greeting?lang=ar", "ar"),
+        ("ar;q=0, de", "/greeting", "ar"),
+    ] {
+        let (status, _, body) = ask(accept, path);
+        let body: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            (status, body["lang"].as_str()),
+            (200, Some(lang)),
+            "{accept} {path}"
+        );
+    }
+    // A kept page is kept once per language.
+    let (status, head, arabic) = ask("ar", "/");
+    assert_eq!(status, 200);
+    assert!(head.contains("Vary: Accept-Language"), "{head}");
+    assert!(
+        arabic.contains("dir=\"rtl\"") && arabic.contains("أهلاً"),
+        "{arabic}"
+    );
+    let (_, _, english) = ask("en", "/");
+    assert!(
+        english.contains("dir=\"ltr\"") && english.contains("Welcome"),
+        "{english}"
+    );
+    // A key the default lacks falls back to the default's text.
+    assert!(english.contains("تواصل معنا"), "{english}");
+    drop(server);
+    // Mistakes: an unknown key, a key only English has, locales without [i18n].
+    let route = copy.join("app/root/routes/index.irq");
+    let source = std::fs::read_to_string(&route).unwrap();
+    std::fs::write(&route, source.replace("i18n.Lead", "i18n.Leed")).unwrap();
+    let (ok, report) = json_of(&["web", "check", copy.to_str().unwrap()]);
+    assert!(!ok && report.to_string().contains("Leed"), "{report}");
+    std::fs::write(&route, &source).unwrap();
+    let en = copy.join("locales/en.toml");
+    let english = std::fs::read_to_string(&en).unwrap();
+    std::fs::write(&en, format!("{english}Extra = \"x\"\n")).unwrap();
+    let (ok, report) = json_of(&["web", "check", copy.to_str().unwrap()]);
+    assert!(
+        !ok && report
+            .to_string()
+            .contains("the default language gives every key"),
+        "{report}"
+    );
+    std::fs::write(&en, &english).unwrap();
+    let manifest = copy.join("irq.toml");
+    std::fs::write(&manifest, "[package]\nname = \"greet\"\n").unwrap();
+    let (ok, report) = json_of(&["web", "check", copy.to_str().unwrap()]);
+    assert!(
+        !ok && report.to_string().contains("needs `[i18n]"),
+        "{report}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
