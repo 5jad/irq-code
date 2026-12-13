@@ -25,8 +25,8 @@ type_params   = "<", type_param, { ",", SP, type_param }, ">" ;   (* distinct; e
 type_param    = ASCII_UPPER, { ASCII_ALNUM | "_" },   (* not the name of a type; used like a struct name *)
                 [ ":", SP, ( "Ordered" | "Number" ) ] ;   (* a built-in constraint *)
 return_type   = value_type, [ SP, "|", SP, "err(", error_name, { ",", SP, error_name }, ")" ] ;
-read_res      = "clock" | "db" | "env" | "fs" | "io" | "net" | "secrets" | "uploads" ;   (* each at most once *)
-write_res     = "db" | "fs" | "io" | "mail" | "net" | "uploads" ;
+read_res      = "clock" | "db" | "env" | "events" | "fs" | "io" | "net" | "secrets" | "uploads" ;   (* each at most once *)
+write_res     = "db" | "events" | "fs" | "io" | "mail" | "net" | "uploads" ;
 value_type    = scalar_type | "list<", element_type, ">" | "opt<", element_type, ">" | map_type | struct_name | "Dir" | "Stdout" | "Stderr" | "Stdin" | "Env" | "Clock" | "Db" | "Secrets" | "Http" ;
 map_type      = "map<", ( "str" | "i32" | "i64" | "u32" | "u64" ), ",", SP, element_type, ">" ;
 scalar_type   = "i32" | "i64" | "u32" | "u64" | "bool" | "str" | "()" ;

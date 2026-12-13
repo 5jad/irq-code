@@ -200,6 +200,7 @@ const DB_RUNTIME: &str = r#"
 #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct IrqDb;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct IrqHttp;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct IrqMail;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct IrqEvents;
 
 /// Queues a message for this request (see http_runtime.rs).
 #[allow(dead_code)]
@@ -951,7 +952,7 @@ type DbIds = Option<BTreeSet<String>>;
 fn uses_db(modules: &[&Module]) -> DbIds {
     let native = |f: &irq_hir::Function| {
         let mut found = f.parameters.iter().any(
-            |(_, t)| matches!(t, Type::Cap(c) if c == "Db" || c == "CurrentUser" || c == "Http" || c == "Mail"),
+            |(_, t)| matches!(t, Type::Cap(c) if c == "Db" || c == "CurrentUser" || c == "Http" || c == "Mail" || c == "Events"),
         );
         irq_hir::visit_expressions(f, &mut |e| {
             if let ExpressionKind::Intrinsic { name, .. } = &e.kind
@@ -1402,6 +1403,7 @@ fn runner(
             | Type::Redirect
             | Type::Upload
             | Type::Download
+            | Type::EventStream
             | Type::Param(_) => {
                 return Err(CodegenError(format!(
                     "`irq run` cannot pass a `{}` argument; call this function from another IRQ function",
@@ -1985,6 +1987,7 @@ fn emit_expr(expr: &Expression) -> Result<String, CodegenError> {
                         | Type::Html
                         | Type::Upload
                         | Type::Download
+                        | Type::EventStream
                         | Type::List(_)
                         | Type::Struct(..)
                         | Type::Opt(_)
@@ -2151,7 +2154,12 @@ fn rust_type(ty: &Type) -> String {
         Type::U64 => "u64".into(),
         Type::Dec => "IrqDec".into(),
         Type::Bool => "bool".into(),
-        Type::Str | Type::Html | Type::Redirect | Type::Upload | Type::Download => "String".into(),
+        Type::Str
+        | Type::Html
+        | Type::Redirect
+        | Type::Upload
+        | Type::Download
+        | Type::EventStream => "String".into(),
         Type::Error => "IrqError".into(),
         Type::List(elem) => format!("Vec<{}>", rust_type(elem)),
         Type::Struct(name, args) if !args.is_empty() => {
@@ -2390,6 +2398,12 @@ fn emit_intrinsic(name: &str, args: &[Expression], ty: &Type) -> Result<String, 
             emit_borrow(&args[2])?,
             emit_borrow(&args[3])?
         ),
+        "publish" => format!(
+            "__rt_publish({}, {})",
+            emit_borrow(&args[1])?,
+            emit_borrow(&args[2])?
+        ),
+        "listen" => format!("String::from({})", emit_borrow(&args[1])?),
         "script" => format!("__rt_html_script({})", emit_borrow(&args[0])?),
         "fragment" => format!("({}).concat()", emit_borrow(&args[0])?),
         "page" => format!(

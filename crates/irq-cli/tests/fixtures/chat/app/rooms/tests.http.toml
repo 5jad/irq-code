@@ -1,0 +1,14 @@
+[[case]]
+name = "a room's events open as a stream"
+request = { method = "GET", path = "/rooms/1/events" }
+expect = { status = 200 }
+
+[[case]]
+name = "saying something is done"
+request = { method = "POST", path = "/rooms/1/messages", body = { text = "hello" } }
+expect = { status = 204 }
+
+[[case]]
+name = "an empty message is refused"
+request = { method = "POST", path = "/rooms/1/messages", body = { text = "" } }
+expect = { status = 400, body = { error = "Empty" } }

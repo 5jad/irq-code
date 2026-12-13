@@ -1,0 +1,16 @@
+pub struct Path
+  id: u64
+
+pub struct Payload
+  text: str
+
+# POST /rooms/:id/messages: say something; every listener of the room hears it.
+# A refused message (empty) is published to no one.
+pub fn post(path: Path, payload: Payload, events: Events) -> () | err(Empty)
+  auth: none
+  writes: events
+  body:
+    publish(events, topic(path.id), payload.text)
+    if payload.text == "":
+      return err(Empty)
+    return ok(())

@@ -1777,7 +1777,7 @@ fn build_feature(
             let mut inputs = Vec::new();
             let order = [
                 "path", "query", "payload", "user", "lang", "clock", "env", "secrets", "http",
-                "uploads", "mail", "db",
+                "uploads", "mail", "events", "db",
             ];
             let mut last = 0;
             for p in &f.parameters {
@@ -1831,6 +1831,7 @@ fn build_feature(
                     "http" => ("Http", Input::Capability("Http".into())),
                     "uploads" => ("Uploads", Input::Capability("Uploads".into())),
                     "mail" => ("Mail", Input::Capability("Mail".into())),
+                    "events" => ("Events", Input::Capability("Events".into())),
                     "user" => ("CurrentUser", Input::Capability("CurrentUser".into())),
                     "lang" => ("i18n.Lang", Input::Lang),
                     other => {
@@ -1838,7 +1839,7 @@ fn build_feature(
                             Some(relative.clone()),
                             Some(f.line),
                             format!(
-                                "`{}` parameter `{other}`: a route takes `path: Path`, `query: Query`, `payload: Payload`, `user: CurrentUser`, `lang: i18n.Lang`, `clock: Clock`, `env: Env`, `secrets: Secrets`, `http: Http`, `uploads: Uploads`, `mail: Mail` and `db: Db`, in that order",
+                                "`{}` parameter `{other}`: a route takes `path: Path`, `query: Query`, `payload: Payload`, `user: CurrentUser`, `lang: i18n.Lang`, `clock: Clock`, `env: Env`, `secrets: Secrets`, `http: Http`, `uploads: Uploads`, `mail: Mail`, `events: Events` and `db: Db`, in that order",
                                 f.name
                             ),
                         ));
@@ -1910,6 +1911,13 @@ fn build_feature(
                     ),
                 ));
             }
+            if f.return_type == "EventStream" && f.name != "get" {
+                problems.push(WebDiagnostic::web(
+                    Some(relative.clone()),
+                    Some(f.line),
+                    "an `EventStream` answers a `get`: browsers open it with `new EventSource(url)`".into(),
+                ));
+            }
             if f.cache.is_some() {
                 let problem = if f.name != "get" {
                     Some("`cache:` keeps the answer of a `get`; other methods change things")
@@ -1919,6 +1927,8 @@ fn build_feature(
                     )
                 } else if f.writes.iter().any(|w| w == "db") {
                     Some("a route with `cache:` cannot write: a kept answer skips the route")
+                } else if f.return_type == "EventStream" {
+                    Some("an `EventStream` stays open; it cannot be kept with `cache:`")
                 } else {
                     None
                 };

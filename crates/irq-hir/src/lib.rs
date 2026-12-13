@@ -47,6 +47,9 @@ pub enum Type {
     Upload,
     /// A route's answer that sends a stored upload (stored as its id).
     Download,
+    /// A route's answer that keeps the connection open and sends what is
+    /// published to a topic, as server-sent events (stored as the topic).
+    EventStream,
     /// A type parameter of the generic function it appears in (`T`). In a callee's
     /// signature it stands for whatever the call decides; inside the function's
     /// own body it is a type known only by name.
@@ -127,12 +130,13 @@ impl Type {
             "Upload" => Ok(Self::Upload),
             "dec" => Ok(Self::Dec),
             "Download" => Ok(Self::Download),
+            "EventStream" => Ok(Self::EventStream),
             "Dir" => Ok(Self::Dir),
             _ if TYPE_PARAMS.with(|t| t.borrow().iter().any(|p| p == name)) => {
                 Ok(Self::Param(name.to_owned()))
             }
             "Stdout" | "Stderr" | "Stdin" | "Env" | "Clock" | "Db" | "CurrentUser" | "Secrets"
-            | "Http" | "Uploads" | "Mail" => Ok(Self::Cap(name.to_owned())),
+            | "Http" | "Uploads" | "Mail" | "Events" => Ok(Self::Cap(name.to_owned())),
             other if irq_ast::map_types(other).is_some() => {
                 let (key, value) = irq_ast::map_types(other).unwrap_or_default();
                 Ok(Self::Map(
@@ -1386,7 +1390,7 @@ fn lower_expr(
                     ("sign_in", 1) => Some(Type::Str),
                     ("save_upload", 1) => Some(Type::Upload),
                     ("download" | "delete_upload", 1) => Some(Type::Str),
-                    ("send_mail", _) => Some(Type::Str),
+                    ("send_mail" | "publish" | "listen", _) => Some(Type::Str),
                     ("element", 2) | ("page", 1) => Some(Type::List(Box::new(Type::Html))),
                     ("start_session", 2) => Some(Type::List(Box::new(Type::Str))),
                     ("put", 2) => map_value.clone(),
@@ -1430,7 +1434,8 @@ fn lower_expr(
                 "upload_name" | "upload_type" | "save_upload" => Type::Str,
                 "upload_size" => Type::U64,
                 "download" => Type::Download,
-                "delete_upload" | "send_mail" => Type::Unit,
+                "listen" => Type::EventStream,
+                "delete_upload" | "send_mail" | "publish" => Type::Unit,
                 "redirect" | "sign_in" | "sign_out" => Type::Redirect,
                 "lookup" => Type::Opt(Box::new(
                     map_value.ok_or_else(|| LowerError("`lookup` needs a map".into()))?,
@@ -1636,6 +1641,7 @@ fn type_name(ty: &Type) -> &'static str {
         Type::Upload => "Upload",
         Type::Dec => "dec",
         Type::Download => "Download",
+        Type::EventStream => "EventStream",
         Type::Error => "error",
         Type::List(_) => "list",
         Type::Struct(..) => "struct",
@@ -1765,7 +1771,8 @@ fn expression_type(
                 "upload_name" | "upload_type" | "save_upload" => Type::Str,
                 "upload_size" => Type::U64,
                 "download" => Type::Download,
-                "delete_upload" | "send_mail" => Type::Unit,
+                "listen" => Type::EventStream,
+                "delete_upload" | "send_mail" | "publish" => Type::Unit,
                 "redirect" | "sign_in" | "sign_out" => Type::Redirect,
                 "lookup" | "keys" | "values" => {
                     match expression_type(&arguments[0], locals, signatures)? {

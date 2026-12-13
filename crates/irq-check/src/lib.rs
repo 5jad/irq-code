@@ -637,7 +637,7 @@ fn check_type_params(f: &Function, ctx: &Ctx) -> Result<(), String> {
             || irq_ast::is_capability(param)
             || matches!(
                 param.as_str(),
-                "Html" | "Redirect" | "Upload" | "Download" | "Dir"
+                "Html" | "Redirect" | "Upload" | "Download" | "EventStream" | "Dir"
             )
             || ctx.structs.contains_key(param)
             || ctx.enums.contains_key(param);
@@ -704,6 +704,7 @@ fn supported_type(ty: &str, ctx: &Ctx) -> bool {
         || ty == "Redirect"
         || ty == "Upload"
         || ty == "Download"
+        || ty == "EventStream"
         || irq_ast::is_capability(ty)
         || nameable_struct(ty, ctx)
         || list_element(ty).is_some_and(|elem| element_type(elem, ctx))
@@ -1185,7 +1186,9 @@ fn check_struct(
             }
             // A file is a `Payload` field (the form it came with), nothing else's.
             let payload = def.name == "Payload" || def.name.ends_with("_Payload");
-            if (irq_ast::mentions_upload(ty) && !payload) || ty.contains("Download") {
+            if (irq_ast::mentions_upload(ty) && !payload)
+                || (ty.contains("Download") || ty.contains("EventStream"))
+            {
                 errors.push(struct_error(
                     &def.name,
                     def.line,
@@ -1332,7 +1335,9 @@ fn check_enums(module: &Module, ctx: &Ctx, errors: &mut Vec<CheckError>) {
                         codes::TYPE_UNSUPPORTED,
                         format!("field `{}.{}`: a `{}` capability cannot be stored in an enum; pass it as a parameter", v.name, field.name, field.ty),
                     ));
-                } else if irq_ast::mentions_upload(&field.ty) || field.ty.contains("Download") {
+                } else if irq_ast::mentions_upload(&field.ty)
+                    || (field.ty.contains("Download") || field.ty.contains("EventStream"))
+                {
                     errors.push(struct_error(
                         &def.name,
                         v.line,
@@ -2345,6 +2350,8 @@ fn intrinsic(
         "sign_in" => 2,
         "element" => 3,
         "send_mail" => 4,
+        "publish" => 3,
+        "listen" => 2,
         "http_post" => 3,
         "trim" | "upper" | "lower" | "sort" | "reverse" | "abs" | "weekday" | "to_dec"
         | "int_part" | "parse_dec" | "error_message" => 1,
@@ -2560,6 +2567,17 @@ fn intrinsic(
             expect(2, "str")?;
             expect(3, "str")?;
             "()".to_owned()
+        }
+        "publish" => {
+            expect(0, "Events")?;
+            expect(1, "str")?;
+            expect(2, "str")?;
+            "()".to_owned()
+        }
+        "listen" => {
+            expect(0, "Events")?;
+            expect(1, "str")?;
+            "EventStream".to_owned()
         }
         "save_upload" => {
             expect(0, "Uploads")?;

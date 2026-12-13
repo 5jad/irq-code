@@ -262,6 +262,8 @@ fn emit_handler(index: usize, route: &Route, out: &mut String) {
         "__RtResponse::redirect(&v)".to_owned()
     } else if route.output == "Download" {
         "__rt_upload_response(&v)".to_owned()
+    } else if route.output == "EventStream" {
+        "__rt_event_stream(&v)".to_owned()
     } else {
         "__RtResponse::json(200, __rt_json_encode(&v))".to_owned()
     };

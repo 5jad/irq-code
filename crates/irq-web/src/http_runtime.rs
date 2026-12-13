@@ -783,7 +783,13 @@ fn __rt_serve(
             .retain(|(n, _)| n == "ETag" || n == "Cache-Control");
     }
     // Saves happen before the answer, so the next request finds the file.
+    let topic = __RT_STREAM.with(|s| s.borrow_mut().take());
     __rt_request_finish(response.status < 400);
+    if let Some(topic) = topic.filter(|_| response.status == 200 && method == "GET") {
+        __RT_KEEP.with(|k| k.set(false));
+        __rt_stream_events(stream, topic, &response.headers);
+        return (method, path, 200);
+    }
     __rt_write_as(stream, &response, method == "HEAD");
     (method, path, response.status)
 }
@@ -1970,6 +1976,130 @@ fn __rt_mail_finish(success: bool) {
 pub(crate) fn __rt_request_finish(success: bool) {
     __rt_uploads_finish(success);
     __rt_mail_finish(success);
+    __rt_events_finish(success);
+}
+
+// ---------------------------------------------------------------- events
+//
+// `publish(events, topic, data)` queues a message for this request; when the
+// request succeeds, every open `listen(events, topic)` stream of that topic
+// gets it as a server-sent event. A failed request publishes nothing, as it
+// sends no mail. A stream is one connection held by its own thread: at most
+// half of `max_connections` at once, and a client too slow to keep up (256
+// messages behind) is closed, so the browser reconnects.
+
+const __RT_EVENT_TOPIC: usize = 200;
+const __RT_EVENT_DATA: usize = 64 * 1024;
+const __RT_EVENT_QUEUE: usize = 256;
+const __RT_EVENT_PING_MS: u64 = 15_000;
+
+type __RtListener = (
+    u64,
+    String,
+    std::sync::mpsc::SyncSender<std::sync::Arc<String>>,
+);
+
+static __RT_LISTENERS: std::sync::Mutex<Vec<__RtListener>> = std::sync::Mutex::new(Vec::new());
+static __RT_LISTENER_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+thread_local! {
+    static __RT_EVENTS: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The topic of the stream this request's answer opens, if it opens one.
+    static __RT_STREAM: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+#[allow(dead_code)]
+pub(crate) fn __rt_publish(topic: &str, data: &str) {
+    if topic.len() <= __RT_EVENT_TOPIC && data.len() <= __RT_EVENT_DATA {
+        __RT_EVENTS.with(|e| e.borrow_mut().push((topic.to_owned(), data.to_owned())));
+    }
+}
+
+/// How many streams are open now.
+#[allow(dead_code)]
+pub(crate) fn __rt_listeners() -> usize {
+    __RT_LISTENERS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .len()
+}
+
+fn __rt_events_finish(success: bool) {
+    let events = __RT_EVENTS.with(|e| std::mem::take(&mut *e.borrow_mut()));
+    if !success || events.is_empty() {
+        return;
+    }
+    let mut listeners = __RT_LISTENERS.lock().unwrap_or_else(|e| e.into_inner());
+    for (topic, data) in events {
+        // One SSE frame: each line of the data is a `data:` line.
+        let mut frame = String::with_capacity(data.len() + 16);
+        for line in data.split('\n') {
+            frame.push_str("data: ");
+            frame.push_str(line.trim_end_matches('\r'));
+            frame.push('\n');
+        }
+        frame.push('\n');
+        let frame = std::sync::Arc::new(frame);
+        listeners.retain(|(_, t, sender)| *t != topic || sender.try_send(frame.clone()).is_ok());
+    }
+}
+
+/// A route's `EventStream`: the answer keeps the connection open and sends
+/// what is published to `topic`.
+#[allow(dead_code)]
+pub(crate) fn __rt_event_stream(topic: &str) -> __RtResponse {
+    if topic.is_empty() || topic.len() > __RT_EVENT_TOPIC {
+        return __RtResponse::error(400, "InvalidData", None);
+    }
+    if __rt_listeners() * 2 >= __rt_config().max_connections {
+        return __RtResponse::error(503, "ServiceUnavailable", None);
+    }
+    __RT_STREAM.with(|s| *s.borrow_mut() = Some(topic.to_owned()));
+    __RtResponse {
+        status: 200,
+        body: String::new(),
+        allow: None,
+        headers: vec![("Content-Type".into(), "text/event-stream".into())],
+        bytes: None,
+    }
+}
+
+fn __rt_stream_events(
+    stream: &mut std::net::TcpStream,
+    topic: String,
+    headers: &[(String, String)],
+) {
+    use std::io::Write;
+    let (sender, receiver) = std::sync::mpsc::sync_channel(__RT_EVENT_QUEUE);
+    let id = __RT_LISTENER_ID.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    __RT_LISTENERS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push((id, topic, sender));
+    let mut head = String::from(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\nX-Accel-Buffering: no\r\n",
+    );
+    for (name, value) in headers.iter().filter(|(n, _)| n != "Content-Type") {
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    head.push_str("\r\nretry: 3000\n\n");
+    let _ = stream.set_nodelay(true);
+    let mut open = stream.write_all(head.as_bytes()).is_ok() && stream.flush().is_ok();
+    let ping = std::time::Duration::from_millis(__RT_EVENT_PING_MS);
+    while open {
+        let frame = match receiver.recv_timeout(ping) {
+            Ok(frame) => frame,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                std::sync::Arc::new(": ping\n\n".to_owned())
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+        open = stream.write_all(frame.as_bytes()).is_ok() && stream.flush().is_ok();
+    }
+    __RT_LISTENERS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|(i, _, _)| *i != id);
 }
 
 // ---------------------------------------------------------------- jobs

@@ -376,6 +376,7 @@ pub fn openapi_json(app: &WebApp, modules: &[Module]) -> String {
         let output = output_type(module, route);
         let mut page = false;
         let mut download = false;
+        let mut events = false;
         if output == Type::Unit {
             respond(204, "done".into(), None);
         } else if output == Type::Html {
@@ -386,6 +387,13 @@ pub fn openapi_json(app: &WebApp, modules: &[Module]) -> String {
         } else if output == Type::Download {
             download = true;
             respond(200, "a stored file".into(), None);
+        } else if output == Type::EventStream {
+            events = true;
+            respond(
+                200,
+                "server-sent events, until the client closes".into(),
+                None,
+            );
         } else {
             respond(200, "success".into(), Some(schemas.of(module, &output)));
         }
@@ -441,6 +449,11 @@ pub fn openapi_json(app: &WebApp, modules: &[Module]) -> String {
                 let body = if code == 200 && download {
                     format!(
                         "{{\"description\":{},\"content\":{{\"application/octet-stream\":{{\"schema\":{{\"type\":\"string\",\"format\":\"binary\"}}}}}}}}",
+                        s(&why.join("; "))
+                    )
+                } else if code == 200 && events {
+                    format!(
+                        "{{\"description\":{},\"content\":{{\"text/event-stream\":{{\"schema\":{{\"type\":\"string\"}}}}}}}}",
                         s(&why.join("; "))
                     )
                 } else if code == 200 && page {

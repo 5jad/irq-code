@@ -1,0 +1,9 @@
+pub struct Path
+  id: u64
+
+# GET /rooms/:id/events: what is said in the room, as server-sent events.
+pub fn get(path: Path, events: Events) -> EventStream
+  auth: none
+  reads: events
+  body:
+    return listen(events, topic(path.id))

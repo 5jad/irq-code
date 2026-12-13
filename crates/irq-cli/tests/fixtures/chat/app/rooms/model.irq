@@ -1,0 +1,8 @@
+# The topic of a room: what its listeners hear and its writers publish to.
+pub fn topic(room: u64) -> str
+  body:
+    return "room-" + to_str(room)
+
+test "each room has its own topic"
+  body:
+    assert(topic(7) == "room-7")

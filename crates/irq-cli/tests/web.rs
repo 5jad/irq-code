@@ -3607,3 +3607,120 @@ expect = { status = 200 }
     let (status, _, body) = get("/accounts/admin/accounts", "not-a-session");
     assert_eq!(status, 401, "{body}");
 }
+
+/// Reads from an event stream until `want` has arrived (or 10 seconds pass).
+fn read_until(stream: &mut TcpStream, seen: &mut String, want: &str) -> bool {
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+        .unwrap();
+    let mut chunk = [0u8; 4096];
+    while !seen.contains(want) {
+        match stream.read(&mut chunk) {
+            Ok(n) if n > 0 => seen.push_str(&String::from_utf8_lossy(&chunk[..n])),
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// `listen(events, topic)` holds the connection open, and what a later request
+/// publishes to that topic arrives as a server-sent event, in the dev server
+/// and the built server alike. A failed request publishes nothing, and another
+/// topic hears nothing.
+#[test]
+fn published_messages_reach_the_listeners_of_their_topic() {
+    let app = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/chat");
+    let (ok, report) = json_of(&["web", "test", app.to_str().unwrap()]);
+    assert!(ok, "{report}");
+    let dir = temp_dir("chat");
+    let binary = dir.join(format!("chat{}", std::env::consts::EXE_SUFFIX));
+    let built = irq()
+        .args(["web", "build"])
+        .arg(&app)
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&built.stdout),
+        String::from_utf8_lossy(&built.stderr)
+    );
+    for server in [start_dev(&app), start(&binary)] {
+        let p = server.port;
+        let open = |room: u32| {
+            let mut stream = TcpStream::connect(("127.0.0.1", p)).unwrap();
+            stream
+                .write_all(
+                    format!("GET /rooms/{room}/events HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes(),
+                )
+                .unwrap();
+            let mut seen = String::new();
+            assert!(
+                read_until(&mut stream, &mut seen, "retry: 3000\n\n"),
+                "{seen}"
+            );
+            assert!(seen.starts_with("HTTP/1.1 200 OK\r\n"), "{seen}");
+            assert!(seen.contains("Content-Type: text/event-stream"), "{seen}");
+            (stream, seen)
+        };
+        let (mut one, mut heard_one) = open(1);
+        let (mut two, mut heard_two) = open(2);
+        let say = |room: u32, text: &str| {
+            let body = format!(r#"{{"text":"{text}"}}"#);
+            request(p, "POST", &format!("/rooms/{room}/messages"), Some(&body)).0
+        };
+        assert_eq!(say(1, ""), 400);
+        assert_eq!(say(1, "salam\\nhow are you"), 204);
+        assert!(
+            read_until(
+                &mut one,
+                &mut heard_one,
+                "data: salam\ndata: how are you\n\n"
+            ),
+            "{heard_one}"
+        );
+        assert!(!heard_one.contains("data: \n"), "{heard_one}");
+        assert_eq!(say(2, "room two"), 204);
+        assert!(
+            read_until(&mut two, &mut heard_two, "data: room two\n\n"),
+            "{heard_two}"
+        );
+        assert_eq!(say(1, "again"), 204);
+        assert!(
+            read_until(&mut one, &mut heard_one, "data: again\n\n"),
+            "{heard_one}"
+        );
+        assert!(!heard_one.contains("room two"), "{heard_one}");
+        assert!(
+            !heard_two.contains("salam") && !heard_two.contains("again"),
+            "{heard_two}"
+        );
+        // A POST cannot open a stream.
+        let (status, _) = request(p, "POST", "/rooms/1/events", Some("{}"));
+        assert_eq!(status, 405);
+    }
+    // A stream answers a `get` that is not kept; `publish` needs `writes: events`.
+    let copy = dir.join("app");
+    copy_tree(&app, &copy);
+    let route = copy.join("app/rooms/routes/[id]/events.irq");
+    let source = std::fs::read_to_string(&route).unwrap();
+    for (from, to, message) in [
+        ("pub fn get(", "pub fn post(", "answers a `get`"),
+        ("auth: none", "auth: none\n  cache: 30s", "cannot be kept"),
+    ] {
+        std::fs::write(&route, source.replace(from, to)).unwrap();
+        let (ok, report) = json_of(&["web", "check", copy.to_str().unwrap()]);
+        assert!(
+            !ok && report.to_string().contains(message),
+            "{to}: {report}"
+        );
+    }
+    std::fs::write(&route, &source).unwrap();
+    let messages = copy.join("app/rooms/routes/[id]/messages.irq");
+    let source = std::fs::read_to_string(&messages).unwrap();
+    std::fs::write(&messages, source.replace("  writes: events\n", "")).unwrap();
+    let (ok, report) = json_of(&["web", "check", copy.to_str().unwrap()]);
+    assert!(!ok && report.to_string().contains("events"), "{report}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

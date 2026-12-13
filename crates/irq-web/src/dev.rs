@@ -303,6 +303,11 @@ impl irq_interp::DbHost for Sqlite {
                     Err("InvalidMail".into())
                 };
             }
+            "publish" => {
+                crate::http_runtime::__rt_publish(&text(0), &text(1));
+                return Ok(DbValue::Null);
+            }
+            "listen" => return Ok(DbValue::Text(text(0))),
             // Not a failure to log: a missing file is the route's `NotFound`.
             "download" => {
                 return if crate::http_runtime::__rt_upload_exists(&text(0)) {
@@ -853,6 +858,9 @@ fn handle(
         Outcome::Ok(Value::Str(to)) if route.output == "Redirect" => __RtResponse::redirect(&to),
         Outcome::Ok(Value::Str(id)) if route.output == "Download" => {
             crate::http_runtime::__rt_upload_response(&id)
+        }
+        Outcome::Ok(Value::Str(topic)) if route.output == "EventStream" => {
+            crate::http_runtime::__rt_event_stream(&topic)
         }
         Outcome::Ok(v) => __RtResponse::json(200, irq_interp::encode_json(&v)),
         Outcome::Err(failure) => {

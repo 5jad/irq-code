@@ -1020,10 +1020,11 @@ impl<'m, 'h> Machine<'m, 'h> {
                 DbValue::Text(text(&values[2])),
                 DbValue::Text(text(&values[3])),
             ],
-            "http_post" => vec![
+            "http_post" | "publish" => vec![
                 DbValue::Text(text(&values[1])),
                 DbValue::Text(text(&values[2])),
             ],
+            "listen" => vec![DbValue::Text(text(&values[1]))],
             _ => return None,
         };
         let Some(host) = self.db.as_deref_mut() else {

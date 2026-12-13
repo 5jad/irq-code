@@ -29,8 +29,8 @@ qname ::= ident ("." ident)? ("<" element (", " element)* ">")?
 scalar ::= "i32" | "i64" | "u32" | "u64" | "bool" | "str" | "dec" | "()"
 element ::= "i32" | "i64" | "u32" | "u64" | "bool" | "str" | "dec" | "list<" element ">" | "opt<" element ">" | "map<" key-type ", " element ">" | qname
 sections ::= (gap "  reads:" ws ("none" | read-res (", " read-res)*) eol)? (gap "  writes:" ws ("none" | write-res (", " write-res)*) eol)? (gap "  requires:" ws expr eol)? (gap "  ensures:" ws expr eol)?
-read-res ::= "clock" | "db" | "env" | "fs" | "io" | "net" | "secrets" | "uploads"
-write-res ::= "db" | "fs" | "io" | "mail" | "net" | "uploads"
+read-res ::= "clock" | "db" | "env" | "events" | "fs" | "io" | "net" | "secrets" | "uploads"
+write-res ::= "db" | "events" | "fs" | "io" | "mail" | "net" | "uploads"
 simple ::= "let" sp ("mut" sp)? ident ws ":" ws type ws "=" ws expr | ident ws "=" ws expr | ident ws ("." ws ident ws)+ "=" ws expr | "return" sp expr | "break" | "continue" | ("try" sp)? call
 block-4 ::= gap stmt-4 (gap stmt-4)*
 stmt-4 ::= "    " simple eol | "    " "if" sp expr ws ":" eol block-6 (gap "    " "else if" sp expr ws ":" eol block-6)* (gap "    " "else:" eol block-6)? | "    " "while" sp expr ws ":" eol block-6 | "    " "for" sp ident sp "in" sp expr ws ":" eol block-6 | "    " "match" sp expr ws ":" eol gap "      " "ok(" ident "):" eol arm-8 gap "      " "err(" ident "):" eol arm-8 | "    " "match" sp expr ws ":" eol (gap "      " ident ("(" ident ")")? ":" eol arm-8)+ | "    " ("let" sp ("mut" sp)? ident ws ":" ws type ws "=" ws | ident ws "=" ws | "return" sp) "match" sp expr ws ":" eol (gap "      " ident ("(" ident ")")? ":" sp expr eol)+
