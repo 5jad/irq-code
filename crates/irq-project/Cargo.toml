@@ -9,5 +9,6 @@ license.workspace = true
 irq-ast = { path = "../irq-ast" }
 irq-parser = { path = "../irq-parser" }
 irq-lexer = { path = "../irq-lexer" }
+sha2.workspace = true
 
 [dev-dependencies]

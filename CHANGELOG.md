@@ -5,6 +5,14 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **Packages.** `[dependencies]` in a project's `irq.toml` takes packages from git at a
+  full commit hash, or from a folder. `irq fetch` downloads git packages into
+  `.irq/deps` and writes `irq.lock` with a SHA-256 of each package's files; checking
+  and running never use the network and refuse files that differ from the lock. Each
+  dependency lists the capabilities it may take in `allow`, and a package function that
+  asks for any other is refused at load time
+  ([guide](docs/guide.md#packages-dependencies), [format](docs/project-format.md)).
+
 - **The language's site** in `site/`: home, install, playground and learn pages, in
   English and Arabic, written in IRQ with irq-web and serving the Wasm playground at
   `/playground`. A new setting, `[web] wasm = true`, lets an app's pages compile

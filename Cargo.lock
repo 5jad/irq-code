@@ -521,6 +521,7 @@ dependencies = [
  "irq-ast",
  "irq-lexer",
  "irq-parser",
+ "sha2",
 ]
 
 [[package]]

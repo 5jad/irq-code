@@ -140,7 +140,7 @@ use other            # صفر أو أكثر، مباشرة بعد mod
 | --- | --- |
 | `irq check f.irq` | JSON: `status: ok` أو تشخيصات (schema 1.1.0 في [`diagnostic.schema.json`](diagnostic.schema.json)) |
 | `irq run f.irq fn args...` / `irq interpret ...` | `{"status":"ok","value":...}` (0)، `err` (1)، `usage_error` (2)، `trap` (3)، `timeout` (4) |
-| `irq check-project`، `run-project`، `emit-rust-project` | للمشاريع |
+| `irq check-project`، `run-project`، `emit-rust-project`، `fetch` | للمشاريع (`fetch` ينزّل `[dependencies]` من git ويكتب `irq.lock`) |
 | `irq fmt`، `irq fix`، `irq lsp`، `irq prompt` | أدوات |
 | `irq verify f.irq` | §12 |
 

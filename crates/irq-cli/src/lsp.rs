@@ -427,6 +427,15 @@ fn project_modules(
             out.push((file, text, module));
         }
     }
+    // Fetched dependencies (`irq fetch`); none when they are missing or stale.
+    if let Ok(canonical) = std::fs::canonicalize(root) {
+        for loaded in irq_project::load_dependencies(&canonical, &manifest).unwrap_or_default() {
+            let file = canonical.join(&loaded.relative_path);
+            if let Ok(text) = std::fs::read_to_string(&file) {
+                out.push((file, text, loaded.module));
+            }
+        }
+    }
     Some(out)
 }
 

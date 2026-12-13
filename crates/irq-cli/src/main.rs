@@ -48,7 +48,7 @@ fn main() -> ExitCode {
     }
     let valid_args = match command {
         "check" | "check-project" | "emit-rust" | "fmt" | "fix" | "emit-rust-project"
-        | "verify" | "test" => args.len() == 3,
+        | "verify" | "test" | "fetch" => args.len() == 3,
         "run-project" => args.len() >= 5,
         "build" => args.len() == 4,
         "run" | "interpret" => args.len() >= 4,
@@ -59,13 +59,16 @@ fn main() -> ExitCode {
             &[Diagnostic::error(
                 codes::INVALID_USAGE,
                 "usage_error",
-                "usage: irq <check|check-project|emit-rust|fmt|fix [--write]|verify|test> <file.irq|project-dir> | irq build [--bin] <file.irq> <output> | irq run <file.irq> <function> [args...] | irq interpret <file.irq> <function> [args...] | irq emit-rust-project <dir> | irq run-project <dir> <module> <function> [args...] | irq web <check|routes|build|serve> <app> ... | irq prompt | irq lsp | irq --version | irq --help",
+                "usage: irq <check|check-project|emit-rust|fmt|fix [--write]|verify|test> <file.irq|project-dir> | irq build [--bin] <file.irq> <output> | irq run <file.irq> <function> [args...] | irq interpret <file.irq> <function> [args...] | irq emit-rust-project <dir> | irq fetch <dir> | irq run-project <dir> <module> <function> [args...] | irq web <check|routes|build|serve> <app> ... | irq prompt | irq lsp | irq --version | irq --help",
             )],
             &SourceMap::default(),
         );
         return ExitCode::from(2);
     }
 
+    if command == "fetch" {
+        return fetch(&args[2]);
+    }
     if command == "check-project" {
         return match analyze_project(&args[2]) {
             Ok((project, _)) => {
@@ -340,6 +343,45 @@ fn main() -> ExitCode {
     }
 }
 
+/// `irq fetch <dir>`: downloads the git dependencies that are not in
+/// `.irq/deps` yet, checks them against `irq.lock` and rewrites it, then
+/// loads the project so a package that asks for more than `allow` fails here.
+fn fetch(root: &str) -> ExitCode {
+    let failed = |error: irq_project::ProjectError| {
+        emit_error(
+            &[Diagnostic::error(
+                error.code,
+                "project_error",
+                error.message,
+            )],
+            &SourceMap::default(),
+        );
+        ExitCode::FAILURE
+    };
+    let fetched = match irq_project::deps::fetch(root) {
+        Ok(fetched) => fetched,
+        Err(error) => return failed(error),
+    };
+    if let Err(error) = irq_project::load_project(root) {
+        return failed(error);
+    }
+    let packages: Vec<String> = fetched
+        .iter()
+        .map(|f| {
+            format!(
+                "{{\"name\":{:?},\"git\":{:?},\"rev\":{:?},\"sha256\":{:?},\"downloaded\":{}}}",
+                f.locked.name, f.locked.git, f.locked.rev, f.locked.sha256, f.downloaded
+            )
+        })
+        .collect();
+    println!(
+        "{{\"status\":\"ok\",\"kind\":\"fetch\",\"lock\":{:?},\"packages\":[{}]}}",
+        irq_project::deps::LOCK_FILE,
+        packages.join(",")
+    );
+    ExitCode::SUCCESS
+}
+
 /// Loads, checks and lowers every module of a project, resolving `use` between
 /// modules. On failure the diagnostics are printed and the exit code returned.
 fn analyze_project(root: &str) -> Result<(irq_project::Project, Vec<irq_hir::Module>), ExitCode> {
@@ -347,10 +389,10 @@ fn analyze_project(root: &str) -> Result<(irq_project::Project, Vec<irq_hir::Mod
         Ok(project) => project,
         Err(error) => {
             let mut sources = SourceMap::default();
-            let kind = if error.relative_path.is_some() {
-                "parse_error"
-            } else {
+            let kind = if error.code.starts_with("IRQ-PROJECT") {
                 "project_error"
+            } else {
+                "parse_error"
             };
             let diagnostic = Diagnostic::error(error.code, kind, error.message);
             let diagnostic = if let Some(relative) = error.relative_path {
@@ -665,6 +707,7 @@ Single files:
 
 Projects (a directory with irq.toml):
   check-project <dir>           check every module and the imports between them
+  fetch <dir>                   download [dependencies] from git and write irq.lock
   run-project <dir> <module> <fn> [args...]
   emit-rust-project <dir>
 

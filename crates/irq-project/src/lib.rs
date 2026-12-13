@@ -1,10 +1,13 @@
 //! Project loading for a deliberately small, dependency-free `irq.toml` profile.
 //!
-//! The accepted manifest is TOML-shaped but intentionally restricted to a single
-//! `[package]` table with `name` and `sources` keys. Unknown syntax is rejected,
-//! never ignored. The parser is not a general-purpose TOML implementation.
+//! The accepted manifest is TOML-shaped but intentionally restricted to a
+//! `[package]` table with `name` and `sources` keys and an optional
+//! `[dependencies]` table (see [`deps`]). Unknown syntax is rejected, never
+//! ignored. The parser is not a general-purpose TOML implementation.
 
 #![forbid(unsafe_code)]
+
+pub mod deps;
 
 use std::{
     collections::HashSet,
@@ -21,12 +24,18 @@ pub const MAX_PROJECT_FILES: usize = 1024;
 pub struct ProjectManifest {
     pub name: String,
     pub sources: Vec<PathBuf>,
+    /// `[dependencies]`, in manifest order.
+    pub dependencies: Vec<deps::Dependency>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadedModule {
+    /// Relative to the project root (a dependency's files are under
+    /// `.irq/deps/...`, or under its `path`).
     pub relative_path: PathBuf,
     pub module: Module,
+    /// The dependency this module comes from; `None` for the project's own.
+    pub package: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,10 +74,18 @@ fn error(code: &'static str, message: impl Into<String>) -> ProjectError {
 
 /// Parse the intentionally restricted manifest grammar documented above.
 pub fn parse_manifest(source: &str) -> Result<ProjectManifest, ProjectError> {
-    let mut in_package = false;
+    #[derive(PartialEq)]
+    enum Table {
+        None,
+        Package,
+        Dependencies,
+    }
+    let mut table = Table::None;
     let mut saw_package = false;
+    let mut saw_dependencies = false;
     let mut name = None;
     let mut sources = None;
+    let mut dependencies: Vec<deps::Dependency> = Vec::new();
     for (line_no, raw) in source.lines().enumerate() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -79,10 +96,21 @@ pub fn parse_manifest(source: &str) -> Result<ProjectManifest, ProjectError> {
                 return Err(error("IRQ-PROJECT-MANIFEST", "duplicate [package] table"));
             }
             saw_package = true;
-            in_package = true;
+            table = Table::Package;
             continue;
         }
-        if !in_package {
+        if line == "[dependencies]" {
+            if saw_dependencies {
+                return Err(error(
+                    "IRQ-PROJECT-MANIFEST",
+                    "duplicate [dependencies] table",
+                ));
+            }
+            saw_dependencies = true;
+            table = Table::Dependencies;
+            continue;
+        }
+        if table == Table::None {
             return Err(error(
                 "IRQ-PROJECT-MANIFEST",
                 format!("unsupported manifest syntax on line {}", line_no + 1),
@@ -96,6 +124,16 @@ pub fn parse_manifest(source: &str) -> Result<ProjectManifest, ProjectError> {
         };
         let key = key.trim();
         let value = value.trim();
+        if table == Table::Dependencies {
+            if dependencies.iter().any(|d| d.name == key) {
+                return Err(error(
+                    "IRQ-PROJECT-MANIFEST",
+                    format!("duplicate dependency `{key}`"),
+                ));
+            }
+            dependencies.push(deps::parse_dependency(key, value)?);
+            continue;
+        }
         match key {
             "name" => {
                 if name.is_some() {
@@ -178,7 +216,17 @@ pub fn parse_manifest(source: &str) -> Result<ProjectManifest, ProjectError> {
             ));
         }
     }
-    Ok(ProjectManifest { name, sources })
+    if dependencies.iter().any(|d| d.name == name) {
+        return Err(error(
+            "IRQ-PROJECT-MANIFEST",
+            format!("package `{name}` cannot depend on itself"),
+        ));
+    }
+    Ok(ProjectManifest {
+        name,
+        sources,
+        dependencies,
+    })
 }
 
 /// Load and parse every explicitly listed source in deterministic manifest order.
@@ -204,9 +252,74 @@ pub fn load_project(root: impl AsRef<Path>) -> Result<Project, ProjectError> {
         )
     })?;
     let manifest = parse_manifest(&text)?;
+    let mut modules = load_sources(&root, Path::new(""), &manifest, None)?;
+    modules.extend(load_dependencies(&root, &manifest)?);
+    let mut names = std::collections::HashMap::new();
+    for loaded in &modules {
+        if let Some(other) = names.insert(loaded.module.name.clone(), loaded.package.clone()) {
+            let from = |p: &Option<String>| match p {
+                Some(name) => format!("dependency `{name}`"),
+                None => "this package".to_owned(),
+            };
+            let message = if other == loaded.package {
+                format!("duplicate module name `{}`", loaded.module.name)
+            } else {
+                format!(
+                    "module `{}` is defined by both {} and {}",
+                    loaded.module.name,
+                    from(&other),
+                    from(&loaded.package)
+                )
+            };
+            return Err(error("IRQ-PROJECT-DUPLICATE-MODULE", message));
+        }
+    }
+    Ok(Project {
+        root,
+        manifest,
+        modules,
+    })
+}
+
+/// The modules of every dependency in `manifest`, each checked against
+/// `irq.lock` and its `allow` list. `root` is the canonical project root.
+pub fn load_dependencies(
+    root: &Path,
+    manifest: &ProjectManifest,
+) -> Result<Vec<LoadedModule>, ProjectError> {
+    let mut modules = Vec::new();
+    if manifest.dependencies.is_empty() {
+        return Ok(modules);
+    }
+    let lock = deps::read_lock(root)?;
+    for dep in &manifest.dependencies {
+        let dir = deps::locate(root, dep, &lock)?;
+        let package = deps::read_package_manifest(root, &dir, dep)?;
+        let loaded = load_sources(root, &dir, &package, Some(&dep.name))?;
+        check_permissions(dep, &loaded)?;
+        modules.extend(loaded);
+    }
+    Ok(modules)
+}
+
+/// Loads a package's listed sources: the project's own (`dir` empty) or a
+/// dependency's (`dir` relative to the project root).
+fn load_sources(
+    root: &Path,
+    dir: &Path,
+    manifest: &ProjectManifest,
+    package: Option<&str>,
+) -> Result<Vec<LoadedModule>, ProjectError> {
+    let package_root = fs::canonicalize(root.join(dir)).map_err(|e| {
+        error(
+            "IRQ-PROJECT-IO",
+            format!("cannot resolve `{}`: {e}", dir.display()),
+        )
+    })?;
     let mut modules = Vec::with_capacity(manifest.sources.len());
-    let mut names = HashSet::new();
     for relative_path in &manifest.sources {
+        let shown = deps::display_join(dir, relative_path);
+        let relative_path = &shown;
         let requested = root.join(relative_path);
         let canonical = fs::canonicalize(&requested).map_err(|e| {
             error(
@@ -214,11 +327,11 @@ pub fn load_project(root: impl AsRef<Path>) -> Result<Project, ProjectError> {
                 format!("cannot resolve source `{}`: {e}", relative_path.display()),
             )
         })?;
-        if !canonical.starts_with(&root) {
+        if !canonical.starts_with(&package_root) {
             return Err(error(
                 "IRQ-PROJECT-PATH",
                 format!(
-                    "source `{}` resolves outside the project root",
+                    "source `{}` resolves outside its package root",
                     relative_path.display()
                 ),
             ));
@@ -258,22 +371,46 @@ pub fn load_project(root: impl AsRef<Path>) -> Result<Project, ProjectError> {
             line: Some(e.line),
             span: e.span.map(Box::new),
         })?;
-        if !names.insert(module.name.clone()) {
-            return Err(error(
-                "IRQ-PROJECT-DUPLICATE-MODULE",
-                format!("duplicate module name `{}`", module.name),
-            ));
-        }
         modules.push(LoadedModule {
-            relative_path: relative_path.clone(),
+            relative_path: shown,
             module,
+            package: package.map(str::to_owned),
         });
     }
-    Ok(Project {
-        root,
-        manifest,
-        modules,
-    })
+    Ok(modules)
+}
+
+/// A dependency may take as parameters only the capabilities its `allow`
+/// lists: capabilities reach code only as arguments, so this bounds what it
+/// can do.
+fn check_permissions(dep: &deps::Dependency, modules: &[LoadedModule]) -> Result<(), ProjectError> {
+    for loaded in modules {
+        for function in &loaded.module.functions {
+            for parameter in &function.parameters {
+                if !irq_ast::is_capability(&parameter.ty) {
+                    continue;
+                }
+                let name = deps::capability_name(&parameter.ty);
+                if !dep.allow.contains(&name) {
+                    return Err(ProjectError {
+                        code: "IRQ-PROJECT-PERMISSION",
+                        message: format!(
+                            "`{}.{}` takes `{}: {}`, but irq.toml does not allow `{name}` for dependency `{}`; add it to `allow` only if you trust the package with it",
+                            loaded.module.name,
+                            function.name,
+                            parameter.name,
+                            parameter.ty,
+                            dep.name
+                        ),
+                        relative_path: Some(loaded.relative_path.clone()),
+                        line: Some(function.line),
+                        span: None,
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn parse_quoted(value: &str) -> Option<&str> {
@@ -423,5 +560,233 @@ mod tests {
         fs::remove_file(root.join("src/link.irq")).unwrap();
         fs::remove_dir_all(root).unwrap();
         fs::remove_file(outside).unwrap();
+    }
+
+    const REV: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    #[test]
+    fn parses_dependencies_and_rejects_loose_ones() {
+        let m = parse_manifest(&format!(
+            "[package]\nname = \"app\"\nsources = [\"src/a.irq\"]\n\n[dependencies]\nlib = {{ git = \"https://example.com/lib.git\", rev = \"{REV}\", allow = [\"http\", \"current_user\"] }}\nnear = {{ path = \"../near\", allow = [] }}\n"
+        ))
+        .unwrap();
+        assert_eq!(m.dependencies.len(), 2);
+        assert_eq!(
+            m.dependencies[0].source,
+            deps::Source::Git {
+                url: "https://example.com/lib.git".into(),
+                rev: REV.into()
+            }
+        );
+        assert_eq!(m.dependencies[0].allow, ["http", "current_user"]);
+        assert_eq!(
+            m.dependencies[1].source,
+            deps::Source::Path("../near".into())
+        );
+        let head = "[package]\nname = \"app\"\nsources = [\"src/a.irq\"]\n[dependencies]\n";
+        for (bad, why) in [
+            (
+                "lib = { git = \"https://x/l.git\", rev = \"main\", allow = [] }".to_string(),
+                "full commit",
+            ),
+            (
+                format!("lib = {{ git = \"http://x/l.git\", rev = \"{REV}\", allow = [] }}"),
+                "https://",
+            ),
+            (
+                format!("lib = {{ git = \"https://x/l.git\", rev = \"{REV}\" }}"),
+                "needs `allow`",
+            ),
+            (
+                format!(
+                    "lib = {{ git = \"https://x/l.git\", rev = \"{REV}\", allow = [\"root\"] }}"
+                ),
+                "not a capability",
+            ),
+            (
+                format!(
+                    "lib = {{ git = \"https://x/l.git\", path = \"../l\", rev = \"{REV}\", allow = [] }}"
+                ),
+                "either",
+            ),
+            (
+                "lib = { git = \"https://x/l.git\", allow = [] }".into(),
+                "needs `rev`",
+            ),
+            ("lib = { path = \"/abs\", allow = [] }".into(), "relative"),
+            (
+                "lib = { path = \"../l\", allow = [], extra = \"1\" }".into(),
+                "unknown key",
+            ),
+            ("lib = \"1.0\"".into(), "inline table"),
+            (
+                "lib = { path = \"../l\", allow = [] }\nlib = { path = \"../m\", allow = [] }"
+                    .into(),
+                "duplicate",
+            ),
+            ("app = { path = \"../l\", allow = [] }".into(), "itself"),
+        ] {
+            let err = parse_manifest(&format!("{head}{bad}\n")).unwrap_err();
+            assert!(err.message.contains(why), "{bad}: {}", err.message);
+        }
+    }
+
+    fn package(dir: &Path, name: &str, body: &str, extra: &str) {
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(
+            dir.join("irq.toml"),
+            format!("[package]\nname = \"{name}\"\nsources = [\"src/{name}.irq\"]\n{extra}"),
+        )
+        .unwrap();
+        fs::write(
+            dir.join(format!("src/{name}.irq")),
+            format!("mod {name}\n\n{body}"),
+        )
+        .unwrap();
+    }
+
+    const PURE: &str = "pub fn shout(text: str) -> str\n  body:\n    return text + \"!\"\n";
+    const CLOCKED: &str =
+        "pub fn stamp(clock: Clock) -> i64\n  reads: clock\n  body:\n    return now_ms(clock)\n";
+
+    fn app(root: &Path, deps: &str) {
+        package(
+            root,
+            "app",
+            "pub fn run() -> i32\n  body:\n    return 1\n",
+            &format!("\n[dependencies]\n{deps}\n"),
+        );
+    }
+
+    #[test]
+    fn path_dependencies_load_within_their_permissions() {
+        let base = temp_dir();
+        let root = base.join("app");
+        package(&base.join("lib"), "lib", &format!("{PURE}\n{CLOCKED}"), "");
+        app(&root, "lib = { path = \"../lib\", allow = [] }");
+        let err = load_project(&root).unwrap_err();
+        assert_eq!(err.code, "IRQ-PROJECT-PERMISSION");
+        assert!(
+            err.message.contains("`lib.stamp` takes `clock: Clock`"),
+            "{}",
+            err.message
+        );
+        assert_eq!(
+            err.relative_path.as_deref(),
+            Some(Path::new("../lib/src/lib.irq"))
+        );
+        app(&root, "lib = { path = \"../lib\", allow = [\"clock\"] }");
+        let project = load_project(&root).unwrap();
+        let names: Vec<_> = project
+            .modules
+            .iter()
+            .map(|m| (m.module.name.as_str(), m.package.as_deref()))
+            .collect();
+        assert_eq!(names, [("app", None), ("lib", Some("lib"))]);
+        // The package must be the one named, have no dependencies of its own,
+        // and not reuse a module name.
+        app(&root, "other = { path = \"../lib\", allow = [\"clock\"] }");
+        assert!(
+            load_project(&root)
+                .unwrap_err()
+                .message
+                .contains("named `lib`")
+        );
+        package(
+            &base.join("lib"),
+            "lib",
+            PURE,
+            "[dependencies]\nx = { path = \"../x\", allow = [] }\n",
+        );
+        app(&root, "lib = { path = \"../lib\", allow = [] }");
+        assert!(
+            load_project(&root)
+                .unwrap_err()
+                .message
+                .contains("not supported yet")
+        );
+        package(&base.join("lib"), "app", PURE, "");
+        app(&root, "app2 = { path = \"../lib\", allow = [] }");
+        assert!(load_project(&root).is_err());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .current_dir(dir)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
+    #[test]
+    fn git_dependencies_are_fetched_locked_and_checked() {
+        if std::process::Command::new("git")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let base = temp_dir();
+        let repo = base.join("lib");
+        package(&repo, "lib", PURE, "");
+        git(&repo, &["init", "-q"]);
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-qm", "v1"]);
+        let rev = git(&repo, &["rev-parse", "HEAD"]);
+        let path = repo.display().to_string().replace('\\', "/");
+        let url = if path.starts_with('/') {
+            format!("file://{path}")
+        } else {
+            format!("file:///{path}")
+        };
+        let root = base.join("app");
+        app(
+            &root,
+            &format!("lib = {{ git = \"{url}\", rev = \"{rev}\", allow = [] }}"),
+        );
+        // Nothing is downloaded while loading.
+        assert_eq!(load_project(&root).unwrap_err().code, "IRQ-PROJECT-LOCK");
+        let fetched = deps::fetch(&root).unwrap();
+        assert!(fetched[0].downloaded);
+        assert_eq!(deps::read_lock(&root).unwrap(), [fetched[0].locked.clone()]);
+        assert!(!root.join(deps::git_dir("lib", &rev)).join(".git").exists());
+        assert_eq!(load_project(&root).unwrap().modules.len(), 2);
+        assert!(!deps::fetch(&root).unwrap()[0].downloaded);
+        // Changed files are refused until fetched again.
+        let source = root.join(deps::git_dir("lib", &rev)).join("src/lib.irq");
+        fs::write(&source, format!("mod lib\n\n{CLOCKED}")).unwrap();
+        assert_eq!(load_project(&root).unwrap_err().code, "IRQ-PROJECT-LOCK");
+        assert_eq!(deps::fetch(&root).unwrap_err().code, "IRQ-PROJECT-LOCK");
+        fs::remove_dir_all(root.join(deps::DEPS_DIR)).unwrap();
+        deps::fetch(&root).unwrap();
+        load_project(&root).unwrap();
+        // A commit that does not exist is not fetched.
+        app(
+            &root,
+            &format!("lib = {{ git = \"{url}\", rev = \"{REV}\", allow = [] }}"),
+        );
+        assert_eq!(deps::fetch(&root).unwrap_err().code, "IRQ-PROJECT-FETCH");
+        assert!(!root.join(deps::git_dir("lib", REV)).exists());
+        // Without git dependencies there is no lock.
+        app(&root, "");
+        deps::fetch(&root).unwrap();
+        assert!(!root.join(deps::LOCK_FILE).exists());
+        fs::remove_dir_all(base).unwrap();
     }
 }

@@ -1731,3 +1731,75 @@ fn fix_rewrites_habits_of_other_languages() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A project uses a package from a folder: its public functions and types are
+/// checked like the project's own, and a package that takes a capability its
+/// `allow` does not list is refused, pointing at the function.
+#[test]
+fn dependencies_are_checked_with_the_project_and_held_to_allow() {
+    let base = std::env::temp_dir().join(format!("irq_deps_cli_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let lib = base.join("lib");
+    let app = base.join("app");
+    std::fs::create_dir_all(lib.join("src")).unwrap();
+    std::fs::create_dir_all(app.join("src")).unwrap();
+    std::fs::write(
+        lib.join("irq.toml"),
+        "[package]\nname = \"textutil\"\nsources = [\"src/textutil.irq\"]\n",
+    )
+    .unwrap();
+    let pure = "mod textutil\n\npub fn shout(text: str) -> str\n  body:\n    return text + \"!\"\n";
+    std::fs::write(lib.join("src/textutil.irq"), pure).unwrap();
+    let manifest = |allow: &str| {
+        format!(
+            "[package]\nname = \"app\"\nsources = [\"src/main.irq\"]\n\n[dependencies]\ntextutil = {{ path = \"../lib\", allow = [{allow}] }}\n"
+        )
+    };
+    std::fs::write(app.join("irq.toml"), manifest("")).unwrap();
+    std::fs::write(
+        app.join("src/main.irq"),
+        "mod main\nuse textutil\n\npub fn hello(name: str) -> str\n  body:\n    return textutil.shout(name)\n",
+    )
+    .unwrap();
+    let irq = |args: &[&str]| -> Value {
+        let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+            .args(args)
+            .output()
+            .unwrap();
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let dir = app.to_str().unwrap();
+    let ok = irq(&["check-project", dir]);
+    assert_eq!(ok["status"], "ok", "{ok}");
+    assert_eq!(ok["modules"], 2);
+    // A path dependency needs no fetch and no lock.
+    let fetched = irq(&["fetch", dir]);
+    assert_eq!(fetched["packages"], serde_json::json!([]), "{fetched}");
+    assert!(!app.join("irq.lock").exists());
+    std::fs::write(
+        lib.join("src/textutil.irq"),
+        format!("{pure}\npub fn stamp(clock: Clock) -> i64\n  reads: clock\n  body:\n    return now_ms(clock)\n"),
+    )
+    .unwrap();
+    let refused = irq(&["check-project", dir]);
+    let diagnostic = &refused["diagnostics"][0];
+    assert_eq!(diagnostic["code"], "IRQ-PROJECT-PERMISSION", "{refused}");
+    assert_eq!(diagnostic["kind"], "project_error");
+    assert!(
+        diagnostic["labels"][0]["file"]
+            .as_str()
+            .unwrap()
+            .ends_with("textutil.irq"),
+        "{refused}"
+    );
+    std::fs::write(app.join("irq.toml"), manifest("\"clock\"")).unwrap();
+    assert_eq!(irq(&["check-project", dir])["status"], "ok");
+    // The project uses the package's interface: a wrong call is a type error.
+    std::fs::write(
+        app.join("src/main.irq"),
+        "mod main\nuse textutil\n\npub fn hello(name: str) -> str\n  body:\n    return textutil.shout(1)\n",
+    )
+    .unwrap();
+    assert_eq!(irq(&["check-project", dir])["status"], "error");
+    std::fs::remove_dir_all(&base).unwrap();
+}

@@ -1498,6 +1498,36 @@ irq emit-rust-project examples/project > out.rs       # the generated Rust
 `irq check file.irq` on a single file that has `use` reports `unknown module ... needs a
 project`; use `check-project`.
 
+### Packages: `[dependencies]`
+
+A project can use other IRQ packages, from git at a fixed commit or from a folder:
+
+```toml
+[dependencies]
+textutil = { git = "https://github.com/someone/textutil.git", rev = "6d8057108c6200e48a161b931e784f55750ce2d2", allow = [] }
+client = { path = "../client", allow = ["http", "clock"] }
+```
+
+```sh
+irq fetch .          # download git packages into .irq/deps and write irq.lock
+irq check-project .  # their modules are checked with yours: `use textutil`
+```
+
+- **`rev` is a full commit hash.** A branch or tag can move; a commit cannot.
+- **`irq.lock` holds a SHA-256 of each git package's files.** Commit it. Checking,
+  running and building never use the network: a package that is not fetched, or whose
+  files differ from the lock, is an error (`IRQ-PROJECT-LOCK`). Put `.irq/` in
+  `.gitignore`.
+- **`allow` is what the package may do.** Capabilities reach code only as arguments
+  ([§16](#16-files-and-capabilities)), so a package whose functions take none cannot
+  touch files, the network, the clock or anything else. A function that takes a
+  capability missing from `allow` stops the load (`IRQ-PROJECT-PERMISSION`), naming the
+  function. The names are the parameter names: `dir`, `stdout`, `stderr`, `stdin`, `env`,
+  `clock`, `db`, `current_user`, `secrets`, `http`, `uploads`, `mail`, `events`.
+- A package is a project like yours: its `irq.toml` name is the dependency's name, and
+  its module names must not clash with yours. A package cannot have dependencies of its
+  own yet.
+
 ---
 
 ## 16. Files and capabilities
@@ -1763,6 +1793,7 @@ What it means precisely:
 | --- | --- |
 | `irq check <file.irq>` | parse and type-check one module; print JSON |
 | `irq check-project <dir>` | check a project (all modules, imports, privacy, cycles) |
+| `irq fetch <dir>` | download git `[dependencies]` and write `irq.lock` ([§15](#packages-dependencies)) |
 | `irq run <file.irq> <fn> [args...]` | compile with `rustc` and run one function |
 | `irq interpret <file.irq> <fn> [args...]` | run with the reference interpreter (no `rustc`, no `Dir`) |
 | `irq run-project <dir> <module> <fn> [args...]` | compile a project and run `module.fn` |
@@ -2111,5 +2142,5 @@ terminal  print read_line read_all (Stdout Stderr Stdin + reads/writes: io)   en
 program   pub fn main(out: Stdout, ..., args: list<str>) -> () | err(...)    irq build --bin f.irq prog
 errors    Overflow DivisionByZero OutOfBounds InvalidNumber NotFound Denied InvalidPath InvalidData IoError
 traps     Overflow DivisionByZero OutOfBounds ContractViolation (StepLimit in interpret)
-commands  check check-project run interpret run-project verify fmt fix emit-rust build lsp prompt
+commands  check check-project fetch run interpret run-project verify fmt fix emit-rust build lsp prompt
 ```
