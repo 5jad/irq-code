@@ -2,7 +2,8 @@ name: IRQ release binaries
 
 # A version tag (v0.9.0, ...) builds `irq` for Linux, macOS and Windows, checks that each
 # binary runs and reports the tag's version, and publishes them as a GitHub release with
-# SHA-256 checksums. A release made on GitHub ("Create a new release" with a new tag)
+# SHA-256 checksums and the VS Code extension (.vsix); the winget manifests are a run
+# artifact. A release made on GitHub ("Create a new release" with a new tag)
 # pushes the tag too, so the same run attaches the binaries to it. There is no `release`
 # trigger: it would start a second run for the same tag.
 # A manual run builds and checks the binaries without publishing.
@@ -79,8 +80,23 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: VS Code extension (.vsix)
+        working-directory: editors/vscode
+        run: |
+          npm ci
+          npx --yes @vscode/vsce@3.6.0 package --allow-missing-repository --out ../../dist/
       - name: Checksums
         run: cd dist && sha256sum irq-* > SHA256SUMS && cat SHA256SUMS
+      - name: winget manifests (a maintainer submits them to microsoft/winget-pkgs)
+        run: python3 tools/winget_manifest.py "${GITHUB_REF_NAME}" dist/SHA256SUMS winget
+      - uses: actions/upload-artifact@v4
+        with:
+          name: winget-manifests
+          path: winget/*
+          if-no-files-found: error
       - name: Release notes from CHANGELOG.md
         run: |
           version="${GITHUB_REF_NAME#v}"
