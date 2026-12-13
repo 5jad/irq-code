@@ -531,6 +531,7 @@ pub(crate) fn route(
         if let Some(params) = __rt_match(segs, &pattern) {
             let upper = r.method.to_uppercase();
             if method == upper {
+                crate::http_runtime::__rt_matched(&r.path);
                 return (
                     handle(loaded, r, &params, query, body, media, bearer),
                     Some(index),

@@ -5,6 +5,12 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **Health and metrics.** Every server answers `GET /health` (unless the app has its own
+  route there) and `GET /metrics` in the Prometheus format: requests by method, declared
+  route and status, a latency histogram, open connections and uptime. `/metrics` answers
+  only a client on the same machine without a proxy in between
+  ([web guide](docs/web.md#health-and-metrics)).
+
 - **New types.** `type Email = str` (over an integer type, `bool`, `str` or `dec`) makes a
   type that never mixes with its base; an optional `check:` line makes the constructor
   `Email(text)` return `Email | err(InvalidValue)`. Read it with `.value`. JSON, forms,

@@ -987,6 +987,17 @@ pub fn load(root: &Path) -> Result<WebApp, Vec<WebDiagnostic>> {
             Err(mut errors) => problems.append(&mut errors),
         }
     }
+    // The server answers `/metrics` itself (Prometheus, for this machine only).
+    for route in &routes {
+        if route.path == "/metrics" {
+            problems.push(WebDiagnostic::web(
+                Some(route.file.clone()),
+                Some(route.line),
+                "`/metrics` is answered by the server itself (Prometheus); choose another path"
+                    .into(),
+            ));
+        }
+    }
     // Unrecognised files directly in a feature folder.
     for feature in &features {
         let dir = app_dir.join(&feature.name);

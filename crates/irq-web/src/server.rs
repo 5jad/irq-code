@@ -325,9 +325,10 @@ pub fn emit_server(app: &WebApp, modules: &[irq_hir::Module]) -> Result<String, 
             .collect();
         writeln!(
             out,
-            "    if let Some(params) = __rt_match(segs, &[{}]) {{ if method == \"{}\" {{ return __handle_{index}(&params, query, body, media, bearer); }} allowed.push(\"{}\"); }}",
+            "    if let Some(params) = __rt_match(segs, &[{}]) {{ if method == \"{}\" {{ __rt_matched({:?}); return __handle_{index}(&params, query, body, media, bearer); }} allowed.push(\"{}\"); }}",
             pattern.join(", "),
             route.method.to_uppercase(),
+            route.path,
             route.method.to_uppercase()
         )
         .unwrap();

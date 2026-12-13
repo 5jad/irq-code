@@ -543,6 +543,7 @@ fn __rt_serve(
 ) -> (String, String, u16) {
     use std::io::Read;
     __RT_KEEP.with(|k| k.set(false));
+    __RT_ROUTE.with(|r| r.borrow_mut().clear());
     let config = __rt_config();
     let timeout = Some(std::time::Duration::from_millis(config.timeout_ms));
     let idle = Some(std::time::Duration::from_millis(
@@ -664,6 +665,10 @@ fn __rt_serve(
         config.behind_proxy,
     );
     __RT_CLIENT.with(|c| *c.borrow_mut() = Some(client));
+    // `/metrics` answers only a client on this machine that did not come
+    // through a proxy (a proxy adds `X-Forwarded-For`).
+    let local = forwarded.is_none() && stream.peer_addr().is_ok_and(|a| a.ip().is_loopback());
+    __RT_LOCAL.with(|l| l.set(Some(local)));
     // A form with files may be as large as `[uploads] max_bytes`.
     let uploads = __rt_uploads();
     let multipart = media == "multipart/form-data";
@@ -797,12 +802,18 @@ where
     };
     // The app's `static/` folder answers every URL under `/static/`; no route can.
     if path.starts_with("/static/") {
+        __rt_matched("/static");
         return __rt_static(method, path);
     }
     // Browsers and crawlers ask for these at the root: `static/favicon.ico`
     // and `static/robots.txt` answer them.
     if path == "/favicon.ico" || path == "/robots.txt" {
+        __rt_matched("/static");
         return __rt_static(method, &format!("/static{path}"));
+    }
+    if path == "/metrics" {
+        __rt_matched("/metrics");
+        return __rt_metrics_response(method);
     }
     let trimmed = if path.len() > 1 {
         path.trim_end_matches('/')
@@ -828,10 +839,16 @@ where
             _ => return __RtResponse::error(400, "InvalidData", None),
         }
     }
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let response = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         router(method, &segs, &pairs, body, media, bearer)
     }))
-    .unwrap_or_else(|_| __rt_trap("panic", "panic"))
+    .unwrap_or_else(|_| __rt_trap("panic", "panic"));
+    // `/health`, unless the app answers it with a route of its own.
+    if response.status == 404 && path == "/health" && __RT_ROUTE.with(|r| r.borrow().is_empty()) {
+        __rt_matched("/health");
+        return __rt_health(method);
+    }
+    response
 }
 
 /// Serves until the process ends: a thread per connection, at most
@@ -846,6 +863,7 @@ pub(crate) fn __rt_listen(host: &str, port: u16, router: std::sync::Arc<__RtRout
         .map(|a| a.to_string())
         .unwrap_or_default();
     eprintln!("listening on http://{address}");
+    let _ = __RT_STARTED.set(std::time::Instant::now());
     let active = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     for stream in listener.incoming() {
         let mut stream = match stream {
@@ -860,6 +878,7 @@ pub(crate) fn __rt_listen(host: &str, port: u16, router: std::sync::Arc<__RtRout
             continue;
         }
         active.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        __RT_OPEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let active = active.clone();
         let router = router.clone();
         std::thread::spawn(move || {
@@ -876,6 +895,7 @@ pub(crate) fn __rt_listen(host: &str, port: u16, router: std::sync::Arc<__RtRout
                 if status == 0 {
                     break;
                 }
+                __rt_observe(&method, status, started.elapsed().as_secs_f64());
                 let mut line = String::from("{\"method\":");
                 __rt_http_str(&method, &mut line);
                 line.push_str(",\"path\":");
@@ -890,6 +910,7 @@ pub(crate) fn __rt_listen(host: &str, port: u16, router: std::sync::Arc<__RtRout
                 }
             }
             __RT_KEEP.with(|k| k.set(false));
+            __RT_OPEN.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
             active.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         });
     }
@@ -950,6 +971,191 @@ pub(crate) fn __rt_form(body: &str) -> Option<Vec<(String, String)>> {
         pairs.push((__rt_decode(k, true)?, __rt_decode(v, true)?));
     }
     Some(pairs)
+}
+
+// ---------------------------------------------------------------- health and metrics
+//
+// `GET /health` answers `{"status":"ok"}` when the app has no route there.
+// `GET /metrics` answers in the Prometheus text format, only to a client on
+// this machine that did not come through a proxy; anyone else gets 404. The
+// labels are the route as declared (`/tasks/:id`), never the URL asked for,
+// so a scan of random URLs cannot make the series grow.
+
+std::thread_local! {
+    /// The route that answered the request being served (`/tasks/:id`).
+    static __RT_ROUTE: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    /// Whether the client is on this machine, without a proxy; `None` outside
+    /// a server (`irq web test`).
+    static __RT_LOCAL: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// The upper bounds of the latency histogram, in seconds.
+const __RT_BUCKETS: [f64; 11] = [
+    0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
+];
+
+#[derive(Default)]
+struct __RtSeries {
+    count: u64,
+    sum: f64,
+    buckets: [u64; 11],
+}
+
+#[derive(Default)]
+struct __RtMetrics {
+    /// (method, route, status) -> requests.
+    requests: std::collections::BTreeMap<(String, String, u16), u64>,
+    /// (method, route) -> latency.
+    latency: std::collections::BTreeMap<(String, String), __RtSeries>,
+}
+
+static __RT_METRICS: std::sync::Mutex<Option<__RtMetrics>> = std::sync::Mutex::new(None);
+static __RT_OPEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static __RT_STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// The router calls this when a route matches: its declared path.
+pub(crate) fn __rt_matched(route: &str) {
+    __RT_ROUTE.with(|r| {
+        let mut r = r.borrow_mut();
+        r.clear();
+        r.push_str(route);
+    });
+}
+
+/// A method as a label: one of the known ones, else `OTHER`.
+fn __rt_method_label(method: &str) -> &'static str {
+    match method {
+        "GET" => "GET",
+        "HEAD" => "HEAD",
+        "POST" => "POST",
+        "PUT" => "PUT",
+        "PATCH" => "PATCH",
+        "DELETE" => "DELETE",
+        "OPTIONS" => "OPTIONS",
+        _ => "OTHER",
+    }
+}
+
+/// Counts one answered request of this thread.
+pub(crate) fn __rt_observe(method: &str, status: u16, seconds: f64) {
+    let route = __RT_ROUTE.with(|r| {
+        let r = r.borrow();
+        if r.is_empty() {
+            "unmatched".to_string()
+        } else {
+            r.clone()
+        }
+    });
+    let method = __rt_method_label(method).to_string();
+    let mut guard = __RT_METRICS.lock().unwrap_or_else(|e| e.into_inner());
+    let metrics = guard.get_or_insert_with(__RtMetrics::default);
+    *metrics
+        .requests
+        .entry((method.clone(), route.clone(), status))
+        .or_insert(0) += 1;
+    let series = metrics.latency.entry((method, route)).or_default();
+    series.count += 1;
+    series.sum += seconds;
+    for (i, bound) in __RT_BUCKETS.iter().enumerate() {
+        if seconds <= *bound {
+            series.buckets[i] += 1;
+        }
+    }
+}
+
+/// A label value: `\`, `"` and newlines escaped.
+fn __rt_label(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+}
+
+/// Everything counted so far, in the Prometheus text format (0.0.4).
+pub(crate) fn __rt_metrics_text() -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let guard = __RT_METRICS.lock().unwrap_or_else(|e| e.into_inner());
+    let empty = __RtMetrics::default();
+    let metrics = guard.as_ref().unwrap_or(&empty);
+    out.push_str(
+        "# HELP irq_http_requests_total Requests answered, by method, route and status.\n",
+    );
+    out.push_str("# TYPE irq_http_requests_total counter\n");
+    for ((method, route, status), n) in &metrics.requests {
+        let _ = writeln!(
+            out,
+            "irq_http_requests_total{{method=\"{method}\",route=\"{}\",status=\"{status}\"}} {n}",
+            __rt_label(route)
+        );
+    }
+    out.push_str(
+        "# HELP irq_http_request_duration_seconds Time to answer a request, by method and route.\n",
+    );
+    out.push_str("# TYPE irq_http_request_duration_seconds histogram\n");
+    for ((method, route), series) in &metrics.latency {
+        let labels = format!("method=\"{method}\",route=\"{}\"", __rt_label(route));
+        for (i, bound) in __RT_BUCKETS.iter().enumerate() {
+            let _ = writeln!(
+                out,
+                "irq_http_request_duration_seconds_bucket{{{labels},le=\"{bound}\"}} {}",
+                series.buckets[i]
+            );
+        }
+        let _ = writeln!(
+            out,
+            "irq_http_request_duration_seconds_bucket{{{labels},le=\"+Inf\"}} {}",
+            series.count
+        );
+        let _ = writeln!(
+            out,
+            "irq_http_request_duration_seconds_sum{{{labels}}} {}",
+            series.sum
+        );
+        let _ = writeln!(
+            out,
+            "irq_http_request_duration_seconds_count{{{labels}}} {}",
+            series.count
+        );
+    }
+    out.push_str("# HELP irq_http_connections_open Connections open now.\n");
+    out.push_str("# TYPE irq_http_connections_open gauge\n");
+    let _ = writeln!(
+        out,
+        "irq_http_connections_open {}",
+        __RT_OPEN.load(std::sync::atomic::Ordering::SeqCst)
+    );
+    out.push_str("# HELP irq_uptime_seconds Seconds since the server started.\n");
+    out.push_str("# TYPE irq_uptime_seconds gauge\n");
+    let uptime = __RT_STARTED.get().map_or(0, |t| t.elapsed().as_secs());
+    let _ = writeln!(out, "irq_uptime_seconds {uptime}");
+    out
+}
+
+fn __rt_metrics_response(method: &str) -> __RtResponse {
+    if !__RT_LOCAL.with(|l| l.get()).unwrap_or(true) {
+        return __RtResponse::error(404, "NotFound", None);
+    }
+    if method != "GET" && method != "HEAD" {
+        let mut r = __RtResponse::error(405, "MethodNotAllowed", None);
+        r.allow = Some("GET, HEAD".into());
+        return r;
+    }
+    let mut response = __RtResponse::json(200, __rt_metrics_text());
+    response.headers.push((
+        "Content-Type".into(),
+        "text/plain; version=0.0.4; charset=utf-8".into(),
+    ));
+    response
+}
+
+fn __rt_health(method: &str) -> __RtResponse {
+    if method != "GET" && method != "HEAD" {
+        let mut r = __RtResponse::error(405, "MethodNotAllowed", None);
+        r.allow = Some("GET, HEAD".into());
+        return r;
+    }
+    __RtResponse::json(200, "{\"status\":\"ok\"}".into())
 }
 
 // ---------------------------------------------------------------- uploads

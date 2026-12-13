@@ -160,6 +160,11 @@ Each request is one JSON line: `{"method":"POST","path":"/contact","status":303,
 A trap logs `{"level":"error","trace_id":7,...}`, and the visitor gets `500` with the same `trace_id`. Jobs log
 `{"job":"digest","status":"ok","ms":3}`. Caddy's own log is `/var/log/caddy/irq-site.log`.
 
+`curl -s http://127.0.0.1:8080/health` answers `{"status":"ok"}`, and
+`curl -s http://127.0.0.1:8080/metrics` the request counts and latencies by route, in the
+Prometheus format. Both work only on the server itself: through Caddy, `/metrics` is a
+`404`.
+
 ## 10. Updating the site
 
 ```sh

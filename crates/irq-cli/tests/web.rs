@@ -3134,6 +3134,29 @@ fn new_types_are_checked_on_every_way_in() {
         (status, body["field"].clone()),
         (400, serde_json::json!("email"))
     );
+    // The server's own `/health` and `/metrics` (this machine, no proxy).
+    let (status, body) = request(p, "GET", "/health", None);
+    assert_eq!((status, body), (200, serde_json::json!({"status": "ok"})));
+    let (status, head, metrics) = raw(p, b"GET /metrics HTTP/1.1\r\nHost: x\r\n\r\n");
+    assert_eq!(status, 200, "{head}");
+    assert!(head.contains("text/plain; version=0.0.4"), "{head}");
+    for line in [
+        "irq_http_requests_total{method=\"GET\",route=\"/members/:id\",status=\"200\"} 1",
+        "irq_http_requests_total{method=\"GET\",route=\"/members/:id\",status=\"404\"} 1",
+        "irq_http_requests_total{method=\"POST\",route=\"/members\",status=\"400\"} 2",
+        "irq_http_requests_total{method=\"GET\",route=\"/health\",status=\"200\"} 1",
+        "irq_http_request_duration_seconds_count{method=\"GET\",route=\"/members/:id\"} 2",
+        "# TYPE irq_http_request_duration_seconds histogram",
+        "irq_http_connections_open 1",
+    ] {
+        assert!(metrics.contains(line), "{line}\n{metrics}");
+    }
+    // A request that came through a proxy is not from this machine.
+    let (status, _, _) = raw(
+        p,
+        b"GET /metrics HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 203.0.113.9\r\n\r\n",
+    );
+    assert_eq!(status, 404);
     drop(server);
     let _ = std::fs::remove_dir_all(&dir);
 }

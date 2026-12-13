@@ -904,6 +904,29 @@ The tasks app passes all its HTTP cases on PostgreSQL, and its built server answ
   `X-Frame-Options: DENY` and `Referrer-Policy: no-referrer`. An API answers JSON, so
   nothing in it may run, be framed or leak a referrer.
 
+### Health and metrics
+
+Every server answers two URLs of its own:
+
+- **`GET /health`** answers `200 {"status":"ok"}` while the server is up, unless the app
+  has a `/health` route of its own (that route answers instead).
+- **`GET /metrics`** answers in the Prometheus text format, and only to a client on the
+  same machine whose request did not pass through a proxy (no `X-Forwarded-For`).
+  Everyone else gets `404`, so a site behind Caddy never shows it to the internet. Point
+  a Prometheus on the same machine at `http://127.0.0.1:<port>/metrics`. A route at
+  `/metrics` is an error in `irq web check`.
+
+| Metric | Type | Labels |
+|---|---|---|
+| `irq_http_requests_total` | counter | `method`, `route`, `status` |
+| `irq_http_request_duration_seconds` | histogram (5 ms .. 10 s) | `method`, `route` |
+| `irq_http_connections_open` | gauge | |
+| `irq_uptime_seconds` | gauge | |
+
+`route` is the route as declared (`/tasks/:id`), `/static` for files, or `unmatched`;
+never the URL that was asked for, so a scan of random URLs cannot add series. An unknown
+method is counted as `OTHER`.
+
 ### Settings
 
 ```toml
