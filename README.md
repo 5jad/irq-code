@@ -69,10 +69,28 @@ answer.
 
 ## Quick start
 
-Download `irq` for Linux, macOS or Windows from the
-[releases](https://github.com/5jad/irq-code/releases) page, or build it with
-[Rust 1.88+](https://rustup.rs). Running and building programs uses `rustc`; `irq interpret`
-does not. Z3 is optional (only for `irq verify`).
+Install `irq` with one command. The script downloads the release binary for your
+machine (Linux x86_64, macOS arm64, Windows x86_64) and checks its SHA-256 against the
+release's `SHA256SUMS` before installing anything:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/5jad/irq-code/main/install.sh | sh     # Linux, macOS
+irm https://raw.githubusercontent.com/5jad/irq-code/main/install.ps1 | iex          # Windows PowerShell
+```
+
+`IRQ_VERSION=v0.10.0` picks a release, and `IRQ_INSTALL_DIR` picks the folder (default
+`~/.irq/bin`). You can also download a binary from the
+[releases](https://github.com/5jad/irq-code/releases) page.
+
+Some commands need Rust and some do not:
+
+- **No Rust needed:** `irq check`, `irq interpret`, `irq fmt`, `irq lsp`, `irq web dev`
+  and `irq web test`.
+- **Rust needed:** `irq run`, `irq build` and `irq web build`, which compile to native
+  code with `rustc` ([Rust 1.88+](https://rustup.rs)).
+- **Z3 needed:** `irq verify` only.
+
+To build `irq` from source:
 
 ```sh
 git clone https://github.com/5jad/irq-code.git

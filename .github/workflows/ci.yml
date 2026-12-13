@@ -39,6 +39,12 @@ jobs:
           python3 bench/run.py --lang python --solutions bench/reference/python
           python3 bench/run.py --lang rust --solutions bench/reference/rust
           python3 bench/generate.py --mock --run-id ci
+      - name: The installers check checksums (install.sh, install.ps1)
+        if: runner.os != 'macOS'
+        shell: bash
+        run: |
+          cargo build --locked -p irq
+          python3 tools/test_install.py "target/debug/irq${{ runner.os == 'Windows' && '.exe' || '' }}"
       - name: Grammar for constrained decoding
         if: runner.os == 'Linux'
         run: |

@@ -5,6 +5,11 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **One-command install.** `install.sh` (`curl ... | sh`) and `install.ps1` (`irm ... |
+  iex`) download the release binary and check its SHA-256 against the release's
+  `SHA256SUMS`. A mismatch, or a missing checksum, installs nothing. CI tests both
+  scripts against a local release.
+
 - **VS Code extension** in `editors/vscode`: highlighting, plus diagnostics, formatting,
   go to definition and hover from `irq lsp`. CI checks its grammar against every `.irq`
   file in the repository, with VS Code's tokenizer, and packages it
