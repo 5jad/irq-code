@@ -327,6 +327,7 @@ pub(crate) fn parse_inner(source: &str) -> Result<Module, ParseError> {
         name: name.to_owned(),
         uses: Vec::new(),
         structs,
+        newtypes: Vec::new(),
         functions,
     })
 }

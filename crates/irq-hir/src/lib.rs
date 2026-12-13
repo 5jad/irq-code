@@ -31,6 +31,8 @@ pub enum Type {
     Struct(String, Vec<Type>),
     /// A user enum, by name.
     Enum(String),
+    /// `type Email = str`: a type of its own over a scalar (the second field).
+    Newtype(String, Box<Type>),
     /// `opt<T>`: a value or nothing.
     Opt(Box<Type>),
     /// `map<K, V>`, ordered by key.
@@ -144,6 +146,15 @@ impl Type {
             other => match irq_ast::list_element(other) {
                 Some(elem) => Ok(Self::List(Box::new(Self::parse(elem)?))),
                 // The checker has already validated every type name.
+                None if NEWTYPES.with(|n| n.borrow().contains_key(other)) => {
+                    let base = NEWTYPES
+                        .with(|n| n.borrow().get(other).cloned())
+                        .unwrap_or_default();
+                    Ok(Self::Newtype(
+                        other.to_owned(),
+                        Box::new(Self::parse(&base)?),
+                    ))
+                }
                 None if ENUMS.with(|e| e.borrow().contains_key(other)) => {
                     Ok(Self::Enum(other.to_owned()))
                 }
@@ -166,7 +177,18 @@ pub struct Module {
     pub name: String,
     pub structs: Vec<StructDef>,
     pub enums: Vec<EnumDef>,
+    /// `type Email = str`; each has a constructor function of the same name among
+    /// `functions` (fallible with `InvalidValue` when `checked`).
+    pub newtypes: Vec<NewtypeDef>,
     pub functions: Vec<Function>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewtypeDef {
+    pub name: String,
+    pub base: Type,
+    /// Whether it has a `check:`; its constructor then can fail.
+    pub checked: bool,
 }
 
 /// `(field, type)` pairs in declaration order.
@@ -195,6 +217,9 @@ thread_local! {
     static STRUCTS: std::cell::RefCell<HashMap<String, Vec<(String, Type)>>> =
         std::cell::RefCell::new(HashMap::new());
     /// Enum type -> variant names in declaration order.
+    /// Newtype -> its base type (`Email` -> `str`), imported ones qualified.
+    static NEWTYPES: std::cell::RefCell<HashMap<String, String>> =
+        std::cell::RefCell::new(HashMap::new());
     /// Generic struct -> its type parameters (`Page` -> `["T"]`).
     static STRUCT_PARAMS: std::cell::RefCell<HashMap<String, Vec<String>>> =
         std::cell::RefCell::new(HashMap::new());
@@ -461,6 +486,11 @@ pub enum ExpressionKind {
         param: String,
         body: Box<Expression>,
     },
+    /// A newtype from its base value (`Expression::ty` is the newtype); only in the
+    /// newtype's constructor, after its check.
+    Wrap(Box<Expression>),
+    /// `email.value`: a newtype's base value.
+    Unwrap(Box<Expression>),
 }
 
 /// The built-ins whose last argument is a closure.
@@ -511,6 +541,27 @@ pub fn lower_with_tests(
 /// Lowers one module of a project; `imports` are the other modules' interfaces.
 /// Qualified names (`geo.Point`, `math.add`) stay qualified in HIR.
 pub fn lower_with(module: &ast::Module, imports: &[ast::Interface]) -> Result<Module, LowerError> {
+    let mut newtype_bases: HashMap<String, String> = module
+        .newtypes
+        .iter()
+        .map(|n| (n.name.clone(), n.base.clone()))
+        .collect();
+    for iface in imports {
+        for n in iface.newtypes.iter().filter(|n| n.public) {
+            newtype_bases.insert(format!("{}.{}", iface.module, n.name), n.base.clone());
+        }
+    }
+    NEWTYPES.with(|n| *n.borrow_mut() = newtype_bases);
+    let with_constructors;
+    let module = if module.newtypes.is_empty() {
+        module
+    } else {
+        let mut copy = module.clone();
+        copy.functions
+            .extend(module.newtypes.iter().map(newtype_constructor));
+        with_constructors = copy;
+        &with_constructors
+    };
     // Enum names first: field types may mention enums.
     let mut enum_names: HashMap<String, Vec<String>> = HashMap::new();
     let mut variants: HashMap<String, (String, String, bool)> = HashMap::new();
@@ -655,6 +706,17 @@ pub fn lower_with(module: &ast::Module, imports: &[ast::Interface]) -> Result<Mo
         })
         .collect::<Result<_, LowerError>>()?;
     for iface in imports {
+        for item in iface.newtypes.iter().filter(|n| n.public) {
+            let qualified = format!("{}.{}", iface.module, item.name);
+            signatures.insert(
+                qualified.clone(),
+                (
+                    vec![Type::parse(&item.base)?],
+                    Type::parse(&qualified)?,
+                    item.checked,
+                ),
+            );
+        }
         for item in &iface.functions {
             set_type_params(&item.type_params);
             signatures.insert(
@@ -706,13 +768,83 @@ pub fn lower_with(module: &ast::Module, imports: &[ast::Interface]) -> Result<Mo
         })
         .collect::<Result<Vec<_>, LowerError>>()?;
     set_type_params(&[]);
+    let newtypes = module
+        .newtypes
+        .iter()
+        .map(|n| {
+            Ok(NewtypeDef {
+                name: n.name.clone(),
+                base: Type::parse(&n.base)?,
+                checked: n.check.is_some(),
+            })
+        })
+        .collect::<Result<Vec<_>, LowerError>>()?;
     Ok(Module {
         name: module.name.clone(),
         structs,
         enums,
+        newtypes,
         functions,
     })
 }
+
+/// The constructor of a newtype, as if written
+/// `pub fn Email(value: str) -> Email | err(InvalidValue)` with the body
+/// `if <check>: return ok(<value as Email>)` then `return err(InvalidValue)`.
+fn newtype_constructor(n: &ast::NewtypeDef) -> ast::Function {
+    let stmt = |kind| ast::Stmt {
+        line: n.line,
+        span: (0, 0),
+        expressions: Vec::new(),
+        kind,
+    };
+    let wrapped = ast::Expression::Call {
+        callee: WRAP.into(),
+        arguments: vec![ast::Expression::Name("value".into())],
+    };
+    let (errors, body) = match &n.check {
+        Some(check) => (
+            vec![ast::NEWTYPE_ERROR.to_owned()],
+            vec![
+                stmt(ast::Statement::If {
+                    condition: check.clone(),
+                    then_body: vec![stmt(ast::Statement::Return(ast::Expression::Ok(Box::new(
+                        wrapped,
+                    ))))],
+                    else_body: Vec::new(),
+                }),
+                stmt(ast::Statement::Return(ast::Expression::Err(
+                    ast::NEWTYPE_ERROR.to_owned(),
+                    None,
+                ))),
+            ],
+        ),
+        None => (Vec::new(), vec![stmt(ast::Statement::Return(wrapped))]),
+    };
+    ast::Function {
+        name: n.name.clone(),
+        public: n.public,
+        signature: format!("fn {}(value: {}) -> {}", n.name, n.base, n.name),
+        line: n.line,
+        type_params: Vec::new(),
+        bounds: Vec::new(),
+        parameters: vec![ast::Parameter {
+            name: "value".into(),
+            ty: n.base.clone(),
+        }],
+        return_type: n.name.clone(),
+        errors,
+        requires: ast::Expression::Boolean(true),
+        ensures: ast::Expression::Boolean(true),
+        reads: Vec::new(),
+        writes: Vec::new(),
+        auth: None,
+        body,
+    }
+}
+
+/// The internal call that turns a checked base value into a newtype.
+const WRAP: &str = "__wrap";
 
 fn lower_contract(
     expr: &ast::Expression,
@@ -1067,6 +1199,12 @@ fn lower_expr(
         }
         E::Field { value, field } => {
             let value = lower_expr(value, None, locals, signatures)?;
+            if let Type::Newtype(_, base) = &value.ty {
+                return Ok(Expression {
+                    ty: (**base).clone(),
+                    kind: ExpressionKind::Unwrap(Box::new(value)),
+                });
+            }
             let Type::Struct(struct_name, args) = &value.ty else {
                 return Err(LowerError(format!("field `{field}` of a non-struct")));
             };
@@ -1354,6 +1492,16 @@ fn lower_expr(
                 },
             )
         }
+        E::Call { callee, arguments } if callee == WRAP => {
+            let Some(ty @ Type::Newtype(_, base)) = hint else {
+                return Err(LowerError("a newtype value outside its constructor".into()));
+            };
+            let [value] = arguments.as_slice() else {
+                return Err(LowerError("a newtype wraps one value".into()));
+            };
+            let value = lower_expr(value, Some(base), locals, signatures)?;
+            (ty.clone(), ExpressionKind::Wrap(Box::new(value)))
+        }
         E::Call { callee, arguments } => {
             let (params, result, fallible) = signatures
                 .get(callee)
@@ -1477,6 +1625,7 @@ fn type_name(ty: &Type) -> &'static str {
         Type::List(_) => "list",
         Type::Struct(..) => "struct",
         Type::Enum(_) => "enum",
+        Type::Newtype(..) => "newtype",
         Type::Opt(_) => "opt",
         Type::Map(..) => "map",
         Type::Dir => "Dir",
@@ -1530,6 +1679,7 @@ fn expression_type(
         }
         ast::Expression::Field { value, field } => {
             match expression_type(value, locals, signatures)? {
+                Type::Newtype(_, base) => Ok(*base),
                 Type::Struct(struct_name, args) => field_type(&struct_name, &args, field),
                 _ => Err(LowerError(format!("field `{field}` of a non-struct"))),
             }
@@ -1698,6 +1848,8 @@ pub fn visit_expressions<'f>(function: &'f Function, visit: &mut dyn FnMut(&'f E
             }
             ExpressionKind::Try(value)
             | ExpressionKind::Some(value)
+            | ExpressionKind::Wrap(value)
+            | ExpressionKind::Unwrap(value)
             | ExpressionKind::Field { value, .. }
             | ExpressionKind::Convert { value, .. }
             | ExpressionKind::Unary { value, .. }
@@ -1805,6 +1957,8 @@ pub fn callees(function: &Function) -> Vec<String> {
             }
             ExpressionKind::Try(value)
             | ExpressionKind::Some(value)
+            | ExpressionKind::Wrap(value)
+            | ExpressionKind::Unwrap(value)
             | ExpressionKind::Field { value, .. }
             | ExpressionKind::Convert { value, .. }
             | ExpressionKind::Unary { value, .. }

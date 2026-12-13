@@ -1,0 +1,21 @@
+pub struct Payload
+  email: Email
+
+pub struct Query
+  email: Email
+
+# POST /members
+pub fn post(payload: Payload, db: Db) -> Member | err(DbError)
+  auth: none
+  writes: db
+  body:
+    let m: Member = try add(db, payload.email)
+    return ok(m)
+
+# GET /members?email=...
+pub fn get(query: Query, db: Db) -> list<Member> | err(DbError)
+  auth: none
+  reads: db
+  body:
+    let found: list<Member> = try with_email(db, query.email)
+    return ok(found)

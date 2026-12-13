@@ -213,6 +213,11 @@ let c: u64 = count_of(names, "Ada")    # names: list<str>, so T = str
   error. `Page(items: orders, number: 0)` finds `T` from the fields; with `items: []` it
   needs a typed context (`let p: Page<str> = Page(items: [], number: 0)`). `p.items` is a
   `list<Order>`. Not a database row.
+- New types: `type Email = str` (base: an integer type, `bool`, `str` or `dec`), with an
+  optional next line `  check: <bool expression on value>`. It never mixes with its base:
+  build one with `Email(text)` (with a `check:` it returns `Email | err(InvalidValue)`, so
+  use `try`/`match`), read it with `e.value`. No other fields; no `e.value = ...`. JSON,
+  forms, paths, queries and database rows run the check. Pass `e.value` to SQL.
 
 ## Lists and strings (built-in functions)
 Positions are `u64` and start at 0. Strings are indexed by Unicode character.

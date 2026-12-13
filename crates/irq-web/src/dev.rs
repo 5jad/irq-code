@@ -551,13 +551,13 @@ pub(crate) fn route(
 
 /// Whether a `Payload` can come from an HTML form: every field a scalar or
 /// `opt` of one (the same test as `server::form_fields`).
-pub(crate) fn form_fields(fields: &[(String, String)]) -> bool {
+pub(crate) fn form_fields(fields: &[(String, String)], newtypes: &[&str]) -> bool {
     fields.iter().all(|(_, ty)| {
         let base = irq_ast::opt_element(ty).unwrap_or(ty);
         matches!(
             base,
             "str" | "bool" | "i32" | "i64" | "u32" | "u64" | "dec" | "Upload"
-        )
+        ) || newtypes.contains(&base)
     })
 }
 
@@ -570,7 +570,11 @@ pub(crate) fn takes_files(fields: &[(String, String)]) -> bool {
 /// unknown or repeated fields are 400 with the field; a missing field is 400,
 /// except `opt` (`none`, as is an empty value) and `bool` (an unticked checkbox
 /// sends nothing: `false`; `on` and `true` are `true`, `false` is `false`).
-fn form_payload(fields: &[(String, String)], body: &str) -> Result<Value, __RtResponse> {
+fn form_payload(
+    fields: &[(String, String)],
+    body: &str,
+    scalar: &dyn Fn(&str, &str) -> Option<Value>,
+) -> Result<Value, __RtResponse> {
     let Some(pairs) = crate::http_runtime::__rt_form(body) else {
         return Err(__RtResponse::error(400, "InvalidData", None));
     };
@@ -670,6 +674,18 @@ fn handle(
         .iter()
         .filter_map(|s| s.as_ref().err().map(String::as_str))
         .collect();
+    // A field of a newtype is read as its base, then built by its constructor.
+    let read = |raw: &str, ty: &str| -> Option<Value> {
+        let Some(n) = route.newtype(ty) else {
+            return scalar(raw, ty);
+        };
+        let value = scalar(raw, &n.base)?;
+        let owner = loaded.modules.iter().position(|m| m.name == n.feature)?;
+        match irq_interp::call_in(&loaded.modules, owner, &n.name, vec![value], 1_000_000) {
+            irq_interp::Outcome::Ok(v) => Some(v),
+            _ => None,
+        }
+    };
     let mut args = Vec::new();
     for (_, input) in &route.inputs {
         match input {
@@ -677,7 +693,7 @@ fn handle(
                 let mut values = Vec::new();
                 for (field, ty) in fields {
                     let at = names.iter().position(|p| p == field).unwrap_or(0);
-                    let Some(value) = scalar(&params[at], ty) else {
+                    let Some(value) = read(&params[at], ty) else {
                         return __RtResponse::error(404, "NotFound", None);
                     };
                     values.push((field.clone(), value));
@@ -699,12 +715,12 @@ fn handle(
                         return bad();
                     }
                     let value = match (irq_ast::opt_element(ty), first) {
-                        (Some(inner), Some((_, raw))) => match scalar(raw, inner) {
+                        (Some(inner), Some((_, raw))) => match read(raw, inner) {
                             Some(v) => Value::Opt(Some(Box::new(v))),
                             None => return bad(),
                         },
                         (Some(_), None) => Value::Opt(None),
-                        (None, Some((_, raw))) => match scalar(raw, ty) {
+                        (None, Some((_, raw))) => match read(raw, ty) {
                             Some(v) => v,
                             None => return bad(),
                         },
@@ -720,8 +736,8 @@ fn handle(
                 }
                 let form =
                     media == "application/x-www-form-urlencoded" || media == "multipart/form-data";
-                if form && form_fields(fields) {
-                    match form_payload(fields, body) {
+                if form && form_fields(fields, &route.newtype_names()) {
+                    match form_payload(fields, body, &read) {
                         Ok(v) => args.push(v),
                         Err(response) => return response,
                     }

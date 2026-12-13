@@ -1,3 +1,8 @@
+# An email address (common.md rule 1): one `@` with text on both sides, at most
+# 254 characters. `Email(text)` checks it, and fails with `InvalidValue`.
+pub type Email = str
+  check: len(value) <= 254 and len(split(value, "@")) == 2 and not starts_with(value, "@") and not ends_with(value, "@")
+
 # The frame every page of the site shares: the stylesheet, the header with the
 # logo and the menu, and the footer. The site is in Arabic (right to left).
 

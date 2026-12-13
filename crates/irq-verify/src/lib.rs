@@ -245,6 +245,7 @@ fn sort(ty: &Type) -> Result<&'static str, Unsupported> {
         Type::List(_) => unsupported("uses lists; only integer and bool code is verified"),
         Type::Struct(..) => unsupported("uses structs; only integer and bool code is verified"),
         Type::Enum(_) => unsupported("uses enums; only integer and bool code is verified"),
+        Type::Newtype(..) => unsupported("uses a `type`; only integer and bool code is verified"),
         Type::Opt(_) => unsupported("uses `opt`; only integer and bool code is verified"),
         Type::Map(..) => unsupported("uses maps; only integer and bool code is verified"),
         Type::Dir => unsupported("uses files; only integer and bool code is verified"),
@@ -432,6 +433,9 @@ impl Cx<'_> {
                 "uses `dec`; only integer and bool code is verified".into(),
             )),
             ExpressionKind::Boolean(b) => Ok(b.to_string()),
+            ExpressionKind::Wrap(_) | ExpressionKind::Unwrap(_) => Err(Unsupported(
+                "uses a `type`; only integer and bool code is verified".into(),
+            )),
             ExpressionKind::Local(name) => state
                 .env
                 .get(name)

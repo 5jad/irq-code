@@ -737,6 +737,50 @@ pub fn empty() -> Page<str>
   `Page_Order`), `==`. It cannot be a database row, and it cannot hold itself except
   through a list.
 
+#### New types: `type Email = str`
+
+```irq
+mod people
+
+pub type Email = str
+  check: len(value) <= 254 and contains(value, "@")
+
+pub type OrderId = u64
+  check: value > 0
+
+pub type Cents = i64
+
+pub struct Customer
+  id: OrderId
+  email: Email
+
+fn email_of(text: str) -> Email | err(InvalidValue)
+  body:
+    let e: Email = try Email(text)
+    return ok(e)
+
+fn total(a: Cents, b: Cents) -> Cents
+  body:
+    return Cents(a.value + b.value)
+```
+
+- `type Name = base` makes a new type over one of `i32`, `i64`, `u32`, `u64`, `bool`, `str`
+  or `dec`. It does not mix with its base or with another new type: an `Email` is not a
+  `str`, and a `str` is not an `Email`. A function that takes an `OrderId` cannot be given a
+  `CustomerId` by mistake.
+- Build one with its name: `Email(text)`. With a `check:` line the constructor runs the
+  check on `value` and can fail with `InvalidValue` (handle it with `try` or `match`);
+  without one it cannot fail.
+- Read the inside with `.value` (`e.value` is a `str`). A new type has no other field, and
+  its value cannot be changed in place: build a new one.
+- New types over numbers and `str` can be compared with `<` and sorted.
+- Every way in runs the check: JSON (`decode_json`, request bodies), forms, route paths and
+  queries, and database rows. A bad email in a form answers `400` with `field: "email"`; a
+  path whose id fails the check is a `404`. So a handler never sees an `Email` that is not
+  one.
+- In JSON, OpenAPI and the database, a new type is its base (`"a@b.c"`, `{"type":
+  "string"}`, a text column). Pass `e.value` as a query parameter.
+
 ---
 
 ## 10. Errors: declared, explicit, never silent

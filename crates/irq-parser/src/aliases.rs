@@ -52,6 +52,11 @@ pub(crate) fn resolve(module: &mut Module, pairs: &[(String, String)]) -> Vec<(u
     for t in &mut module.tests {
         aliases.block(&mut t.body);
     }
+    for n in &mut module.newtypes {
+        if let Some(check) = &mut n.check {
+            aliases.expression(check, n.line);
+        }
+    }
     aliases.problems
 }
 

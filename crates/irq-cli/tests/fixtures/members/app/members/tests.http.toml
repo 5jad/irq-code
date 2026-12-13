@@ -1,0 +1,39 @@
+[[case]]
+name = "an email from JSON is checked and kept"
+request = { method = "POST", path = "/members", body = { email = "ali@example.iq" } }
+expect = { status = 200, body = { id = 1, email = "ali@example.iq" } }
+
+[[case]]
+name = "a bad email in JSON is refused"
+request = { method = "POST", path = "/members", body = { email = "no-at-sign" } }
+expect = { status = 400 }
+
+[[case]]
+name = "an email from a form"
+request = { method = "POST", path = "/members", content_type = "application/x-www-form-urlencoded", body = "email=sara%40example.iq" }
+expect = { status = 200, body = { id = 2, email = "sara@example.iq" } }
+
+[[case]]
+name = "a bad email in a form is refused"
+request = { method = "POST", path = "/members", content_type = "application/x-www-form-urlencoded", body = "email=a%40b%40c" }
+expect = { status = 400, body = { error = "InvalidData", field = "email" } }
+
+[[case]]
+name = "a member read back from the database"
+request = { method = "GET", path = "/members/2" }
+expect = { status = 200, body = { id = 2, email = "sara@example.iq" } }
+
+[[case]]
+name = "id 0 is not a member id"
+request = { method = "GET", path = "/members/0" }
+expect = { status = 404 }
+
+[[case]]
+name = "a query by email"
+request = { method = "GET", path = "/members?email=ali%40example.iq" }
+expect = { status = 200, body = [{ id = 1, email = "ali@example.iq" }] }
+
+[[case]]
+name = "a bad email in the query is refused"
+request = { method = "GET", path = "/members?email=nobody" }
+expect = { status = 400, body = { error = "InvalidData", field = "email" } }

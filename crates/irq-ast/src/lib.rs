@@ -9,10 +9,27 @@ pub struct Module {
     pub uses: Vec<Use>,
     pub structs: Vec<StructDef>,
     pub enums: Vec<EnumDef>,
+    /// `type Email = str`: distinct types over a scalar, with an optional check.
+    pub newtypes: Vec<NewtypeDef>,
     pub functions: Vec<Function>,
     /// `test "name"` blocks: checked with the module, never built into programs.
     pub tests: Vec<Test>,
 }
+
+/// `type Email = str` with an optional `  check: <bool expression over value>`:
+/// a type of its own over a scalar. `Email(text)` builds one (failing with
+/// `InvalidValue` when the check is false); `email.value` reads the scalar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewtypeDef {
+    pub name: String,
+    pub public: bool,
+    pub line: usize,
+    pub base: String,
+    pub check: Option<Expression>,
+}
+
+/// The error a failed newtype check reports.
+pub const NEWTYPE_ERROR: &str = "InvalidValue";
 
 /// `test "name"` with a `body:` that may call `assert(condition)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -200,6 +217,16 @@ pub struct Interface {
     pub functions: Vec<InterfaceFn>,
     pub structs: Vec<InterfaceStruct>,
     pub enums: Vec<InterfaceEnum>,
+    pub newtypes: Vec<InterfaceNewtype>,
+}
+
+/// A newtype as importers see it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InterfaceNewtype {
+    pub name: String,
+    pub base: String,
+    pub checked: bool,
+    pub public: bool,
 }
 
 /// `(field, type)` pairs in declaration order.
@@ -285,7 +312,10 @@ pub fn qualify_type(ty: &str, module: &Module) -> String {
             qualify_type(value, module)
         );
     }
-    if module.structs.iter().any(|s| s.name == ty) || module.enums.iter().any(|e| e.name == ty) {
+    if module.structs.iter().any(|s| s.name == ty)
+        || module.enums.iter().any(|e| e.name == ty)
+        || module.newtypes.iter().any(|n| n.name == ty)
+    {
         format!("{}.{ty}", module.name)
     } else {
         ty.to_owned()
@@ -328,6 +358,16 @@ pub fn interface(module: &Module) -> Interface {
                     .map(|p| (p.name.clone(), qualify_type(&p.ty, module)))
                     .collect(),
                 public: s.public,
+            })
+            .collect(),
+        newtypes: module
+            .newtypes
+            .iter()
+            .map(|n| InterfaceNewtype {
+                name: n.name.clone(),
+                base: n.base.clone(),
+                checked: n.check.is_some(),
+                public: n.public,
             })
             .collect(),
         enums: module

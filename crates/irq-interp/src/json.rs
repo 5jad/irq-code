@@ -377,6 +377,9 @@ impl<'m> Scope<'m> {
     }
 }
 
+/// The step budget of a newtype's check while decoding.
+const NEWTYPE_STEPS: u64 = 1_000_000;
+
 fn integer(text: &str, ty: &Type) -> Option<Value> {
     let n: i128 = text.parse().ok()?;
     let fits = match ty {
@@ -403,6 +406,7 @@ fn qualified(ty: &Type, module: &str) -> Type {
             Type::Struct(name(n), args.iter().map(|a| qualified(a, module)).collect())
         }
         Type::Enum(n) => Type::Enum(name(n)),
+        Type::Newtype(n, base) => Type::Newtype(name(n), base.clone()),
         Type::List(inner) => Type::List(Box::new(qualified(inner, module))),
         Type::Opt(inner) => Type::Opt(Box::new(qualified(inner, module))),
         Type::Map(k, v) => Type::Map(
@@ -482,6 +486,19 @@ fn from_json(json: &Json, ty: &Type, scope: &Scope, crumbs: &mut Vec<String>) ->
                 crate::map_put(&mut map, key, value);
             }
             Some(Value::Map(map))
+        }
+        (Type::Newtype(name, base), json) => {
+            let value = from_json(json, base, scope, crumbs)?;
+            // The constructor runs the type's `check:`; a failure is invalid data.
+            let (owner, local) = scope.of(name)?;
+            let index = owner
+                .modules
+                .iter()
+                .position(|m| m.name == owner.module.name)?;
+            match crate::call_in(owner.modules, index, local, vec![value], NEWTYPE_STEPS) {
+                crate::Outcome::Ok(value) => Some(value),
+                _ => None,
+            }
         }
         (Type::Struct(name, args), Json::Obj(entries)) => {
             // Type arguments are written in the caller's module; name them from there.

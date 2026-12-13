@@ -76,6 +76,21 @@ fn emit_handler(index: usize, route: &Route, out: &mut String) {
     } else {
         out.push_str("    let _ = bearer;\n");
     }
+    // A field of a newtype is read as its base, then built by its constructor.
+    let read = |raw: &str, ty: &str, on_error: &str| -> String {
+        match route.newtype(ty) {
+            None => parse_scalar(raw, ty, on_error),
+            Some(n) => {
+                let base = parse_scalar(raw, &n.base, on_error);
+                let built = function_path(&n.feature, &n.name);
+                if n.checked {
+                    format!("match {built}({base}) {{ Ok(Ok(v)) => v, _ => {on_error} }}")
+                } else {
+                    format!("match {built}({base}) {{ Ok(v) => v, Err(_) => {on_error} }}")
+                }
+            }
+        }
+    };
     let mut args = Vec::new();
     for (name, input) in &route.inputs {
         match input {
@@ -90,7 +105,7 @@ fn emit_handler(index: usize, route: &Route, out: &mut String) {
                     let at = params.iter().position(|p| p == field).unwrap_or(0);
                     values.push(format!(
                         "__irq_{field}: {}",
-                        parse_scalar(
+                        read(
                             &format!("params[{at}]"),
                             ty,
                             "return __RtResponse::error(404, \"NotFound\", None)"
@@ -125,11 +140,11 @@ fn emit_handler(index: usize, route: &Route, out: &mut String) {
                     let value = match irq_ast::opt_element(ty) {
                         Some(inner) => format!(
                             "match {lookup} {{ Some(raw) => Some({}), None => None }}",
-                            parse_scalar("raw", inner, &bad)
+                            read("raw", inner, &bad)
                         ),
                         None => format!(
                             "match {lookup} {{ Some(raw) => {}, None => {bad} }}",
-                            parse_scalar("raw", ty, &bad)
+                            read("raw", ty, &bad)
                         ),
                     };
                     values.push(format!("__irq_{field}: {value}"));
@@ -146,7 +161,7 @@ fn emit_handler(index: usize, route: &Route, out: &mut String) {
             Input::Payload(fields) => {
                 let path = struct_path(f, &format!("{prefix}_Payload"));
                 // An HTML form, with the rules of `dev::form_payload`.
-                let form = if crate::dev::form_fields(fields) {
+                let form = if crate::dev::form_fields(fields, &route.newtype_names()) {
                     let known: Vec<String> = fields.iter().map(|(n, _)| format!("\"{n}\"")).collect();
                     let mut values = Vec::new();
                     for (field, ty) in fields {
@@ -171,14 +186,14 @@ fn emit_handler(index: usize, route: &Route, out: &mut String) {
                             ),
                             Some(inner) => format!(
                                 "match {lookup} {{ None => None, Some(raw) if raw.is_empty() => None, Some(raw) => Some({}) }}",
-                                if inner == "bool" { flag("raw") } else { parse_scalar("raw", inner, &bad) }
+                                if inner == "bool" { flag("raw") } else { read("raw", inner, &bad) }
                             ),
                             None if ty == "bool" => {
                                 format!("match {lookup} {{ None => false, Some(raw) => {} }}", flag("raw"))
                             }
                             None => format!(
                                 "match {lookup} {{ Some(raw) => {}, None => {bad} }}",
-                                parse_scalar("raw", ty, &bad)
+                                read("raw", ty, &bad)
                             ),
                         };
                         values.push(format!("__irq_{field}: {value}"));

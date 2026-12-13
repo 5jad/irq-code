@@ -57,6 +57,7 @@ impl<'m> Schemas<'m> {
                 "{{\"type\":\"object\",\"additionalProperties\":{}}}",
                 self.of(module, value)
             ),
+            Type::Newtype(_, base) => self.of(module, base),
             Type::Struct(name, args) if !args.is_empty() => {
                 match self.generic_component(module, name, args) {
                     Some(component) => {
@@ -324,7 +325,10 @@ pub fn openapi_json(app: &WebApp, modules: &[Module]) -> String {
                     // files comes only as a form with files.
                     let files = matches!(input, Input::Payload(d) if crate::dev::takes_files(d));
                     let form = match input {
-                        Input::Payload(declared) if crate::dev::form_fields(declared) && !files => {
+                        Input::Payload(declared)
+                            if crate::dev::form_fields(declared, &route.newtype_names())
+                                && !files =>
+                        {
                             format!(
                                 ",\"application/x-www-form-urlencoded\":{{\"schema\":{schema}}}"
                             )

@@ -5,7 +5,9 @@
 ```ebnf
 module        = "mod", SP, identifier, NL, { "use", SP, identifier, [ SP, "as", SP, identifier ], NL }, item, { NL, item } ;
                 (* `use m as a`: the module is written `a.` in this file, and only so *)
-item          = function | struct_decl | enum_decl | test_decl ;
+item          = function | struct_decl | enum_decl | type_decl | test_decl ;
+type_decl     = [ "pub", SP ], "type", SP, identifier, SP, "=", SP, newtype_base, [ NL, "  check:", SP, expression ] ;
+newtype_base  = "i32" | "i64" | "u32" | "u64" | "bool" | "str" | "dec" ;
 test_decl     = "test", SP, string, NL, [ indent(2), "db: fresh", NL ], indent(2), "body:", NL, block(4) ;   (* assert(...) only here *)
 struct_decl   = [ "pub", SP ], "struct", SP, identifier, [ struct_params ], NL, field, { NL, field } ;
 struct_params = "<", type_param_name, { ",", SP, type_param_name }, ">" ;   (* `struct Page<T>`: no constraints; each used by a field *)

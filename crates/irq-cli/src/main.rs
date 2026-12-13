@@ -836,6 +836,7 @@ fn interpret(module: &irq_hir::Module, function: &str, args: &[String]) -> ExitC
             irq_hir::Type::List(_)
             | irq_hir::Type::Struct(..)
             | irq_hir::Type::Enum(_)
+            | irq_hir::Type::Newtype(..)
             | irq_hir::Type::Opt(_)
             | irq_hir::Type::Map(..) => {
                 match irq_interp::decode_json(raw, ty, std::slice::from_ref(module), 0) {

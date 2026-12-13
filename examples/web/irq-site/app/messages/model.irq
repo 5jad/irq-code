@@ -1,15 +1,21 @@
+use shared
+
+# A message's number in the database: not any `i64`.
+pub type MessageId = i64
+  check: value > 0
+
 # A message sent with the contact form.
 pub struct Message
-  id: i64
+  id: MessageId
   name: str
-  email: str
+  email: shared.Email
   phone: opt<str>
   text: str
   handled: bool
 
 pub struct Draft
   name: str
-  email: str
+  email: shared.Email
   phone: opt<str>
   text: str
 
@@ -21,18 +27,19 @@ pub fn draft(name: str, email: str, phone: opt<str>, text: str) -> Draft | err(I
   body:
     if len(name) == 0 or len(name) > 100:
       return err(InvalidName)
-    let parts: list<str> = split(email, "@")
-    if len(parts) != 2 or len(email) > 254 or len(email) < 3:
-      return err(InvalidEmail)
     match phone:
       some(p):
         if len(p) > 30:
           return err(InvalidPhone)
       none:
-        let nothing: bool = true
+        pass
     if len(text) == 0 or len(text) > 5000:
       return err(InvalidText)
-    return ok(Draft(name: name, email: email, phone: phone, text: text))
+    match shared.Email(email):
+      ok(address):
+        return ok(Draft(name: name, email: address, phone: phone, text: text))
+      err(e):
+        return err(InvalidEmail)
 
 # The first field the form got wrong (`name`, `email`, `phone`, `message`),
 # or "" when every field is right.
@@ -44,9 +51,11 @@ pub fn wrong_field(name: str, email: str, phone: opt<str>, text: str) -> str
       err(e):
         if len(name) == 0 or len(name) > 100:
           return "name"
-        let parts: list<str> = split(email, "@")
-        if len(parts) != 2 or len(email) > 254 or len(email) < 3:
-          return "email"
+        match shared.Email(email):
+          ok(address):
+            pass
+          err(problem):
+            return "email"
         if len(text) == 0 or len(text) > 5000:
           return "message"
         return "phone"

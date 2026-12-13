@@ -1,7 +1,7 @@
 use messages
 
 pub struct Path
-  id: i64
+  id: messages.MessageId
 
 # POST /admin/messages/:id/done: the message is answered.
 pub fn post(path: Path, db: Db) -> Redirect | err(NotFound, DbError)

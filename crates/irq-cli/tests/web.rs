@@ -3067,3 +3067,73 @@ fn decimals_travel_through_forms_queries_and_the_database() {
     drop(server);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// New types (`type Email = str` with a `check:`) in a payload, a form, a
+/// query, a path and database rows: the constructor runs on every way in, in
+/// the dev server (tests.http.toml) and in the built server alike.
+#[test]
+fn new_types_are_checked_on_every_way_in() {
+    let app = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/members");
+    let dir = temp_dir("members");
+    let copy = dir.join("app");
+    copy_tree(&app, &copy);
+    let (ok, report) = json_of(&["web", "test", copy.to_str().unwrap()]);
+    assert!(ok, "{report}");
+    assert_eq!(report["passed"], 8, "{report}");
+    let binary = dir.join(format!("members{}", std::env::consts::EXE_SUFFIX));
+    let built = irq()
+        .args(["web", "build"])
+        .arg(&copy)
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&built.stdout),
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let mut command = Command::new(&binary);
+    command
+        .args(["--port", "0", "--db"])
+        .arg(dir.join("built.db"));
+    let server = launch(command);
+    let p = server.port;
+    let (status, body) = request(p, "POST", "/members", Some(r#"{"email":"ali@example.iq"}"#));
+    assert_eq!(
+        (status, body),
+        (200, serde_json::json!({"id": 1, "email": "ali@example.iq"}))
+    );
+    let (status, _) = request(p, "POST", "/members", Some(r#"{"email":"no-at-sign"}"#));
+    assert_eq!(status, 400);
+    let form = "email=a%40b%40c";
+    let text = format!(
+        "POST /members HTTP/1.1\r\nHost: x\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{form}",
+        form.len()
+    );
+    let (status, _, body) = raw(p, text.as_bytes());
+    assert_eq!(status, 400, "{body}");
+    assert!(body.contains("\"field\":\"email\""), "{body}");
+    let (status, body) = request(p, "GET", "/members/1", None);
+    assert_eq!(
+        (status, body),
+        (200, serde_json::json!({"id": 1, "email": "ali@example.iq"}))
+    );
+    let (status, _) = request(p, "GET", "/members/0", None);
+    assert_eq!(status, 404);
+    let (status, body) = request(p, "GET", "/members?email=ali%40example.iq", None);
+    assert_eq!(
+        (status, body),
+        (
+            200,
+            serde_json::json!([{"id": 1, "email": "ali@example.iq"}])
+        )
+    );
+    let (status, body) = request(p, "GET", "/members?email=nobody", None);
+    assert_eq!(
+        (status, body["field"].clone()),
+        (400, serde_json::json!("email"))
+    );
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}

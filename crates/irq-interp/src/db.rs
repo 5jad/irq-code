@@ -108,6 +108,16 @@ fn column(modules: &[Module], module: &Module, value: &DbValue, ty: &Type) -> Op
         (Type::Str, DbValue::Text(s)) => Value::Str(s.clone()),
         (Type::Dec, DbValue::Text(s)) => Value::Dec(crate::dec::__rt_dec_parse(s)?),
         (Type::Dec, DbValue::Int(n)) => Value::Dec(crate::dec::__rt_dec_from_int(i128::from(*n))),
+        // A newtype column runs the type's `check:`, as decoding JSON does.
+        (Type::Newtype(name, base), v) => {
+            let value = column(modules, module, v, base)?;
+            let (owner, local) = resolve(modules, module, name)?;
+            let index = modules.iter().position(|m| m.name == owner.name)?;
+            match crate::call_in(modules, index, local, vec![value], 1_000_000) {
+                crate::Outcome::Ok(value) => value,
+                _ => return None,
+            }
+        }
         (Type::Struct(name, _), v) if is_typed_id(modules, module, name) => {
             let (owner, fields) = fields_of(modules, module, name)?;
             let (field, field_ty) = &fields[0];

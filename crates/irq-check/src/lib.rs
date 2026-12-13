@@ -58,6 +58,8 @@ pub struct Ctx {
     pub structs: HashMap<String, Vec<(String, String)>>,
     /// Type parameters of generic structs (`Page` -> `["T"]`); plain structs are absent.
     pub struct_params: HashMap<String, Vec<String>>,
+    /// Newtypes (`Email` -> `str`), imported public ones under qualified names.
+    pub newtypes: HashMap<String, String>,
     /// Enum type -> variants in declaration order, each with its payload struct
     /// type (`Shape::Circle`, registered in `structs`) or `None` without fields.
     pub enums: HashMap<String, Vec<(String, Option<String>)>>,
@@ -205,6 +207,34 @@ fn check_module(module: &Module, imports: &[Interface]) -> Result<(), Vec<CheckE
             )
         })
         .collect();
+    let mut newtypes: HashMap<String, String> = HashMap::new();
+    for n in &module.newtypes {
+        let signature = Signature {
+            type_params: Vec::new(),
+            bounds: Vec::new(),
+            params: vec![n.base.clone()],
+            ret: n.name.clone(),
+            errors: if n.check.is_some() {
+                vec![irq_ast::NEWTYPE_ERROR.to_owned()]
+            } else {
+                Vec::new()
+            },
+            reads: Vec::new(),
+            writes: Vec::new(),
+        };
+        if sigs.insert(n.name.clone(), signature).is_some() || newtypes.contains_key(&n.name) {
+            errors.push(module_error(
+                module,
+                n.line,
+                codes::TYPE_DUPLICATE_FUNCTION,
+                format!(
+                    "`{}` is already a function or a type; choose another name",
+                    n.name
+                ),
+            ));
+        }
+        newtypes.insert(n.name.clone(), n.base.clone());
+    }
     let mut struct_params: HashMap<String, Vec<String>> = module
         .structs
         .iter()
@@ -305,6 +335,32 @@ fn check_module(module: &Module, imports: &[Interface]) -> Result<(), Vec<CheckE
             }
             enums.insert(qualified, list);
         }
+        for item in &iface.newtypes {
+            let qualified = format!("{}.{}", iface.module, item.name);
+            if !item.public {
+                private.insert(qualified);
+                continue;
+            }
+            newtypes.insert(qualified.clone(), item.base.clone());
+            if uses.contains(&iface.module) {
+                sigs.insert(
+                    qualified.clone(),
+                    Signature {
+                        type_params: Vec::new(),
+                        bounds: Vec::new(),
+                        params: vec![item.base.clone()],
+                        ret: qualified,
+                        errors: if item.checked {
+                            vec![irq_ast::NEWTYPE_ERROR.to_owned()]
+                        } else {
+                            Vec::new()
+                        },
+                        reads: Vec::new(),
+                        writes: Vec::new(),
+                    },
+                );
+            }
+        }
         if !uses.contains(&iface.module) {
             continue;
         }
@@ -333,6 +389,7 @@ fn check_module(module: &Module, imports: &[Interface]) -> Result<(), Vec<CheckE
         sigs,
         structs,
         struct_params,
+        newtypes,
         enums,
         variants,
         uses,
@@ -346,6 +403,7 @@ fn check_module(module: &Module, imports: &[Interface]) -> Result<(), Vec<CheckE
     };
     check_structs(module, &mut ctx, &mut errors);
     check_enums(module, &ctx, &mut errors);
+    check_newtypes(module, &mut ctx, &mut errors);
     for f in &module.functions {
         ctx.type_params.clear();
         if let Err(message) = check_type_params(f, &ctx) {
@@ -609,7 +667,14 @@ fn bound_of<'c>(ty: &str, ctx: &'c Ctx) -> Option<&'c str> {
 
 /// Values that `<`, `sort`, `min`/`max` and a `sort_by` key can order.
 fn ordered_type(ty: &str, ctx: &Ctx) -> bool {
-    integer_type(ty) || ty == "str" || ty == "dec" || bound_of(ty, ctx).is_some()
+    integer_type(ty)
+        || ty == "str"
+        || ty == "dec"
+        || bound_of(ty, ctx).is_some()
+        || ctx
+            .newtypes
+            .get(ty)
+            .is_some_and(|base| base != "bool" && ordered_type(base, ctx))
 }
 
 /// Values that `sum` can add.
@@ -678,10 +743,55 @@ fn nameable_struct(ty: &str, ctx: &Ctx) -> bool {
                 .is_none_or(|(module, _)| ctx.uses.contains(module));
     }
     ((ctx.structs.contains_key(ty) && !ty.contains("::") && !ctx.struct_params.contains_key(ty))
-        || ctx.enums.contains_key(ty))
+        || ctx.enums.contains_key(ty)
+        || ctx.newtypes.contains_key(ty))
         && ty
             .split_once('.')
             .is_none_or(|(module, _)| ctx.uses.contains(module))
+}
+
+/// A newtype's base is a non-unit scalar; its name is new; its check is a pure
+/// `bool` condition on `value`.
+fn check_newtypes(module: &Module, ctx: &mut Ctx, errors: &mut Vec<CheckError>) {
+    for n in &module.newtypes {
+        let problem =
+            |message: String| module_error(module, n.line, codes::TYPE_UNSUPPORTED, message);
+        if !matches!(
+            n.base.as_str(),
+            "i32" | "i64" | "u32" | "u64" | "str" | "dec" | "bool"
+        ) {
+            errors.push(problem(format!(
+                "`type {} = {}`: a new type stands for `str`, `i32`, `i64`, `u32`, `u64`, `dec` or `bool`; for more fields write a `struct`",
+                n.name, n.base
+            )));
+            continue;
+        }
+        if ctx.structs.contains_key(&n.name)
+            || ctx.enums.contains_key(&n.name)
+            || scalar_type(&n.name)
+            || irq_ast::is_capability(&n.name)
+            || is_builtin(&n.name)
+        {
+            errors.push(problem(format!(
+                "`{}` is already a type or a built-in; choose another name",
+                n.name
+            )));
+        }
+        let Some(check) = &n.check else { continue };
+        let mut env: Env = HashMap::new();
+        env.insert("value".into(), (n.base.clone(), false));
+        ctx.reads.clear();
+        ctx.writes.clear();
+        ctx.errors.clear();
+        match infer(check, &env, ctx) {
+            Ok(t) if t == "bool" => {}
+            Ok(t) => errors.push(problem(format!(
+                "the `check:` of `{}` must be a bool condition on `value`, found `{t}`",
+                n.name
+            ))),
+            Err(e) => errors.push(problem(format!("in the `check:` of `{}`: {e}", n.name))),
+        }
+    }
 }
 
 /// `Page(items: xs, total: 3)`: the type arguments come from the field values
@@ -872,9 +982,18 @@ fn check_public_signatures(module: &Module, errors: &mut Vec<CheckError>) {
                 .filter(|e| !e.public)
                 .map(|e| e.name.as_str()),
         )
+        .chain(
+            module
+                .newtypes
+                .iter()
+                .filter(|n| !n.public)
+                .map(|n| n.name.as_str()),
+        )
         .collect();
     let kind = |name: &str| {
-        if module.enums.iter().any(|e| e.name == name) {
+        if module.newtypes.iter().any(|n| n.name == name) {
+            "type"
+        } else if module.enums.iter().any(|e| e.name == name) {
             "enum"
         } else {
             "struct"
@@ -1250,10 +1369,31 @@ fn check_enums(module: &Module, ctx: &Ctx, errors: &mut Vec<CheckError>) {
     }
 }
 
+/// The newtype whose `value` the path `base.path...` reaches into, if any.
+fn newtype_in_path(base: &str, path: &[String], ctx: &Ctx) -> Option<String> {
+    let mut ty = base.to_owned();
+    for field in path {
+        if ctx.newtypes.contains_key(&ty) {
+            return Some(ty);
+        }
+        ty = field_path_type(&ty, std::slice::from_ref(field), ctx).ok()?;
+    }
+    None
+}
+
 /// The type of `base.path[0].path[1]...`.
 fn field_path_type(base: &str, path: &[String], ctx: &Ctx) -> Result<String, String> {
     let mut ty = base.to_owned();
     for field in path {
+        if let Some(base) = ctx.newtypes.get(&ty) {
+            if field != "value" {
+                return Err(format!(
+                    "`{ty}` has one field, `value` (its `{base}`); found `.{field}`"
+                ));
+            }
+            ty = base.clone();
+            continue;
+        }
         let fields = struct_fields(&ty, ctx).ok_or_else(|| {
             if ctx.enums.contains_key(&ty) {
                 format!("`{ty}` is an enum; use `match` to reach the fields of its variants")
@@ -1455,6 +1595,16 @@ fn check_statement(
                 )),
                 Some((base, true)) => match field_path_type(base, path, ctx) {
                     Err(e) => errors.push(expr_err(f, e)),
+                    // `x.email.value = ...` would skip the type's `check:`.
+                    Ok(_) if newtype_in_path(base, path, ctx).is_some() => errors.push(err(
+                        codes::TYPE_IMMUTABLE,
+                        f,
+                        format!(
+                            "the value of a `{}` cannot be changed in place; build a new one with `{}(...)`",
+                            newtype_in_path(base, path, ctx).unwrap_or_default(),
+                            newtype_in_path(base, path, ctx).unwrap_or_default()
+                        ),
+                    )),
                     Ok(expected) => match infer_expected(value, &expected, env, ctx) {
                         Ok(actual) if actual == expected => {}
                         Ok(actual) => errors.push(err(
@@ -3409,6 +3559,7 @@ fn unit_variant(name: &str, ctx: &Ctx) -> Option<Result<String, String>> {
 fn db_column_type(ty: &str, ctx: &Ctx) -> bool {
     let plain = |t: &str| {
         (scalar_type(t) && t != "()")
+            || ctx.newtypes.contains_key(t)
             || (nameable_struct(t, ctx)
                 && ctx
                     .structs

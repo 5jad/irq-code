@@ -92,6 +92,11 @@ pub(crate) fn resolve(module: &mut Module, names: &[String]) -> Vec<(usize, Stri
     for t in &mut module.tests {
         r.block(&mut t.body, &mut problems);
     }
+    for n in &mut module.newtypes {
+        if let Some(check) = &mut n.check {
+            r.expression(check);
+        }
+    }
     problems
 }
 

@@ -1,0 +1,10 @@
+pub struct Path
+  id: MemberId
+
+# GET /members/:id
+pub fn get(path: Path, db: Db) -> Member | err(NotFound, DbError)
+  auth: none
+  reads: db
+  body:
+    let m: Member = try find(db, path.id)
+    return ok(m)

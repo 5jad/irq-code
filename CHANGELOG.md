@@ -5,6 +5,13 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **New types.** `type Email = str` (over an integer type, `bool`, `str` or `dec`) makes a
+  type that never mixes with its base; an optional `check:` line makes the constructor
+  `Email(text)` return `Email | err(InvalidValue)`. Read it with `.value`. JSON, forms,
+  route paths and queries, and database rows all run the check, in the interpreter and in
+  the built server. The company site uses `shared.Email` and `messages.MessageId`
+  ([guide](docs/guide.md#new-types-type-email--str)).
+
 - **Generic structs.** `struct Page<T>` declares a struct with type parameters; it is named
   with its types (`Page<Order>`, `shop.Page<Order>`), built with `Page(items: xs, ...)` (the
   fields or the expected type decide `T`), and its fields have the argument in place of `T`.

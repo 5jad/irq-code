@@ -789,6 +789,8 @@ impl<'m, 'h> Machine<'m, 'h> {
             } => self.expr(value, env)?,
             ExpressionKind::Convert { .. } => unreachable!("fallible conversion under try/match"),
             ExpressionKind::Lambda { .. } => unreachable!("a closure is run by its built-in"),
+            // A newtype is its base value at run time; the constructor checked it.
+            ExpressionKind::Wrap(value) | ExpressionKind::Unwrap(value) => self.expr(value, env)?,
             ExpressionKind::Intrinsic {
                 name,
                 args,

@@ -1,3 +1,5 @@
+use shared
+
 # Accounts own the `accounts` table. The first account is the admin, and it is
 # the only one: once it exists, registering is closed.
 
@@ -9,7 +11,7 @@ struct Login
 struct Found
   id: i64
 
-pub fn register(db: Db, address: Email, password: str) -> Account | err(RegistrationClosed, EmailTaken, WeakPassword, DbError)
+pub fn register(db: Db, address: shared.Email, password: str) -> Account | err(RegistrationClosed, EmailTaken, WeakPassword, DbError)
   reads: db
   writes: db
   body:
@@ -22,10 +24,10 @@ pub fn register(db: Db, address: Email, password: str) -> Account | err(Registra
     if taken != none:
       return err(EmailTaken)
     let id: i64 = try insert(db, "INSERT INTO accounts (email, password_hash, admin) VALUES (?, ?, ?)", [address, hash_password(password), true])
-    return ok(Account(id: id, email: address.value))
+    return ok(Account(id: id, email: address))
 
 # An unknown email and a wrong password give the same error.
-pub fn login(db: Db, address: Email, password: str) -> Session | err(WrongPassword, DbError)
+pub fn login(db: Db, address: shared.Email, password: str) -> Session | err(WrongPassword, DbError)
   reads: db
   writes: db
   body:

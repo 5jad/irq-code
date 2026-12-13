@@ -5,13 +5,18 @@ pub fn add(secrets: Secrets, mail: Mail, db: Db, d: Draft) -> Message | err(Inva
   reads: secrets
   writes: db, mail
   body:
-    let id: i64 = try insert(db, "INSERT INTO messages (name, email, phone, text) VALUES (?, ?, ?, ?)", [d.name, d.email, d.phone, d.text])
+    let id: i64 = try insert(db, "INSERT INTO messages (name, email, phone, text) VALUES (?, ?, ?, ?)", [d.name, d.email.value, d.phone, d.text])
     match read_secret(secrets, "CONTACT_INBOX"):
       some(inbox):
-        try send_mail(mail, inbox, "رسالة جديدة من الموقع: " + d.name, "من: " + d.name + " <" + d.email + ">\n\n" + d.text)
+        try send_mail(mail, inbox, "رسالة جديدة من الموقع: " + d.name, "من: " + d.name + " <" + d.email.value + ">\n\n" + d.text)
       none:
         let kept: bool = true
-    return ok(Message(id: id, name: d.name, email: d.email, phone: d.phone, text: d.text, handled: false))
+    # The database hands out ids from 1, so this always holds.
+    match MessageId(id):
+      ok(kept_id):
+        return ok(Message(id: kept_id, name: d.name, email: d.email, phone: d.phone, text: d.text, handled: false))
+      err(e):
+        return err(DbError)
 
 # Newest first.
 pub fn all(db: Db) -> list<Message> | err(DbError)
@@ -20,7 +25,7 @@ pub fn all(db: Db) -> list<Message> | err(DbError)
     let found: list<Message> = try query(db, "SELECT id, name, email, phone, text, handled FROM messages ORDER BY id DESC", [])
     return ok(found)
 
-pub fn mark_handled(db: Db, id: i64) -> () | err(NotFound, DbError)
+pub fn mark_handled(db: Db, id: MessageId) -> () | err(NotFound, DbError)
   writes: db
   body:
     let changed: u64 = try execute(db, "UPDATE messages SET handled = 1 WHERE id = ?", [id])
@@ -52,22 +57,29 @@ pub fn digest(secrets: Secrets, mail: Mail, db: Db) -> () | err(NotFound, Invali
 test "a message is kept, and counted until it is handled"
   db: fresh
   body:
-    let d: Draft = Draft(name: "Ali", email: "ali@example.iq", phone: none, text: "مرحبا")
-    match insert_for_test(db, d):
-      ok(id):
-        match waiting(db):
-          ok(n):
-            assert(n == 1)
-          err(e):
-            assert(false)
-        match mark_handled(db, id):
-          ok(done):
-            assert(true)
-          err(e):
-            assert(false)
-        match waiting(db):
-          ok(n):
-            assert(n == 0)
+    match draft("Ali", "ali@example.iq", none, "مرحبا"):
+      ok(d):
+        match insert_for_test(db, d):
+          ok(id):
+            match waiting(db):
+              ok(n):
+                assert(n == 1)
+              err(e):
+                assert(false)
+            match MessageId(id):
+              ok(kept_id):
+                match mark_handled(db, kept_id):
+                  ok(done):
+                    assert(true)
+                  err(e):
+                    assert(false)
+              err(e):
+                assert(false)
+            match waiting(db):
+              ok(n):
+                assert(n == 0)
+              err(e):
+                assert(false)
           err(e):
             assert(false)
       err(e):
@@ -76,5 +88,5 @@ test "a message is kept, and counted until it is handled"
 fn insert_for_test(db: Db, d: Draft) -> i64 | err(DbError)
   writes: db
   body:
-    let id: i64 = try insert(db, "INSERT INTO messages (name, email, phone, text) VALUES (?, ?, ?, ?)", [d.name, d.email, d.phone, d.text])
+    let id: i64 = try insert(db, "INSERT INTO messages (name, email, phone, text) VALUES (?, ?, ?, ?)", [d.name, d.email.value, d.phone, d.text])
     return ok(id)

@@ -67,6 +67,11 @@ request = { method = "POST", path = "/admin/messages/9/done", token = "{admin}" 
 expect = { status = 404, body = { error = "NotFound" } }
 
 [[case]]
+name = "a message id is checked before the handler runs (no id 0)"
+request = { method = "POST", path = "/admin/messages/0/done", token = "{admin}" }
+expect = { status = 404, body = { error = "NotFound" } }
+
+[[case]]
 name = "nobody else can mark messages"
 request = { method = "POST", path = "/admin/messages/1/done" }
 expect = { status = 401 }

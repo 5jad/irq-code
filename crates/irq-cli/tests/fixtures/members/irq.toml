@@ -1,0 +1,5 @@
+[package]
+name = "members"
+
+[database]
+path = "data/members.db"

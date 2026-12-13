@@ -712,6 +712,35 @@ fn emit_generic_struct_json(
     .unwrap();
 }
 
+/// A newtype: a Rust tuple struct over its base. Decoding JSON or a database
+/// column goes through the constructor `__irq_<Name>`, which runs the `check:`.
+fn emit_newtype(def: &irq_hir::NewtypeDef, db: bool, out: &mut String) {
+    let path = newtype_path(&def.name);
+    let base = rust_type(&def.base);
+    let build = if def.checked {
+        format!(
+            "match __irq_{}(inner) {{ Ok(Ok(x)) => Some(x), _ => None }}",
+            def.name
+        )
+    } else {
+        format!("__irq_{}(inner).ok()", def.name)
+    };
+    writeln!(
+        out,
+        "#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]\n#[allow(non_camel_case_types)]\npub struct {path}(pub {base});\n\
+         impl IrqJson for {path} {{\n    fn irq_json(&self, out: &mut String) {{ self.0.irq_json(out) }}\n    fn irq_from_json(v: &IrqJsonValue) -> Option<Self> {{ let inner = <{base} as IrqJson>::irq_from_json(v)?; {build} }}\n}}\n"
+    )
+    .unwrap();
+    if db {
+        writeln!(
+            out,
+            "impl IrqDbColumn for {path} {{\n    fn irq_from_db(v: &IrqDbValue) -> Option<Self> {{ let inner = <{base} as IrqDbColumn>::irq_from_db(v)?; {build} }}\n    fn irq_to_db(&self) -> Option<IrqDbValue> {{ self.0.irq_to_db() }}\n}}\n\
+             impl IrqDbRow for {path} {{ fn irq_from_row(_c: &[String], v: &[IrqDbValue]) -> Option<Self> {{ if v.len() != 1 {{ return None; }} <Self as IrqDbColumn>::irq_from_db(&v[0]) }} }}\n"
+        )
+        .unwrap();
+    }
+}
+
 /// `IrqJson` for an enum: `"V"` for a variant without fields, `{"V":{...}}` otherwise.
 fn emit_enum_json(def: &irq_hir::EnumDef, out: &mut String) {
     let path = enum_path(&def.name);
@@ -941,6 +970,7 @@ fn db_column(ty: &Type, module: &str, ids: &BTreeSet<String>) -> bool {
         Type::Opt(inner) => db_column(inner, module, ids) && !matches!(**inner, Type::Opt(_)),
         Type::Struct(name, _) if name.contains('.') => ids.contains(name),
         Type::Struct(name, _) => ids.contains(&format!("{module}.{name}")),
+        Type::Newtype(_, base) => db_scalar(base),
         other => db_scalar(other),
     }
 }
@@ -996,6 +1026,9 @@ impl IrqDbRow for {path} {{
 }
 
 fn emit_items(module: &Module, db: &DbIds, out: &mut String) -> Result<(), CodegenError> {
+    for def in &module.newtypes {
+        emit_newtype(def, db.is_some(), out);
+    }
     for def in &module.structs {
         let fields: Vec<String> = def
             .fields
@@ -1231,6 +1264,14 @@ fn runner(
             )
             .unwrap();
         }
+        for def in &module.newtypes {
+            writeln!(
+                out,
+                "impl __RtJson for {path}__irqn_{} {{ fn json(&self) -> String {{ __RtJson::json(&self.0) }} }}",
+                def.name
+            )
+            .unwrap();
+        }
         // Enums: a variant without fields is `"Name"`, one with fields `{"Name":{...}}`.
         for def in &module.enums {
             let mut arms = Vec::new();
@@ -1326,7 +1367,12 @@ fn runner(
             ),
             // Lists, structs, enums, maps and `opt` come as JSON, read like
             // `decode_json` (`'[1, 2]'`, `'{"x": 1}'`, `null`).
-            Type::List(_) | Type::Struct(..) | Type::Enum(_) | Type::Opt(_) | Type::Map(..) => {
+            Type::List(_)
+            | Type::Struct(..)
+            | Type::Enum(_)
+            | Type::Newtype(..)
+            | Type::Opt(_)
+            | Type::Map(..) => {
                 format!(
                     "__rt_json_decode::<{}>(&args[{at}]).unwrap_or_else(|_| __rt_usage(\"argument `{name}` must be JSON of its type, as `decode_json` reads it\"))",
                     rust_type(ty)
@@ -1386,6 +1432,14 @@ fn fn_path(callee: &str) -> String {
 
 /// Rust path of an IRQ struct, `S` or `module.S`; a variant payload `E::V`
 /// becomes the struct `__irqs_E__V`.
+/// Rust path of an IRQ newtype, `Email` or `module.Email`.
+fn newtype_path(name: &str) -> String {
+    match name.split_once('.') {
+        Some((module, name)) => format!("super::__irqm_{module}::__irqn_{name}"),
+        None => format!("__irqn_{name}"),
+    }
+}
+
 fn struct_path(name: &str) -> String {
     match name.split_once('.') {
         Some((module, name)) => format!(
@@ -1866,6 +1920,16 @@ fn emit_expr(expr: &Expression) -> Result<String, CodegenError> {
                 .collect::<Result<Vec<_>, CodegenError>>()?;
             Ok(format!("{} {{ {} }}", struct_path(name), fields.join(", ")))
         }
+        ExpressionKind::Wrap(value) => {
+            let Type::Newtype(name, _) = &expr.ty else {
+                unreachable!("a wrap builds a newtype")
+            };
+            Ok(format!("{}({})", newtype_path(name), emit_expr(value)?))
+        }
+        ExpressionKind::Unwrap(value) => Ok(match &value.kind {
+            ExpressionKind::Local(name) => format!("__irq_{name}.0.clone()"),
+            _ => format!("({}).0.clone()", emit_expr(value)?),
+        }),
         ExpressionKind::Field { value, field } => Ok(match &value.kind {
             // Read the field without cloning the whole struct.
             ExpressionKind::Local(name) => format!("__irq_{name}.__irq_{field}.clone()"),
@@ -2044,7 +2108,9 @@ fn irq_type(ty: &Type) -> String {
             let args: Vec<String> = args.iter().map(irq_type).collect();
             format!("{name}<{}>", args.join(", "))
         }
-        Type::Struct(name, _) | Type::Enum(name) | Type::Param(name) => name.clone(),
+        Type::Struct(name, _) | Type::Enum(name) | Type::Param(name) | Type::Newtype(name, _) => {
+            name.clone()
+        }
         Type::Opt(inner) => format!("opt<{}>", irq_type(inner)),
         Type::Map(key, value) => format!("map<{}, {}>", irq_type(key), irq_type(value)),
         Type::Dir => "Dir".into(),
@@ -2074,6 +2140,7 @@ fn rust_type(ty: &Type) -> String {
             format!("{}<{}>", struct_path(name), args.join(", "))
         }
         Type::Struct(name, _) => struct_path(name),
+        Type::Newtype(name, _) => newtype_path(name),
         Type::Enum(name) => enum_path(name),
         Type::Opt(inner) => format!("Option<{}>", rust_type(inner)),
         Type::Cap(cap) => format!("Irq{cap}"),

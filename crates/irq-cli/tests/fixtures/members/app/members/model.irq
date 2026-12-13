@@ -1,0 +1,9 @@
+pub type Email = str
+  check: len(value) <= 254 and len(split(value, "@")) == 2
+
+pub type MemberId = i64
+  check: value > 0
+
+pub struct Member
+  id: MemberId
+  email: Email

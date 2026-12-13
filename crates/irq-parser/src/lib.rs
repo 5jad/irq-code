@@ -1202,6 +1202,8 @@ mod differential {
                 || l.starts_with("const ")
                 || l.starts_with("pub const ")
                 || l.starts_with("pub enum ")
+                || l.starts_with("type ")
+                || l.starts_with("pub type ")
                 || l.contains("opt<")
                 || l.contains("map<")
                 || l.contains('{')

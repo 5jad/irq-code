@@ -1,0 +1,23 @@
+pub fn add(db: Db, email: Email) -> Member | err(DbError)
+  writes: db
+  body:
+    let id: i64 = try insert(db, "INSERT INTO members (id, email) VALUES (NULL, ?)", [email.value])
+    match MemberId(id):
+      ok(member_id):
+        return ok(Member(id: member_id, email: email))
+      err(e):
+        return err(DbError)
+
+pub fn find(db: Db, id: MemberId) -> Member | err(NotFound, DbError)
+  reads: db
+  body:
+    let found: list<Member> = try query(db, "SELECT id, email FROM members WHERE id = ?", [id.value])
+    for m in found:
+      return ok(m)
+    return err(NotFound)
+
+pub fn with_email(db: Db, email: Email) -> list<Member> | err(DbError)
+  reads: db
+  body:
+    let found: list<Member> = try query(db, "SELECT id, email FROM members WHERE email = ? ORDER BY id", [email.value])
+    return ok(found)

@@ -420,6 +420,7 @@ impl<'t> Parser<'_, 't> {
         let mut functions = Vec::new();
         let mut consts: Vec<String> = Vec::new();
         let mut structs = Vec::new();
+        let mut newtypes = Vec::new();
         let mut enums = Vec::new();
         let mut tests = Vec::new();
         while let Some(line) = self.line() {
@@ -438,6 +439,8 @@ impl<'t> Parser<'_, 't> {
                 && matches!(line.tokens.get(1).map(|t| &t.kind), Some(TokenKind::Ident(k)) if k == "enum");
             let public_const = matches!(head, TokenKind::Ident(k) if k == "pub")
                 && matches!(line.tokens.get(1).map(|t| &t.kind), Some(TokenKind::Ident(k)) if k == "const");
+            let public_type = matches!(head, TokenKind::Ident(k) if k == "pub")
+                && matches!(line.tokens.get(1).map(|t| &t.kind), Some(TokenKind::Ident(k)) if k == "type");
             let result = if matches!(head, TokenKind::Ident(k) if k == "use") {
                 Err(at(
                     span,
@@ -447,6 +450,8 @@ impl<'t> Parser<'_, 't> {
                 self.struct_decl().map(|s| structs.push(s))
             } else if matches!(head, TokenKind::Ident(k) if k == "enum") || public_enum {
                 self.enum_decl().map(|e| enums.push(e))
+            } else if matches!(head, TokenKind::Ident(k) if k == "type") || public_type {
+                self.type_decl().map(|n| newtypes.push(n))
             } else if matches!(head, TokenKind::Ident(k) if k == "const") || public_const {
                 self.const_decl(&consts).map(|(name, f)| {
                     consts.push(name);
@@ -459,7 +464,7 @@ impl<'t> Parser<'_, 't> {
             } else {
                 Err(at(
                     span,
-                    "expected `fn name(...) -> Type`, `struct Name`, `enum Name`, `const NAME: Type = value` or `test \"name\"`",
+                    "expected `fn name(...) -> Type`, `struct Name`, `enum Name`, `type Name = str`, `const NAME: Type = value` or `test \"name\"`",
                 ))
             };
             if let Err(e) = result {
@@ -483,6 +488,7 @@ impl<'t> Parser<'_, 't> {
             uses,
             structs,
             enums,
+            newtypes,
             functions,
             tests,
         };
@@ -493,6 +499,85 @@ impl<'t> Parser<'_, 't> {
             self.errors.push(at_line(line, &message, self.src));
         }
         Some(module)
+    }
+
+    /// `type Name = base` or `pub type ...`, optionally followed by
+    /// `  check: <bool expression over value>`.
+    fn type_decl(&mut self) -> Result<irq_ast::NewtypeDef, ParseError> {
+        let line = &self.lines[self.pos];
+        let span = line.span();
+        let number = line.number;
+        let toks = line.tokens;
+        let shape = || {
+            at(
+                span,
+                "a new type is written `type Name = str` (or `i64`, `u64`, `dec`...), then optionally `  check: <condition on value>`",
+            )
+        };
+        let public = matches!(&toks[0].kind, TokenKind::Ident(k) if k == "pub");
+        let start = usize::from(public);
+        if public && !self.spaced(&toks[0], &toks[1]) {
+            return Err(shape());
+        }
+        let [kw, name_tok, eq, base_tok] = toks.get(start..).unwrap_or_default() else {
+            return Err(shape());
+        };
+        let (TokenKind::Ident(name), TokenKind::Ident(base)) = (&name_tok.kind, &base_tok.kind)
+        else {
+            return Err(shape());
+        };
+        if !self.spaced(kw, name_tok)
+            || !matches!(eq.kind, TokenKind::Eq)
+            || !self.spaced(name_tok, eq)
+            || !self.spaced(eq, base_tok)
+        {
+            return Err(shape());
+        }
+        if !valid_ident(name) || !name.starts_with(|c: char| c.is_ascii_uppercase()) {
+            return Err(at(
+                span,
+                &format!(
+                    "a type's name starts with an uppercase letter, like `Email`, not `{name}`"
+                ),
+            ));
+        }
+        self.pos += 1;
+        let mut check = None;
+        if let Some(next) = self.line()
+            && next.indent != 0
+        {
+            let next_span = next.span();
+            let next_toks = next.tokens;
+            let check_shape = || {
+                at(
+                    next_span,
+                    "the line after `type` is `  check: <condition on value>`",
+                )
+            };
+            if next.indent != 2 {
+                return Err(check_shape());
+            }
+            match next_toks {
+                [word, colon, rest @ ..]
+                    if matches!(&word.kind, TokenKind::Ident(k) if k == "check")
+                        && matches!(colon.kind, TokenKind::Colon)
+                        && self.adjacent(word, colon)
+                        && !rest.is_empty()
+                        && self.spaced(colon, &rest[0]) =>
+                {
+                    check = Some(self.expression(rest, colon.span)?);
+                }
+                _ => return Err(check_shape()),
+            }
+            self.pos += 1;
+        }
+        Ok(irq_ast::NewtypeDef {
+            name: name.clone(),
+            public,
+            line: number,
+            base: base.clone(),
+            check,
+        })
     }
 
     /// `const NAME: Type = literal` or `pub const ...`: `(NAME, its function)`.
@@ -2372,7 +2457,7 @@ impl<'t> Parser<'_, 't> {
 
 /// The first word of a top-level item.
 fn is_item_head(kind: &TokenKind) -> bool {
-    matches!(kind, TokenKind::Ident(k) if matches!(k.as_str(), "fn" | "pub" | "struct" | "enum" | "use" | "test"))
+    matches!(kind, TokenKind::Ident(k) if matches!(k.as_str(), "fn" | "pub" | "struct" | "enum" | "use" | "test" | "type" | "const"))
 }
 
 /// The sections before `body:`.

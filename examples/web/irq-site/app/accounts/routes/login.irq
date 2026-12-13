@@ -1,3 +1,5 @@
+use shared
+
 pub struct Payload
   email: str
   password: str
@@ -8,6 +10,6 @@ pub fn post(payload: Payload, db: Db) -> Session | err(InvalidEmail, WrongPasswo
   reads: db
   writes: db
   body:
-    let address: Email = try email(payload.email)
+    let address: shared.Email = try email(payload.email)
     let session: Session = try login(db, address, payload.password)
     return ok(session)

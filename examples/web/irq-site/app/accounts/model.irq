@@ -1,23 +1,20 @@
+use shared
+
 pub struct Account
   id: i64
-  email: str
+  email: shared.Email
 
 pub struct Session
   token: str
 
-pub struct Email
-  value: str
-
 # common.md rule 1: one `@`, text on both sides, at most 254 characters.
-pub fn email(text: str) -> Email | err(InvalidEmail)
+pub fn email(text: str) -> shared.Email | err(InvalidEmail)
   body:
-    let parts: list<str> = split(text, "@")
-    if len(parts) != 2 or len(text) > 254:
-      return err(InvalidEmail)
-    for part in parts:
-      if len(part) == 0:
+    match shared.Email(text):
+      ok(found):
+        return ok(found)
+      err(e):
         return err(InvalidEmail)
-    return ok(Email(value: text))
 
 pub fn strong_enough(password: str) -> bool
   body:

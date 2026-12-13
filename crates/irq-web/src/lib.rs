@@ -105,9 +105,33 @@ pub struct Route {
     pub writes_db: bool,
     /// `none`, `user` or `role(name)`.
     pub auth: String,
+    /// The newtypes among its path, query and form fields, by the type as written.
+    pub newtypes: Vec<(String, NewtypeInput)>,
+}
+
+/// A path, query or form field of a newtype (`Email`): read as its base, then
+/// built with the type's constructor, which runs its `check:`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewtypeInput {
+    /// The feature that declares it.
+    pub feature: String,
+    pub name: String,
+    /// `str`, an integer type, `dec` or `bool`.
+    pub base: String,
+    pub checked: bool,
 }
 
 impl Route {
+    /// The newtype a field type (`Email`, `accounts.Email`) names, if any.
+    pub fn newtype(&self, ty: &str) -> Option<&NewtypeInput> {
+        self.newtypes.iter().find(|(t, _)| t == ty).map(|(_, n)| n)
+    }
+
+    /// The names that a path, query or form field reads: scalars and these newtypes.
+    pub fn newtype_names(&self) -> Vec<&str> {
+        self.newtypes.iter().map(|(t, _)| t.as_str()).collect()
+    }
+
     /// Public and not a GET: a built server counts it against
     /// `public_writes_per_minute`.
     pub fn limited(&self) -> bool {
@@ -840,6 +864,66 @@ pub fn unmangle(message: &str) -> String {
     out
 }
 
+/// `Email` or `accounts.Email`: a name that may be a newtype (resolved once
+/// every feature is loaded).
+fn names_a_type(ty: &str) -> bool {
+    let local = ty.rsplit('.').next().unwrap_or(ty);
+    local.starts_with(|c: char| c.is_ascii_uppercase()) && ty != "Upload" && !ty.contains('<')
+}
+
+/// Finds the newtypes that routes read from paths, queries and forms; a path
+/// or query field naming anything else is a problem.
+fn resolve_route_newtypes(
+    features: &[Feature],
+    routes: &mut [Route],
+    problems: &mut Vec<WebDiagnostic>,
+) {
+    for route in routes.iter_mut() {
+        let mut found: Vec<(String, NewtypeInput)> = Vec::new();
+        for (_, input) in &route.inputs {
+            let (fields, what, strict) = match input {
+                Input::Path(fields) => (fields, "Path", true),
+                Input::Query(fields) => (fields, "Query", true),
+                Input::Payload(fields) => (fields, "Payload", false),
+                Input::Capability(_) => continue,
+            };
+            for (field, ty) in fields {
+                let inner = irq_ast::opt_element(ty).unwrap_or(ty);
+                if !names_a_type(inner) || found.iter().any(|(t, _)| t == inner) {
+                    continue;
+                }
+                let (feature, name) = inner
+                    .split_once('.')
+                    .unwrap_or((route.feature.as_str(), inner));
+                let def = features
+                    .iter()
+                    .find(|f| f.name == feature)
+                    .and_then(|f| f.module.newtypes.iter().find(|n| n.name == name));
+                match def {
+                    Some(def) => found.push((
+                        inner.to_owned(),
+                        NewtypeInput {
+                            feature: feature.to_owned(),
+                            name: name.to_owned(),
+                            base: def.base.clone(),
+                            checked: def.check.is_some(),
+                        },
+                    )),
+                    None if strict => problems.push(WebDiagnostic::web(
+                        Some(route.file.clone()),
+                        Some(route.line),
+                        format!(
+                            "`{what}.{field}`: `{inner}` is not a `type` over `str`, an integer type, `dec` or `bool`"
+                        ),
+                    )),
+                    None => {}
+                }
+            }
+        }
+        route.newtypes = found;
+    }
+}
+
 fn type_is(ty: &str, allowed: &[&str]) -> bool {
     allowed.contains(&ty) || irq_ast::opt_element(ty).is_some_and(|inner| allowed.contains(&inner))
 }
@@ -934,6 +1018,7 @@ pub fn load(root: &Path) -> Result<WebApp, Vec<WebDiagnostic>> {
         }
     }
     check_shared_and_root(&features, &mut problems);
+    resolve_route_newtypes(&features, &mut routes, &mut problems);
     if !problems.is_empty() {
         return Err(problems);
     }
@@ -1302,6 +1387,7 @@ fn build_feature(
         uses: Vec::new(),
         structs: Vec::new(),
         enums: Vec::new(),
+        newtypes: Vec::new(),
         functions: Vec::new(),
         tests: Vec::new(),
     };
@@ -1342,6 +1428,10 @@ fn build_feature(
         for e in module.enums {
             origins.insert(e.name.clone(), relative.to_owned());
             merged.enums.push(e);
+        }
+        for n in module.newtypes {
+            origins.insert(n.name.clone(), relative.to_owned());
+            merged.newtypes.push(n);
         }
         for f in module.functions {
             origins.insert(f.name.clone(), relative.to_owned());
@@ -1491,6 +1581,13 @@ fn build_feature(
                 format!("`enum {}`: put types in model.irq", e.name),
             ));
         }
+        for n in &module.newtypes {
+            problems.push(WebDiagnostic::web(
+                Some(relative.clone()),
+                Some(n.line),
+                format!("`type {}`: put types in model.irq", n.name),
+            ));
+        }
         if module.functions.is_empty() {
             problems.push(WebDiagnostic::web(
                 Some(relative.clone()),
@@ -1539,7 +1636,9 @@ fn build_feature(
                     ));
                 }
                 for f in &s.fields {
-                    if !matches!(f.ty.as_str(), "str" | "i32" | "i64" | "u32" | "u64" | "dec") {
+                    if !matches!(f.ty.as_str(), "str" | "i32" | "i64" | "u32" | "u64" | "dec")
+                        && !names_a_type(&f.ty)
+                    {
                         problems.push(WebDiagnostic::web(
                             Some(relative.clone()),
                             Some(s.line),
@@ -1563,7 +1662,9 @@ fn build_feature(
         }
         if let Some(q) = &query_struct {
             for f in &q.fields {
-                if !type_is(&f.ty, &["str", "bool", "i32", "i64", "u32", "u64", "dec"]) {
+                if !type_is(&f.ty, &["str", "bool", "i32", "i64", "u32", "u64", "dec"])
+                    && !names_a_type(irq_ast::opt_element(&f.ty).unwrap_or(&f.ty))
+                {
                     problems.push(WebDiagnostic::web(
                         Some(relative.clone()),
                         Some(q.line),
@@ -1728,6 +1829,7 @@ fn build_feature(
                 errors: f.errors.clone(),
                 writes_db: f.writes.iter().any(|w| w == "db"),
                 auth: f.auth.clone().unwrap_or_else(|| "none".into()),
+                newtypes: Vec::new(),
             });
         }
         // `auth:` is the framework's; the language checker does not know it.

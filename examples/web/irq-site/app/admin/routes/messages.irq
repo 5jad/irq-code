@@ -10,7 +10,7 @@ pub fn get(db: Db) -> Html | err(DbError)
     let head: Html = element("tr", {}, [element("th", {}, [text("#")]), element("th", {}, [text("من")]), element("th", {}, [text("الرسالة")]), element("th", {}, [text("الحالة")])])
     let mut rows: list<Html> = [head]
     for m in found:
-      let mut who: list<Html> = [text(m.name), element("br", {}, []), element("a", {"href": "mailto:" + m.email, "dir": "ltr"}, [text(m.email)])]
+      let mut who: list<Html> = [text(m.name), element("br", {}, []), element("a", {"href": "mailto:" + m.email.value, "dir": "ltr"}, [text(m.email.value)])]
       match m.phone:
         some(p):
           who = push(who, element("br", {}, []))
@@ -20,8 +20,8 @@ pub fn get(db: Db) -> Html | err(DbError)
       let mut state: Html = element("span", {"class": "done"}, [text("تم الرد")])
       if not m.handled:
         let button: Html = element("button", {"type": "submit", "class": "button"}, [text("تم الرد")])
-        state = element("form", {"method": "post", "action": "/admin/messages/" + to_str(m.id) + "/done", "class": "inline"}, [button])
-      rows = push(rows, element("tr", {}, [element("td", {}, [text(to_str(m.id))]), element("td", {}, who), element("td", {"class": "text"}, [text(m.text)]), element("td", {}, [state])]))
+        state = element("form", {"method": "post", "action": "/admin/messages/" + to_str(m.id.value) + "/done", "class": "inline"}, [button])
+      rows = push(rows, element("tr", {}, [element("td", {}, [text(to_str(m.id.value))]), element("td", {}, who), element("td", {"class": "text"}, [text(m.text)]), element("td", {}, [state])]))
     let table: Html = element("table", {}, rows)
     let out: Html = element("form", {"method": "post", "action": "/admin/logout"}, [element("button", {"type": "submit", "class": "button"}, [text("خروج")])])
     let mut parts: list<Html> = []

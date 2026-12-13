@@ -216,7 +216,7 @@ recorded in [`CHANGELOG.md`](CHANGELOG.md). 1.0 waits for the benchmark run on r
 
 - **Works today:** everything described in the [guide](docs/guide.md): integers, `bool`,
   `str`, lists, key-ordered maps, structs, enums with exhaustive `match`, `opt<T>` instead
-  of null, JSON, modules, explicit errors, contracts, capabilities for files, terminal,
+  of null, generics, new types (`type Email = str`), JSON, modules, explicit errors, contracts, capabilities for files, terminal,
   environment and clock, command-line programs, static verification of loop-free code,
   formatter, LSP.
 - **Not yet:** floating point, generic enums, network, binary data, loop invariants in

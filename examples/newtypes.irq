@@ -1,0 +1,52 @@
+mod newtypes
+
+# `type Email = str` is a type of its own: an `Email` is not a `str`, and a `str`
+# is not an `Email`. `Email(text)` checks the text and fails with `InvalidValue`;
+# `email.value` reads the text back.
+pub type Email = str
+  check: len(value) >= 3 and len(value) <= 254 and contains(value, "@")
+
+pub type OrderId = u64
+  check: value > 0
+
+pub type Cents = i64
+
+pub struct Customer
+  email: Email
+  orders: list<OrderId>
+  balance: Cents
+
+pub fn email_of(text: str) -> Email | err(InvalidValue)
+  body:
+    return ok(try Email(text))
+
+pub fn domain(email: Email) -> str
+  body:
+    let parts: list<str> = split(email.value, "@")
+    let mut last: str = ""
+    for part in parts:
+      last = part
+    return last
+
+pub fn customer(text: str, ids: list<u64>, balance: i64) -> Customer | err(InvalidValue)
+  body:
+    let mut orders: list<OrderId> = []
+    for id in ids:
+      orders = push(orders, try OrderId(id))
+    return ok(Customer(email: try Email(text), orders: orders, balance: Cents(balance)))
+
+pub fn largest_order(c: Customer) -> u64
+  body:
+    let mut best: u64 = 0
+    for id in c.orders:
+      if id.value > best:
+        best = id.value
+    return best
+
+pub fn same_customer(a: Customer, b: Customer) -> bool
+  body:
+    return a.email == b.email
+
+pub fn sorted_ids(c: Customer) -> list<OrderId>
+  body:
+    return sort(c.orders)
