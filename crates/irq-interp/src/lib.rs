@@ -120,6 +120,123 @@ pub enum Outcome {
 }
 
 /// Calls `function` in `module` with `args` (already of the right types).
+/// The values of a call from text arguments, as `irq interpret` and `irq run`
+/// take them: capabilities are granted by the host, a trailing `list<str>` takes
+/// the remaining arguments, a scalar is written as itself and anything else as
+/// JSON of its type. `Err` is the usage message.
+pub fn arguments(module: &Module, function: &str, args: &[String]) -> Result<Vec<Value>, String> {
+    let usage = |message: String| -> Result<Vec<Value>, String> { Err(message) };
+    let Some(target) = module.functions.iter().find(|f| f.name == function) else {
+        return usage(format!("unknown function `{function}`"));
+    };
+    if !target.type_params.is_empty() {
+        return usage(format!(
+            "`{function}` is generic, so `irq interpret` cannot tell its types; call it from a function with concrete types"
+        ));
+    }
+    // Same rules as `irq run`: capabilities are granted by the host, a trailing
+    // `list<str>` takes the remaining arguments, other parameters one each.
+    let rest = matches!(target.parameters.last(), Some((_, Type::List(e))) if **e == Type::Str);
+    let from_argv = target
+        .parameters
+        .iter()
+        .filter(|(_, ty)| !matches!(ty, Type::Cap(_)))
+        .count()
+        - usize::from(rest);
+    if rest && args.len() < from_argv {
+        return usage(format!("expected at least {from_argv} argument(s)"));
+    }
+    if !rest && args.len() != from_argv {
+        return usage(format!("expected {from_argv} argument(s)"));
+    }
+    let mut values = Vec::new();
+    let mut next = 0usize;
+    for (index, (name, ty)) in target.parameters.iter().enumerate() {
+        if let Type::Cap(cap) = ty {
+            values.push(Value::Cap(cap.clone()));
+            continue;
+        }
+        if rest && index + 1 == target.parameters.len() {
+            values.push(Value::List(
+                args[next..].iter().map(|a| Value::Str(a.clone())).collect(),
+            ));
+            continue;
+        }
+        let raw = &args[next];
+        next += 1;
+        let value = match ty {
+            Type::I32 | Type::I64 | Type::U32 | Type::U64 => match raw.parse::<i128>() {
+                Ok(n) => Value::Int(n),
+                Err(_) => return usage(format!("argument `{name}` must be an integer")),
+            },
+            Type::Bool => match raw.as_str() {
+                "true" => Value::Bool(true),
+                "false" => Value::Bool(false),
+                _ => return usage(format!("argument `{name}` must be true or false")),
+            },
+            Type::Str => Value::Str(raw.clone()),
+            Type::Dec => match dec::__rt_dec_parse(raw) {
+                Some(v) => Value::Dec(v),
+                None => return usage(format!("argument `{name}` must be a decimal such as 12.5")),
+            },
+            Type::List(_)
+            | Type::Struct(..)
+            | Type::Enum(_)
+            | Type::Newtype(..)
+            | Type::Opt(_)
+            | Type::Map(..) => match decode_json(raw, ty, std::slice::from_ref(module), 0) {
+                Some(value) => value,
+                None => {
+                    return usage(format!(
+                        "argument `{name}` must be JSON of its type, as `decode_json` reads it"
+                    ));
+                }
+            },
+            _ => {
+                return usage(format!(
+                    "argument `{name}`: this type cannot be passed on the command line"
+                ));
+            }
+        };
+        if let (Value::Int(n), Some((lo, hi))) = (&value, int_range(ty))
+            && !(lo..=hi).contains(n)
+        {
+            return usage(format!("argument `{name}` is out of range"));
+        }
+        values.push(value);
+    }
+    Ok(values)
+}
+
+fn int_range(ty: &Type) -> Option<(i128, i128)> {
+    match ty {
+        Type::I32 => Some((i32::MIN.into(), i32::MAX.into())),
+        Type::I64 => Some((i64::MIN.into(), i64::MAX.into())),
+        Type::U32 => Some((0, u32::MAX.into())),
+        Type::U64 => Some((0, u64::MAX.into())),
+        _ => None,
+    }
+}
+
+std::thread_local! {
+    /// What `print` wrote while a capture is on: `(to stderr, text)` in order.
+    static CAPTURE: std::cell::RefCell<Option<Vec<(bool, String)>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Calls a function like [`call`], keeping what it prints instead of writing it
+/// to stdout and stderr (for hosts without them, such as the Wasm playground).
+pub fn call_captured(
+    module: &Module,
+    function: &str,
+    args: Vec<Value>,
+    steps: u64,
+) -> (Outcome, Vec<(bool, String)>) {
+    CAPTURE.with(|c| *c.borrow_mut() = Some(Vec::new()));
+    let outcome = call(module, function, args, steps);
+    let printed = CAPTURE.with(|c| c.borrow_mut().take()).unwrap_or_default();
+    (outcome, printed)
+}
+
 pub fn call(module: &Module, function: &str, args: Vec<Value>, steps: u64) -> Outcome {
     call_in(std::slice::from_ref(module), 0, function, args, steps)
 }
@@ -1303,7 +1420,14 @@ impl<'m, 'h> Machine<'m, 'h> {
                 let (Value::Cap(stream), Value::Str(text)) = (&values[0], &values[1]) else {
                     unreachable!("checked print")
                 };
-                let written = if stream == "Stderr" {
+                let captured = CAPTURE.with(|c| {
+                    c.borrow_mut().as_mut().map(|out| {
+                        out.push((stream == "Stderr", text.clone()));
+                    })
+                });
+                let written = if captured.is_some() {
+                    Ok(())
+                } else if stream == "Stderr" {
                     let mut e = std::io::stderr().lock();
                     e.write_all(text.as_bytes()).and_then(|_| e.flush())
                 } else {

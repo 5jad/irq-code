@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>IRQ playground</title>
+  <link rel="stylesheet" href="playground.css">
+  <script src="irq.js" defer></script>
+  <script src="examples.js" defer></script>
+  <script src="args.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header>
+    <h1>IRQ playground</h1>
+    <p>Check and run IRQ in your browser. Nothing leaves this page: the checker and the
+      interpreter run here as WebAssembly.</p>
+  </header>
+  <main>
+    <section class="editor">
+      <div class="bar">
+        <label>Example <select id="example"></select></label>
+        <button id="format" type="button">Format</button>
+        <button id="check" type="button">Check</button>
+      </div>
+      <textarea id="source" spellcheck="false" autocomplete="off" aria-label="IRQ source"></textarea>
+    </section>
+    <section class="run">
+      <div class="bar">
+        <label>Function <select id="function"></select></label>
+        <label class="grow">Arguments <input id="args" type="text" placeholder="one per line or space-separated; JSON for lists and structs"></label>
+        <button id="run" type="button" class="primary">Run</button>
+      </div>
+      <div id="status" class="status" role="status">Loading the compiler…</div>
+      <pre id="printed" class="printed" hidden></pre>
+      <pre id="output" class="output"></pre>
+    </section>
+  </main>
+  <footer>
+    <a href="https://github.com/5jad/irq-code/blob/main/docs/guide.md">Language guide</a> ·
+    Each run stops after 20 million steps, so an endless loop ends as a <code>StepLimit</code> trap.
+  </footer>
+</body>
+</html>

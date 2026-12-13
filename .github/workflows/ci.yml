@@ -118,3 +118,19 @@ jobs:
           npm ci
           npm test
           npx --yes @vscode/vsce@3.6.0 package --allow-missing-repository
+
+  playground:
+    name: Wasm playground (ubuntu-latest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.88.0
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build to WebAssembly; the examples run on the Wasm build
+        run: |
+          playground/build.sh
+          node playground/test.js playground/dist/irq_playground.wasm

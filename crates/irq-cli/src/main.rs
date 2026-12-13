@@ -778,89 +778,10 @@ fn interpret(module: &irq_hir::Module, function: &str, args: &[String]) -> ExitC
         println!("{{\"status\":\"usage_error\",\"message\":{message:?}}}");
         ExitCode::from(2)
     };
-    let Some(target) = module.functions.iter().find(|f| f.name == function) else {
-        return usage(format!("unknown function `{function}`"));
+    let values = match irq_interp::arguments(module, function, args) {
+        Ok(values) => values,
+        Err(message) => return usage(message),
     };
-    if !target.type_params.is_empty() {
-        return usage(format!(
-            "`{function}` is generic, so `irq interpret` cannot tell its types; call it from a function with concrete types"
-        ));
-    }
-    // Same rules as `irq run`: capabilities are granted by the host, a trailing
-    // `list<str>` takes the remaining arguments, other parameters one each.
-    let rest = matches!(target.parameters.last(), Some((_, irq_hir::Type::List(e))) if **e == irq_hir::Type::Str);
-    let from_argv = target
-        .parameters
-        .iter()
-        .filter(|(_, ty)| !matches!(ty, irq_hir::Type::Cap(_)))
-        .count()
-        - usize::from(rest);
-    if rest && args.len() < from_argv {
-        return usage(format!("expected at least {from_argv} argument(s)"));
-    }
-    if !rest && args.len() != from_argv {
-        return usage(format!("expected {from_argv} argument(s)"));
-    }
-    let mut values = Vec::new();
-    let mut next = 0usize;
-    for (index, (name, ty)) in target.parameters.iter().enumerate() {
-        if let irq_hir::Type::Cap(cap) = ty {
-            values.push(Value::Cap(cap.clone()));
-            continue;
-        }
-        if rest && index + 1 == target.parameters.len() {
-            values.push(Value::List(
-                args[next..].iter().map(|a| Value::Str(a.clone())).collect(),
-            ));
-            continue;
-        }
-        let raw = &args[next];
-        next += 1;
-        let value = match ty {
-            irq_hir::Type::I32 | irq_hir::Type::I64 | irq_hir::Type::U32 | irq_hir::Type::U64 => {
-                match raw.parse::<i128>() {
-                    Ok(n) => Value::Int(n),
-                    Err(_) => return usage(format!("argument `{name}` must be an integer")),
-                }
-            }
-            irq_hir::Type::Bool => match raw.as_str() {
-                "true" => Value::Bool(true),
-                "false" => Value::Bool(false),
-                _ => return usage(format!("argument `{name}` must be true or false")),
-            },
-            irq_hir::Type::Str => Value::Str(raw.clone()),
-            irq_hir::Type::Dec => match irq_interp::dec::__rt_dec_parse(raw) {
-                Some(v) => Value::Dec(v),
-                None => return usage(format!("argument `{name}` must be a decimal such as 12.5")),
-            },
-            irq_hir::Type::List(_)
-            | irq_hir::Type::Struct(..)
-            | irq_hir::Type::Enum(_)
-            | irq_hir::Type::Newtype(..)
-            | irq_hir::Type::Opt(_)
-            | irq_hir::Type::Map(..) => {
-                match irq_interp::decode_json(raw, ty, std::slice::from_ref(module), 0) {
-                    Some(value) => value,
-                    None => {
-                        return usage(format!(
-                            "argument `{name}` must be JSON of its type, as `decode_json` reads it"
-                        ));
-                    }
-                }
-            }
-            _ => {
-                return usage(format!(
-                    "argument `{name}`: this type cannot be passed on the command line"
-                ));
-            }
-        };
-        if let (Value::Int(n), Some((lo, hi))) = (&value, int_range(ty))
-            && !(lo..=hi).contains(n)
-        {
-            return usage(format!("argument `{name}` is out of range"));
-        }
-        values.push(value);
-    }
     // The JSON `irq run` prints (the same encoder as `encode_json`); a
     // capability, which has no JSON, is `null`.
     fn json(value: &Value) -> String {
@@ -892,16 +813,6 @@ fn interpret(module: &irq_hir::Module, function: &str, args: &[String]) -> ExitC
             println!("{{\"status\":\"trap\",\"trap\":\"{trap:?}\"}}");
             ExitCode::from(3)
         }
-    }
-}
-
-fn int_range(ty: &irq_hir::Type) -> Option<(i128, i128)> {
-    match ty {
-        irq_hir::Type::I32 => Some((i32::MIN.into(), i32::MAX.into())),
-        irq_hir::Type::I64 => Some((i64::MIN.into(), i64::MAX.into())),
-        irq_hir::Type::U32 => Some((0, u32::MAX.into())),
-        irq_hir::Type::U64 => Some((0, u64::MAX.into())),
-        _ => None,
     }
 }
 

@@ -502,6 +502,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "irq-playground"
+version = "0.10.0"
+dependencies = [
+ "irq-ast",
+ "irq-check",
+ "irq-diagnostics",
+ "irq-hir",
+ "irq-interp",
+ "irq-parser",
+ "serde_json",
+]
+
+[[package]]
 name = "irq-project"
 version = "0.10.0"
 dependencies = [

@@ -114,6 +114,9 @@ irq run hello.irq greet World      # {"status":"ok","value":"Hello, World!"}
 irq interpret hello.irq greet IRQ  # same, on the reference interpreter (no rustc)
 ```
 
+To try IRQ without installing it, build the [playground](playground/README.md): the
+checker and interpreter run in the browser as WebAssembly.
+
 Then read the **[language guide](docs/guide.md)**: it covers every feature with tested
 examples, the full toolchain, every error code, common mistakes and a cookbook.
 

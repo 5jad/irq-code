@@ -5,6 +5,13 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **Wasm playground.** `crates/irq-playground` builds the checker, formatter and
+  interpreter for `wasm32-unknown-unknown`, and `playground/` is a static page that
+  runs them in the browser. What a program prints is shown; an endless loop stops after
+  20 million steps. `irq_interp::arguments` now holds the command line's
+  argument parsing, so the playground reads arguments exactly as `irq interpret` does
+  ([playground](playground/README.md)).
+
 - **One-command install.** `install.sh` (`curl ... | sh`) and `install.ps1` (`irm ... |
   iex`) download the release binary and check its SHA-256 against the release's
   `SHA256SUMS`. A mismatch, or a missing checksum, installs nothing. CI tests both
