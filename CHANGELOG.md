@@ -5,6 +5,11 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **A generated admin.** `irq web add admin <app>` writes one HTML page per table:
+  `auth: role(admin)`, 50 rows a page through `query_page`, in the feature that owns the
+  table. Columns whose names look secret (`password`, `hash`, `token`, ...) are left out.
+  The command prints the URLs ([web guide](docs/web.md#a-generated-admin-irq-web-add-admin)).
+
 - **One-time tokens.** `issue_token(db, "reset_password", user_id, 30)` gives a token to
   mail; `redeem_token(db, "reset_password", token)` gives the user id once, or
   `InvalidToken`. A token is good only for its literal purpose, until it expires, and

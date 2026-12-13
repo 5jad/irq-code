@@ -1137,7 +1137,7 @@ fn web_command(args: &[String]) -> ExitCode {
             &[Diagnostic::error(
                 codes::INVALID_USAGE,
                 "usage_error",
-                "usage: irq web check <app> | irq web routes <app> | irq web build <app> <output> | irq web serve <app> [--port N] [--host ADDRESS] | irq web dev <app> [--port N] [--host ADDRESS] [--db FILE] [--uploads DIR] | irq web job <app> <name> [--db FILE] | irq web map <app> [feature] | irq web explain <app> <METHOD> <url> | irq web test <app> [--cover] | irq web audit <app> [--markdown] | irq web openapi <app> | irq web new <dir> | irq web add feature <app> <name> | irq web add route <app> <feature/path> [method]",
+                "usage: irq web check <app> | irq web routes <app> | irq web build <app> <output> | irq web serve <app> [--port N] [--host ADDRESS] | irq web dev <app> [--port N] [--host ADDRESS] [--db FILE] [--uploads DIR] | irq web job <app> <name> [--db FILE] | irq web map <app> [feature] | irq web explain <app> <METHOD> <url> | irq web test <app> [--cover] | irq web audit <app> [--markdown] | irq web openapi <app> | irq web new <dir> | irq web add feature <app> <name> | irq web add route <app> <feature/path> [method] | irq web add admin <app>",
             )],
             &SourceMap::default(),
         );
@@ -1158,6 +1158,39 @@ fn web_command(args: &[String]) -> ExitCode {
             &args[5],
             args.get(6).map_or("get", String::as_str),
         )),
+        ("add", 5) if root == "admin" => {
+            return match irq_web::scaffold::add_admin(Path::new(&args[4])) {
+                Ok((files, urls)) => {
+                    let quote = |v: Vec<String>| {
+                        v.iter()
+                            .map(|x| format!("{x:?}"))
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    };
+                    let files = files
+                        .iter()
+                        .map(|f| f.to_string_lossy().replace('\\', "/"))
+                        .collect();
+                    println!(
+                        "{{\"status\":\"ok\",\"kind\":\"web_scaffold\",\"files\":[{}],\"urls\":[{}]}}",
+                        quote(files),
+                        quote(urls)
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(message) => {
+                    emit_error(
+                        &[Diagnostic::error(
+                            codes::INVALID_USAGE,
+                            "web_error",
+                            message,
+                        )],
+                        &SourceMap::default(),
+                    );
+                    ExitCode::from(1)
+                }
+            };
+        }
         ("new" | "add", _) => return usage(),
         _ => None,
     };

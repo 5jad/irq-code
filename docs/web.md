@@ -43,6 +43,7 @@ The full examples are [`examples/web/shop`](../examples/web/shop) and
 | `irq web new <dir>` | A new app: `irq.toml`, `.gitignore` and a `/health` route |
 | `irq web add feature <app> <name>` | A feature: `model.irq`, `service.irq` and `routes/index.irq` (`shared` gets only `model.irq`) |
 | `irq web add route <app> <feature/path> [method]` | A route file, such as `orders/[id]/cancel post`, or one more method in an existing file |
+| `irq web add admin <app>` | A paged, `role(admin)` HTML page per table, in the feature that owns it ([below](#a-generated-admin-irq-web-add-admin)) |
 | `irq web check <app>` | Check the whole app: framework rules and types; JSON diagnostics with file and line |
 | `irq web map <app> [feature]` | The app as JSON: features, what they use, their public functions and types, and routes with real error statuses, effects and calls |
 | `irq web explain <app> <METHOD> <url>` | What one request does: the file, inputs, path values, calls, and every possible response |
@@ -67,6 +68,33 @@ $ irq web add feature shop orders
 $ irq web add route shop 'orders/[id]/cancel' post
 $ irq web dev shop
 ```
+
+### A generated admin: `irq web add admin`
+
+`irq web add admin <app>` reads the tables that `db/migrations/` create. For each table
+it writes `app/<feature>/routes/admin/<table>.irq` in the feature that owns the table,
+because a feature's SQL reads only its own tables. The page is served at
+`/<feature>/admin/<table>`. It prints the files and the URLs:
+
+```console
+$ irq web add admin tasks
+{"status":"ok","kind":"web_scaffold","files":["app/accounts/routes/admin/accounts.irq","app/accounts/model.irq","app/tasks/routes/admin/tasks.irq","app/tasks/model.irq"],"urls":["/accounts/admin/accounts","/tasks/admin/tasks"]}
+```
+
+Each page:
+
+- is `auth: role(admin)`: `401` without a session, `403` without the role;
+- shows 50 rows a page, ordered by the primary key, through `query_page`. `?number=N`
+  picks the page, and the page links to the previous and next ones;
+- shows only `INTEGER` and `TEXT` columns. A nullable column is an `opt<...>` field;
+- never shows a column whose name contains `password`, `hash`, `token`, `secret`, `salt`
+  or `key`.
+
+The row types (`<Table>AdminRow`, `<Table>AdminPage`) are added at the end of the
+feature's `model.irq`. That is the one place where a scaffolding command adds to an
+existing file. It still overwrites nothing, and it refuses to run if any of the pages
+exists already. The pages are plain IRQ, so edit them freely: add a link to a detail
+page or a form that changes a row.
 
 ### `dev` and `build` answer the same way
 

@@ -464,3 +464,48 @@ fn irq_type_name(ty: &Type) -> String {
         other => format!("{other:?}"),
     }
 }
+
+/// One column of a table, as the migrations declare it.
+pub(crate) struct Column {
+    pub(crate) name: String,
+    pub(crate) decl: String,
+    pub(crate) nullable: bool,
+    pub(crate) key: bool,
+}
+
+impl Schema {
+    /// Every table the migrations create, with its owning feature and columns.
+    pub(crate) fn tables(&self) -> Vec<(String, String, Vec<Column>)> {
+        let mut out = Vec::new();
+        for (table, feature) in &self.owners {
+            if !table.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                continue;
+            }
+            let Ok(mut statement) = self.conn.prepare(&format!(
+                "SELECT name, type, \"notnull\", pk FROM pragma_table_info('{table}')"
+            )) else {
+                continue;
+            };
+            let Ok(rows) = statement.query_map([], |r| {
+                Ok(Column {
+                    name: r.get(0)?,
+                    decl: r.get::<_, String>(1)?.to_ascii_uppercase(),
+                    nullable: r.get::<_, i64>(2)? == 0,
+                    key: r.get::<_, i64>(3)? > 0,
+                })
+            }) else {
+                continue;
+            };
+            let columns: Vec<Column> = rows.filter_map(Result::ok).collect();
+            if !columns.is_empty() {
+                out.push((table.clone(), feature.clone(), columns));
+            }
+        }
+        out
+    }
+}
+
+/// The schema of the app at `root`, for scaffolding.
+pub(crate) fn schema_of(app: &WebApp) -> Result<Schema, Vec<WebDiagnostic>> {
+    build_schema(&app.migrations)
+}

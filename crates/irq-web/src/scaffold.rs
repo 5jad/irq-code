@@ -267,3 +267,170 @@ pub fn add_route(root: &Path, spec: &str, method: &str) -> Result<Vec<PathBuf>, 
         }
     }
 }
+
+/// Words a generated field may not be named.
+const RESERVED: &[&str] = &[
+    "and", "as", "break", "continue", "else", "enum", "err", "false", "fn", "for", "if", "in",
+    "let", "match", "mut", "none", "not", "ok", "or", "pass", "pub", "return", "some", "struct",
+    "test", "true", "try", "type", "use", "while",
+];
+
+/// Parts of a column name that mark it as secret: never shown by the admin.
+const SECRET: &[&str] = &["password", "hash", "token", "secret", "salt", "key"];
+
+/// The IRQ type of a column, when the admin can show it.
+fn admin_type(column: &crate::database::Column) -> Option<String> {
+    let base = if column.decl.contains("INT") {
+        "i64"
+    } else if column.decl.contains("TEXT")
+        || column.decl.contains("CHAR")
+        || column.decl.contains("CLOB")
+    {
+        "str"
+    } else {
+        return None;
+    };
+    Some(if column.nullable && !column.key {
+        format!("opt<{base}>")
+    } else {
+        base.to_owned()
+    })
+}
+
+/// `irq web add admin <app>`: one read-only page per table, for `role(admin)`,
+/// in the feature that owns the table (a feature's SQL reads only its own
+/// tables). Returns the files made and their URLs.
+pub fn add_admin(root: &Path) -> Result<(Vec<PathBuf>, Vec<String>), String> {
+    let app = crate::load(root).map_err(|problems| {
+        let first = problems
+            .first()
+            .map_or_else(String::new, |p| p.message.clone());
+        format!("the app does not pass `irq web check` yet: {first}")
+    })?;
+    let schema = crate::database::schema_of(&app).map_err(|problems| {
+        problems
+            .first()
+            .map_or_else(String::new, |p| p.message.clone())
+    })?;
+    let tables = schema.tables();
+    if tables.is_empty() {
+        return Err("no tables: the admin shows the tables that db/migrations/ create".into());
+    }
+    for (table, feature, _) in &tables {
+        let file = Path::new("app")
+            .join(feature)
+            .join("routes/admin")
+            .join(format!("{}.irq", table.replace('_', "-")));
+        if root.join(&file).exists() {
+            return Err(format!("{} already exists", file.display()));
+        }
+    }
+    let mut made = Vec::new();
+    let mut urls = Vec::new();
+    for (table, feature, columns) in tables {
+        let shown: Vec<(String, String)> = columns
+            .iter()
+            .filter(|c| {
+                is_ident(&c.name)
+                    && !RESERVED.contains(&c.name.as_str())
+                    && !SECRET.iter().any(|s| c.name.contains(s))
+            })
+            .filter_map(|c| admin_type(c).map(|t| (c.name.clone(), t)))
+            .collect();
+        if shown.is_empty() {
+            continue;
+        }
+        let order = columns
+            .iter()
+            .find(|c| c.key)
+            .map_or_else(|| shown[0].0.clone(), |c| c.name.clone());
+        let order = if is_ident(&order) {
+            order
+        } else {
+            shown[0].0.clone()
+        };
+        let slug = table.replace('_', "-");
+        let url = if feature == "root" {
+            format!("/admin/{slug}")
+        } else {
+            format!("/{}/admin/{slug}", feature.replace('_', "-"))
+        };
+        let kind = pascal(&table);
+        let mut types = format!(
+            "\n# The rows of table `{table}` that {url} shows (made by `irq web add admin`).\n\
+             pub struct {kind}AdminRow\n"
+        );
+        for (name, ty) in &shown {
+            types += &format!("  {name}: {ty}\n");
+        }
+        types += &format!(
+            "\npub struct {kind}AdminPage\n  items: list<{kind}AdminRow>\n  number: u64\n  more: bool\n"
+        );
+        let mut text = format!(
+            "# GET {url}?number=N: the rows of table `{table}`, 50 a page, for an admin.\n\
+             # Made by `irq web add admin`; edit it freely. Columns whose names look\n\
+             # secret (password, hash, token, secret, salt, key) are left out; the row\n\
+             # types are in model.irq.\n\
+             pub struct Query\n  number: opt<u64>\n\n\
+             pub fn get(query: Query, db: Db) -> Html | err(DbError)\n  auth: role(admin)\n  reads: db\n  body:\n\
+             \x20   let mut number: u64 = 0\n    match query.number:\n      some(n):\n        number = n\n      none:\n        pass\n"
+        );
+        let names: Vec<&str> = shown.iter().map(|(n, _)| n.as_str()).collect();
+        text += &format!(
+            "    let found: {kind}AdminPage = try query_page(db, \"SELECT {} FROM {table} ORDER BY {order}\", [], number, 50)\n",
+            names.join(", ")
+        );
+        let heads: Vec<String> = names
+            .iter()
+            .map(|n| format!("element(\"th\", {{}}, [text(\"{n}\")])"))
+            .collect();
+        text += &format!(
+            "    let head: Html = element(\"tr\", {{}}, [{}])\n    let mut rows: list<Html> = [head]\n    for r in found.items:\n",
+            heads.join(", ")
+        );
+        let mut cells = Vec::new();
+        for (name, ty) in &shown {
+            let shown_value = |v: &str| {
+                if ty.contains("str") {
+                    v.to_owned()
+                } else {
+                    format!("to_str({v})")
+                }
+            };
+            if ty.starts_with("opt<") {
+                text += &format!(
+                    "      let mut shown_{name}: str = \"\"\n      match r.{name}:\n        some(v):\n          shown_{name} = {}\n        none:\n          pass\n",
+                    shown_value("v")
+                );
+                cells.push(format!("element(\"td\", {{}}, [text(shown_{name})])"));
+            } else {
+                cells.push(format!(
+                    "element(\"td\", {{}}, [text({})])",
+                    shown_value(&format!("r.{name}"))
+                ));
+            }
+        }
+        text += &format!(
+            "      rows = push(rows, element(\"tr\", {{}}, [{}]))\n",
+            cells.join(", ")
+        );
+        text += &format!(
+            "    let mut links: list<Html> = []\n    if number > 0:\n      links = push(links, element(\"a\", {{\"href\": \"?number=\" + to_str(number - 1)}}, [text(\"previous\")]))\n    if found.more:\n      links = push(links, element(\"a\", {{\"href\": \"?number=\" + to_str(number + 1)}}, [text(\"next\")]))\n\
+             \x20   return ok(page(\"Admin: {table}\", [element(\"h1\", {{}}, [text(\"{table}\")]), element(\"table\", {{}}, rows), element(\"nav\", {{}}, links)]))\n"
+        );
+        let path = Path::new("app").join(&feature).join("routes").join("admin");
+        write_new(root, &path.join(format!("{slug}.irq")), &text, &mut made)?;
+        let model = Path::new("app").join(&feature).join("model.irq");
+        let before = std::fs::read_to_string(root.join(&model)).unwrap_or_default();
+        std::fs::write(root.join(&model), before + &types)
+            .map_err(|e| format!("{}: {e}", model.display()))?;
+        if !made.contains(&model) {
+            made.push(model);
+        }
+        urls.push(url);
+    }
+    if made.is_empty() {
+        return Err("no table has a column the admin can show (INTEGER or TEXT)".into());
+    }
+    Ok((made, urls))
+}

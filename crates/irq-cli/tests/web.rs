@@ -3511,3 +3511,99 @@ fn tokens_confirm_addresses_and_reset_passwords_once() {
     assert!(!kept.contains(&newer) && !kept.contains(&older));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `irq web add admin` makes one paged, admin-only page per table, in the
+/// feature that owns it, without the secret columns; the app still checks,
+/// its cases pass, and the built server shows the rows.
+#[test]
+fn the_generated_admin_shows_tables_to_admins_only() {
+    let app = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/web/tasks");
+    let dir = temp_dir("admin");
+    let copy = dir.join("app");
+    copy_tree(&app, &copy);
+    let (ok, report) = json_of(&["web", "add", "admin", copy.to_str().unwrap()]);
+    assert!(ok, "{report}");
+    assert_eq!(
+        report["urls"],
+        serde_json::json!(["/accounts/admin/accounts", "/tasks/admin/tasks"]),
+        "{report}"
+    );
+    let page =
+        std::fs::read_to_string(copy.join("app/accounts/routes/admin/accounts.irq")).unwrap();
+    assert!(page.contains("auth: role(admin)"), "{page}");
+    assert!(!page.contains("password_hash"), "{page}");
+    // Asked twice, it changes nothing.
+    let (ok, report) = json_of(&["web", "add", "admin", copy.to_str().unwrap()]);
+    assert!(!ok, "{report}");
+    let cases = copy.join("app/tasks/tests.http.toml");
+    let mut text = std::fs::read_to_string(&cases).unwrap();
+    text += r#"
+[[case]]
+name = "the admin page needs a session"
+request = { method = "GET", path = "/tasks/admin/tasks" }
+expect = { status = 401 }
+
+[[case]]
+name = "and the admin role"
+request = { method = "GET", path = "/accounts/admin/accounts", token = "{bob}" }
+expect = { status = 403 }
+
+[[case]]
+name = "the admin sees it"
+request = { method = "GET", path = "/accounts/admin/accounts?number=0", token = "{ada}" }
+expect = { status = 200 }
+"#;
+    std::fs::write(&cases, text).unwrap();
+    let (ok, report) = json_of(&["web", "test", copy.to_str().unwrap()]);
+    assert!(ok, "{report}");
+    let binary = dir.join(format!("tasks{}", std::env::consts::EXE_SUFFIX));
+    let built = irq()
+        .args(["web", "build"])
+        .arg(&copy)
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&built.stdout),
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let mut command = Command::new(&binary);
+    command
+        .args(["--port", "0", "--db"])
+        .arg(dir.join("built.db"));
+    let server = launch(command);
+    let p = server.port;
+    for (email, password) in [
+        ("ada@example.com", "correct horse"),
+        ("bob@example.com", "battery staple"),
+    ] {
+        let body = format!(r#"{{"email":"{email}","password":"{password}"}}"#);
+        assert_eq!(request(p, "POST", "/accounts", Some(&body)).0, 200);
+    }
+    let (status, login) = request(
+        p,
+        "POST",
+        "/accounts/login",
+        Some(r#"{"email":"ada@example.com","password":"correct horse"}"#),
+    );
+    assert_eq!(status, 200, "{login}");
+    let token = login["token"].as_str().unwrap().to_owned();
+    let get = |path: &str, token: &str| {
+        raw(
+            p,
+            format!("GET {path} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\n\r\n")
+                .as_bytes(),
+        )
+    };
+    let (status, _, body) = get("/accounts/admin/accounts", &token);
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("bob@example.com"), "{body}");
+    assert!(
+        !body.contains("password") && !body.contains("argon"),
+        "{body}"
+    );
+    let (status, _, body) = get("/accounts/admin/accounts", "not-a-session");
+    assert_eq!(status, 401, "{body}");
+}
