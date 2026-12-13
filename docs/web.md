@@ -170,7 +170,7 @@ A route's parameters must use these names and types, in this order:
 | `query: Query` | `?a=1&b=x`; fields are `str`, `bool`, integers or `opt` of one (missing = `none`) | `400` with `"field"`; unknown and repeated keys are rejected |
 | `payload: Payload` | the JSON body, decoded strictly ([guide §13](guide.md#13-strings-and-json)) | `415` without `Content-Type: application/json`; `400` with the `"field"` where decoding stopped, such as `items[1].quantity` |
 | `user: CurrentUser` | the session of the request (`auth: user` or `role(...)` only) | `401`/`403` before anything else ([below](#who-may-call-a-route)) |
-| `clock: Clock`, `env: Env`, `secrets: Secrets`, `http: Http`, `uploads: Uploads`, `mail: Mail`, `db: Db` | granted by the server | — |
+| `clock: Clock`, `env: Env`, `secrets: Secrets`, `http: Http`, `uploads: Uploads`, `mail: Mail`, `events: Events`, `db: Db` | granted by the server | — |
 
 (`body` is reserved by the language for the `body:` section, hence `payload`.)
 
@@ -875,6 +875,64 @@ expect = { status = 200, mails = [{ to = "ada@example.com", subject = "Photo rec
 ```
 
 `mails = []` checks that the case sent nothing; `text` is a part of the message.
+
+## Live updates: server-sent events
+
+A `get` route that returns `EventStream` keeps its connection open. From then on,
+everything the app publishes to its topic reaches the browser:
+
+```irq
+# GET /rooms/:id/events
+pub fn get(path: Path, events: Events) -> EventStream
+  auth: none
+  reads: events
+  body:
+    return listen(events, "room-" + to_str(path.id))
+
+# POST /rooms/:id/messages
+pub fn post(path: Path, payload: Payload, events: Events) -> () | err(Empty)
+  auth: none
+  writes: events
+  body:
+    if payload.text == "":
+      return err(Empty)
+    publish(events, "room-" + to_str(path.id), payload.text)
+    return ok(())
+```
+
+In the browser:
+
+```js
+new EventSource("/rooms/1/events").onmessage = (e) => show(e.data);
+```
+
+The rules:
+
+- **A failed request publishes nothing.** Messages wait until the request ends. They go
+  out only if it succeeded, as mail does, so a listener never hears about a change that
+  was rolled back.
+- **Authorization happens before the stream opens.** The route's `auth:` and its body
+  run once. Choose the topic from what the user may see, such as
+  `"user-" + to_str(user_id(user))`.
+- **Each line of the data is one `data:` line.** A topic has 1 to 200 bytes. A message
+  over 64 KiB is not sent.
+- **The server protects itself.**
+  - At most half of `max_connections` streams are open at once; past that, `503`.
+  - A client 256 messages behind is closed, and the browser reconnects after 3 seconds.
+  - Every 15 seconds the stream sends a `: ping` comment, so the server notices when a
+    client has gone.
+- **There is no history.** A listener hears what is published while it is connected.
+  Load the current state with an ordinary route first.
+- **Streams live in one server process.** A job in the built server publishes too.
+  `irq web job` runs in a process of its own, so its messages reach no stream, and
+  several servers behind a proxy do not share streams.
+- **What `irq web check` refuses:**
+  - an `EventStream` on a method other than `get`;
+  - an `EventStream` route with `cache:`;
+  - `publish` without `writes: events`, and `listen` without `reads: events`.
+
+In `tests.http.toml`, a stream answers `200` with an empty body. The integration tests
+open real streams against `irq web dev` and the built server.
 
 ## Jobs: work on a schedule
 

@@ -5,6 +5,12 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **Server-sent events.** A `get` route returning `EventStream` (`listen(events,
+  topic)`) keeps the connection open. `publish(events, topic, data)` from any route or
+  job reaches every listener of that topic, and only if the request succeeds. Streams
+  are capped at half of `max_connections`, and slow clients are closed
+  ([web guide](docs/web.md#live-updates-server-sent-events)).
+
 - **A generated admin.** `irq web add admin <app>` writes one HTML page per table:
   `auth: role(admin)`, 50 rows a page through `query_page`, in the feature that owns the
   table. Columns whose names look secret (`password`, `hash`, `token`, ...) are left out.

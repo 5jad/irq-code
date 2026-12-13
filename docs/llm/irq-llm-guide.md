@@ -160,6 +160,11 @@ Mail: `send_mail(mail: Mail, to, subject, text) -> () | err(InvalidMail)` (`writ
 sent only if the request succeeds). Jobs: `[jobs.name] run = "feature.function" every = "1h"`
 in irq.toml; the function is a `pub fn` in service.irq taking only capabilities
 (clock, env, secrets, http, uploads, mail, db, in that order) and returning `()`.
+Live updates: a `get` route `fn get(path: Path, events: Events) -> EventStream` with
+`reads: events` returns `listen(events, "room-" + to_str(path.id))`. Any route with
+`writes: events` calls `publish(events, topic, text)`, which is sent only if the request
+succeeds. Never use `cache:` on a stream. Admin pages: run `irq web add admin <app>`
+rather than writing table pages by hand.
 Languages: irq.toml `[i18n] languages = ["ar", "en"]` (default first) and
 `locales/ar.toml` with lines `Welcome = "أهلاً"` (CamelCase keys). `use i18n`; a route takes
 `lang: i18n.Lang` (after `user`); `i18n.t(lang, i18n.Welcome) -> str`, `i18n.dir(lang)`
