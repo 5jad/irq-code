@@ -1,0 +1,8 @@
+pub struct Account
+  id: i64
+  email: str
+  confirmed: bool
+
+pub struct Login
+  id: i64
+  password_hash: str

@@ -996,6 +996,15 @@ impl<'m, 'h> Machine<'m, 'h> {
                     DbValue::Text(roles.join(",")),
                 ]
             }
+            "issue_token" => vec![
+                DbValue::Text(text(&values[1])),
+                DbValue::Int(int(&values[2]) as i64),
+                DbValue::Int(i64::try_from(int(&values[3])).unwrap_or(i64::MAX)),
+            ],
+            "redeem_token" => vec![
+                DbValue::Text(text(&values[1])),
+                DbValue::Text(text(&values[2])),
+            ],
             "end_session" => vec![DbValue::Text(
                 field(&values[0], "session")
                     .map(|s| text(&s))
@@ -1023,14 +1032,21 @@ impl<'m, 'h> Machine<'m, 'h> {
             ))));
         };
         let error = match name {
-            "start_session" | "end_session" => Some("DbError"),
+            "start_session" | "end_session" | "issue_token" => Some("DbError"),
             "http_get" | "http_post" => Some("HttpError"),
             "download" | "delete_upload" => Some("NotFound"),
             "send_mail" => Some("InvalidMail"),
             _ => None,
         };
         Some(match host.native(name, &args) {
-            Ok(DbValue::Int(n)) if name == "upload_size" => Ok(Ok(Value::Int(i128::from(n)))),
+            Ok(DbValue::Int(n)) if name == "upload_size" || name == "redeem_token" => {
+                Ok(Ok(Value::Int(i128::from(n))))
+            }
+            Err(e) if name == "redeem_token" => Ok(Err(if e == "InvalidToken" {
+                "InvalidToken".into()
+            } else {
+                "DbError".into()
+            })),
             Ok(DbValue::Text(s)) => Ok(Ok(Value::Str(s))),
             Ok(DbValue::Int(n)) => Ok(Ok(Value::Bool(n != 0))),
             Ok(DbValue::Null) => Ok(Ok(Value::Unit)),

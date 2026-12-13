@@ -1,0 +1,12 @@
+pub struct Payload
+  token: str
+  password: str
+
+# POST /accounts/password/reset
+pub fn post(payload: Payload, db: Db) -> () | err(InvalidToken, DbError)
+  auth: none
+  reads: db
+  writes: db
+  body:
+    try reset(db, payload.token, payload.password)
+    return ok(())

@@ -457,6 +457,35 @@ pub fn get(user: CurrentUser, db: Db) -> list<Task> | err(DbError)
 - An app with `auth: user` routes, sessions or passwords uses the native runtime, so
   it builds with cargo, like an app with a database.
 
+### One-time tokens: confirming an address, resetting a password
+
+```text
+# When the account is made: mail a link that confirms the address.
+let token: str = try issue_token(db, "confirm_email", id, 1440)
+try send_mail(mail, email, "Confirm your address", "https://site.example/confirm?token=" + token)
+
+# When the link is opened:
+let id: i64 = try redeem_token(db, "confirm_email", payload.token)
+```
+
+| Built-in | Result | Fails with | Effect |
+| --- | --- | --- | --- |
+| `issue_token(db, "purpose", user_id, minutes)` | the token, `str` | `DbError` | `writes: db` |
+| `redeem_token(db, "purpose", token)` | the user id, `i64` | `InvalidToken`, `DbError` | `writes: db` |
+
+- **The purpose is a literal** of lowercase letters and `_`. A token is good only for
+  its own purpose: a confirmation link never resets a password.
+- **A token works once.** Redeeming deletes it; of two requests with the same token,
+  one wins. It also stops working after `minutes` (1 minute to a week).
+- **Only the newest link works.** Issuing a token ends the user's earlier tokens for
+  the same purpose, and expired tokens are cleared.
+- **Nothing to tell apart.** An unknown, used, expired, wrong-purpose or malformed token
+  is the same `InvalidToken`. For "forgot my password", answer alike whether or not the
+  address has an account (mail only when it has one).
+- Like sessions, a token is 32 random bytes in hex, made in the request's transaction
+  (it exists only if the request succeeds), and the database keeps only its SHA-256, in
+  the framework's `irq_tokens` table.
+
 `examples/web/tasks` shows the whole flow:
 - registration, where the first account is the admin;
 - login with the same answer for a wrong address and a wrong password;

@@ -1,0 +1,12 @@
+pub struct Payload
+  email: str
+  password: str
+
+# POST /accounts
+pub fn post(payload: Payload, mail: Mail, db: Db) -> Account | err(EmailTaken, InvalidMail, DbError)
+  auth: none
+  reads: db
+  writes: db, mail
+  body:
+    let a: Account = try register(mail, db, payload.email, payload.password)
+    return ok(a)

@@ -3351,3 +3351,163 @@ fn a_site_answers_in_the_visitors_language() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The text of every message waiting in `outbox`, oldest first (its body is
+/// base64).
+fn outbox_texts(outbox: &Path) -> Vec<String> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(outbox)
+        .map(|d| {
+            d.filter_map(Result::ok)
+                .map(|e| e.path())
+                .filter(|p| p.is_file())
+                .collect()
+        })
+        .unwrap_or_default();
+    files.sort_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
+    let decode = |text: &str| -> Vec<u8> {
+        let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut bits: u32 = 0;
+        let mut count = 0;
+        let mut out = Vec::new();
+        for c in text.bytes() {
+            let Some(v) = alphabet.iter().position(|a| *a == c) else {
+                continue;
+            };
+            bits = (bits << 6) | v as u32;
+            count += 6;
+            if count >= 8 {
+                count -= 8;
+                out.push((bits >> count) as u8);
+            }
+        }
+        out
+    };
+    files
+        .iter()
+        .map(|f| {
+            let raw = std::fs::read_to_string(f).unwrap();
+            let body = raw.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+            String::from_utf8(decode(body)).unwrap()
+        })
+        .collect()
+}
+
+/// The last `token=` in the outbox's newest message.
+fn mailed_token(outbox: &Path) -> String {
+    let texts = outbox_texts(outbox);
+    let text = texts.last().expect("a message");
+    text.rsplit("token=")
+        .next()
+        .unwrap()
+        .chars()
+        .take_while(|c| c.is_ascii_hexdigit())
+        .collect()
+}
+
+/// One-time tokens: confirming an address and resetting a password. A token
+/// works once, only for its purpose, and only the newest one per purpose.
+#[test]
+fn tokens_confirm_addresses_and_reset_passwords_once() {
+    let app = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/reset");
+    let dir = temp_dir("reset");
+    let copy = dir.join("app");
+    copy_tree(&app, &copy);
+    let (ok, report) = json_of(&["web", "test", copy.to_str().unwrap()]);
+    assert!(ok, "{report}");
+    assert_eq!(report["passed"], 6, "{report}");
+    let binary = dir.join(format!("reset{}", std::env::consts::EXE_SUFFIX));
+    let built = irq()
+        .args(["web", "build"])
+        .arg(&copy)
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&built.stdout),
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let mut command = Command::new(&binary);
+    command
+        .current_dir(&dir)
+        .args(["--port", "0", "--db"])
+        .arg(dir.join("built.db"));
+    let server = launch(command);
+    let p = server.port;
+    let outbox = dir.join("data/outbox");
+    let post = |path: &str, body: &str| request(p, "POST", path, Some(body));
+    let (status, body) = post(
+        "/accounts",
+        r#"{"email":"ali@example.iq","password":"first secret"}"#,
+    );
+    assert_eq!(
+        (status, body["confirmed"].clone()),
+        (200, Value::Bool(false))
+    );
+    let confirm = mailed_token(&outbox);
+    assert_eq!(confirm.len(), 64);
+    // A confirmation token does not reset a password.
+    let wrong = format!(r#"{{"token":"{confirm}","password":"stolen"}}"#);
+    assert_eq!(post("/accounts/password/reset", &wrong).0, 400);
+    let token = format!(r#"{{"token":"{confirm}"}}"#);
+    let (status, body) = post("/accounts/confirm", &token);
+    assert_eq!(
+        (status, body["confirmed"].clone()),
+        (200, Value::Bool(true))
+    );
+    // Once.
+    let (status, body) = post("/accounts/confirm", &token);
+    assert_eq!(
+        (status, body["error"].clone()),
+        (400, serde_json::json!("InvalidToken"))
+    );
+    // Two resets asked: only the newest link works.
+    let forgot = r#"{"email":"ali@example.iq"}"#;
+    assert_eq!(post("/accounts/password/forgot", forgot).0, 204);
+    let older = mailed_token(&outbox);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    assert_eq!(post("/accounts/password/forgot", forgot).0, 204);
+    let newer = mailed_token(&outbox);
+    assert_ne!(older, newer);
+    let reset = |t: &str| {
+        post(
+            "/accounts/password/reset",
+            &format!(r#"{{"token":"{t}","password":"second secret"}}"#),
+        )
+    };
+    assert_eq!(reset(&older).0, 400);
+    assert_eq!(reset(&newer.to_ascii_uppercase()).0, 204);
+    assert_eq!(reset(&newer).0, 400);
+    let login = |password: &str| {
+        post(
+            "/accounts/login",
+            &format!(r#"{{"email":"ali@example.iq","password":"{password}"}}"#),
+        )
+        .0
+    };
+    assert_eq!((login("first secret"), login("second secret")), (401, 204));
+    // An unknown address gets the same answer and no mail.
+    let before = outbox_texts(&outbox).len();
+    assert_eq!(
+        post(
+            "/accounts/password/forgot",
+            r#"{"email":"nobody@example.iq"}"#
+        )
+        .0,
+        204
+    );
+    assert_eq!(outbox_texts(&outbox).len(), before);
+    // The database keeps only hashes of tokens.
+    drop(server);
+    let db = rusqlite::Connection::open(dir.join("built.db")).unwrap();
+    let kept: Vec<String> = db
+        .prepare("SELECT token_hash FROM irq_tokens")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert!(!kept.contains(&newer) && !kept.contains(&older));
+    let _ = std::fs::remove_dir_all(&dir);
+}

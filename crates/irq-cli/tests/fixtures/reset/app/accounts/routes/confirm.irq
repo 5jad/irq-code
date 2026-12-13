@@ -1,0 +1,11 @@
+pub struct Payload
+  token: str
+
+# POST /accounts/confirm
+pub fn post(payload: Payload, db: Db) -> Account | err(InvalidToken, DbError)
+  auth: none
+  reads: db
+  writes: db
+  body:
+    let a: Account = try confirm(db, payload.token)
+    return ok(a)

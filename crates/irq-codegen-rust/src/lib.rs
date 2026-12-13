@@ -224,6 +224,14 @@ fn __rt_session_start(user_id: i64, roles: &Vec<String>) -> Result<String, IrqEr
     __rt_start_session(user_id, roles).map_err(|e| { __rt_db_log(&e); IrqError::DbError })
 }
 #[allow(dead_code)]
+fn __rt_token_issue(purpose: &str, user_id: i64, minutes: u64) -> Result<String, IrqError> {
+    __rt_issue_token(purpose, user_id, minutes).map_err(|e| { __rt_db_log(&e); IrqError::DbError })
+}
+#[allow(dead_code)]
+fn __rt_token_redeem(purpose: &str, token: &str) -> Result<i64, IrqError> {
+    __rt_redeem_token(purpose, token).map_err(|e| if e == "InvalidToken" { IrqError::InvalidToken } else { __rt_db_log(&e); IrqError::DbError })
+}
+#[allow(dead_code)]
 fn __rt_session_end(user: &IrqCurrentUser) -> Result<(), IrqError> {
     __rt_end_session(&user.session).map_err(|e| { __rt_db_log(&e); IrqError::DbError })
 }
@@ -2349,6 +2357,17 @@ fn emit_intrinsic(name: &str, args: &[Expression], ty: &Type) -> Result<String, 
             emit_borrow(&args[2])?
         ),
         "end_session" => format!("__rt_session_end({})", emit_borrow(&args[0])?),
+        "issue_token" => format!(
+            "__rt_token_issue({}, {}, {})",
+            emit_borrow(&args[1])?,
+            index(2)?,
+            index(3)?
+        ),
+        "redeem_token" => format!(
+            "__rt_token_redeem({}, {})",
+            emit_borrow(&args[1])?,
+            emit_borrow(&args[2])?
+        ),
         "text" => format!("__rt_html_escape({})", emit_borrow(&args[0])?),
         "redirect" => format!("__rt_redirect({}, None)", emit_borrow(&args[0])?),
         "sign_in" => format!(

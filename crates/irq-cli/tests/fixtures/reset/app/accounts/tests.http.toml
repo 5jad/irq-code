@@ -1,0 +1,29 @@
+[[case]]
+name = "an account is made, not yet confirmed"
+request = { method = "POST", path = "/accounts", body = { email = "ali@example.iq", password = "a long secret" } }
+expect = { status = 200, body = { id = 1, confirmed = false } }
+
+[[case]]
+name = "a made-up token confirms nothing"
+request = { method = "POST", path = "/accounts/confirm", body = { token = "0000000000000000000000000000000000000000000000000000000000000000" } }
+expect = { status = 400, body = { error = "InvalidToken" } }
+
+[[case]]
+name = "a token of the wrong shape"
+request = { method = "POST", path = "/accounts/confirm", body = { token = "x' OR 1=1 --" } }
+expect = { status = 400, body = { error = "InvalidToken" } }
+
+[[case]]
+name = "forgetting answers alike for any address"
+request = { method = "POST", path = "/accounts/password/forgot", body = { email = "nobody@example.iq" } }
+expect = { status = 204 }
+
+[[case]]
+name = "and for a known one"
+request = { method = "POST", path = "/accounts/password/forgot", body = { email = "ali@example.iq" } }
+expect = { status = 204 }
+
+[[case]]
+name = "a reset needs a real token"
+request = { method = "POST", path = "/accounts/password/reset", body = { token = "1111111111111111111111111111111111111111111111111111111111111111", password = "new" } }
+expect = { status = 400, body = { error = "InvalidToken" } }

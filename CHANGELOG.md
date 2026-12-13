@@ -5,6 +5,13 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **One-time tokens.** `issue_token(db, "reset_password", user_id, 30)` gives a token to
+  mail; `redeem_token(db, "reset_password", token)` gives the user id once, or
+  `InvalidToken`. A token is good only for its literal purpose, until it expires, and
+  only the newest per user and purpose; the database keeps only its SHA-256. For
+  password resets and email confirmation
+  ([web guide](docs/web.md#one-time-tokens-confirming-an-address-resetting-a-password)).
+
 - **Pages from the database.** `let p: Page<Task> = try query_page(db, "SELECT ... ORDER BY
   id", [...], number, size)` fills the app's own struct of `items`, `number` and `more`. It
   adds `LIMIT ? OFFSET ?` itself and reads one row more than the size, so `more` is exact;

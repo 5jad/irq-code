@@ -816,6 +816,8 @@ pub const INTRINSICS: &[(&str, &[&str])] = &[
     ("hash_password", &[]),
     ("verify_password", &[]),
     ("start_session", &["DbError"]),
+    ("issue_token", &["DbError"]),
+    ("redeem_token", &["InvalidToken", "DbError"]),
     ("end_session", &["DbError"]),
     ("read_secret", &[]),
     ("http_get", &["HttpError"]),
@@ -1018,6 +1020,8 @@ pub const NATIVE_INTRINSICS: &[&str] = &[
     "verify_password",
     "start_session",
     "end_session",
+    "issue_token",
+    "redeem_token",
     "http_get",
     "http_post",
     "send_mail",
@@ -1082,6 +1086,7 @@ pub const BUILTIN_ERROR_TAGS: &[&str] = &[
     "DbError",
     "HttpError",
     "InvalidMail",
+    "InvalidToken",
     "InvalidTime",
 ];
 
@@ -1105,7 +1110,9 @@ pub fn intrinsic_effects(name: &str) -> (&'static [&'static str], &'static [&'st
         "http_post" => (&[], &["net"]),
         "now_ms" => (&["clock"], &[]),
         "query" | "query_one" | "query_opt" | "query_page" => (&["db"], &[]),
-        "execute" | "insert" | "start_session" | "end_session" => (&[], &["db"]),
+        "execute" | "insert" | "start_session" | "end_session" | "issue_token" | "redeem_token" => {
+            (&[], &["db"])
+        }
         "download" => (&["uploads"], &[]),
         "save_upload" | "delete_upload" => (&[], &["uploads"]),
         "send_mail" => (&[], &["mail"]),

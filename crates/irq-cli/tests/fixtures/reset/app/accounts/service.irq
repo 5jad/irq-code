@@ -1,0 +1,59 @@
+# A link that confirms the address, mailed when the account is made.
+pub fn register(mail: Mail, db: Db, email: str, password: str) -> Account | err(EmailTaken, InvalidMail, DbError)
+  reads: db
+  writes: db, mail
+  body:
+    let taken: opt<Login> = try query_opt(db, "SELECT id, password_hash FROM accounts WHERE email = ?", [email])
+    if taken != none:
+      return err(EmailTaken)
+    let id: i64 = try insert(db, "INSERT INTO accounts (email, password_hash, confirmed) VALUES (?, ?, ?)", [email, hash_password(password), false])
+    let token: str = try issue_token(db, "confirm_email", id, 1440)
+    try send_mail(mail, email, "Confirm your address", "Open https://site.example/confirm?token=" + token)
+    return ok(Account(id: id, email: email, confirmed: false))
+
+pub fn confirm(db: Db, token: str) -> Account | err(InvalidToken, DbError)
+  reads: db
+  writes: db
+  body:
+    let id: i64 = try redeem_token(db, "confirm_email", token)
+    let changed: u64 = try execute(db, "UPDATE accounts SET confirmed = ? WHERE id = ?", [true, id])
+    let account: opt<Account> = try query_opt(db, "SELECT id, email, confirmed FROM accounts WHERE id = ?", [id])
+    match account:
+      some(a):
+        return ok(a)
+      none:
+        return err(InvalidToken)
+
+# The same answer whether or not the address has an account.
+pub fn forgot(mail: Mail, db: Db, email: str) -> () | err(InvalidMail, DbError)
+  reads: db
+  writes: db, mail
+  body:
+    let found: opt<Login> = try query_opt(db, "SELECT id, password_hash FROM accounts WHERE email = ?", [email])
+    match found:
+      some(login):
+        let token: str = try issue_token(db, "reset_password", login.id, 30)
+        try send_mail(mail, email, "Reset your password", "Open https://site.example/reset?token=" + token)
+      none:
+        pass
+    return ok(())
+
+pub fn reset(db: Db, token: str, password: str) -> () | err(InvalidToken, DbError)
+  reads: db
+  writes: db
+  body:
+    let id: i64 = try redeem_token(db, "reset_password", token)
+    let changed: u64 = try execute(db, "UPDATE accounts SET password_hash = ? WHERE id = ?", [hash_password(password), id])
+    return ok(())
+
+pub fn login(db: Db, email: str, password: str) -> () | err(WrongPassword, DbError)
+  reads: db
+  body:
+    let found: opt<Login> = try query_opt(db, "SELECT id, password_hash FROM accounts WHERE email = ?", [email])
+    match found:
+      some(l):
+        if verify_password(password, l.password_hash):
+          return ok(())
+      none:
+        pass
+    return err(WrongPassword)

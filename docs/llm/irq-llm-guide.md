@@ -134,6 +134,9 @@ For a signed-in user, take `user: CurrentUser` (after `payload`, before `db`) an
 built by code. Sessions: `try start_session(db, id, roles) -> str` (the token) and
 `try end_session(user)`, both `writes: db`. Passwords: `hash_password(p) -> str` and
 `verify_password(p, hash) -> bool`. Filter every query by its owner (`WHERE owner = ?`).
+Reset/confirm links: `try issue_token(db, "reset_password", user_id, 30) -> str` (mail it),
+`try redeem_token(db, "reset_password", token) -> i64 | err(InvalidToken)` (once; literal purpose;
+both `writes: db`). Answer "forgot password" alike for unknown addresses.
 If unsure, use `auth: user`, not `none`.
 Secrets: list names in irq.toml `[secrets] names = ["API_KEY"]`; read with
 `read_secret(secrets, "API_KEY") -> opt<str>` (`secrets: Secrets`, `reads: secrets`, literal name).

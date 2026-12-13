@@ -1,0 +1,11 @@
+pub struct Payload
+  email: str
+  password: str
+
+# POST /accounts/login
+pub fn post(payload: Payload, db: Db) -> () | err(WrongPassword, DbError)
+  auth: none
+  reads: db
+  body:
+    try login(db, payload.email, payload.password)
+    return ok(())

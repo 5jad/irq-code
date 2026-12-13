@@ -472,7 +472,7 @@ pub(crate) fn __rt_db_run(op: &str, sql: &str, params: &[IrqDbValue]) -> Result<
 }
 
 /// The framework's own tables, in the portable subset.
-const __RT_DB_INTERNAL: &str = "CREATE TABLE IF NOT EXISTS irq_migrations (name TEXT PRIMARY KEY, sql TEXT NOT NULL); CREATE TABLE IF NOT EXISTS irq_sessions (token_hash TEXT PRIMARY KEY, user_id BIGINT NOT NULL, roles TEXT NOT NULL, expires_ms BIGINT NOT NULL);";
+const __RT_DB_INTERNAL: &str = "CREATE TABLE IF NOT EXISTS irq_migrations (name TEXT PRIMARY KEY, sql TEXT NOT NULL); CREATE TABLE IF NOT EXISTS irq_sessions (token_hash TEXT PRIMARY KEY, user_id BIGINT NOT NULL, roles TEXT NOT NULL, expires_ms BIGINT NOT NULL); CREATE TABLE IF NOT EXISTS irq_tokens (token_hash TEXT PRIMARY KEY, purpose TEXT NOT NULL, user_id BIGINT NOT NULL, expires_ms BIGINT NOT NULL);";
 
 /// Applies the migrations not applied yet, in order, each in its own
 /// transaction, and records them in `irq_migrations`. A migration that changed
@@ -618,6 +618,81 @@ pub(crate) fn __rt_start_session(user_id: i64, roles: &[String]) -> Result<Strin
         ],
     )?;
     Ok(token)
+}
+
+/// The longest a one-time token lives, in minutes (a week).
+const __RT_TOKEN_MINUTES: u64 = 7 * 24 * 60;
+
+/// A one-time token for `purpose` and `user_id` (a password reset, an email
+/// confirmation), valid for `minutes` (1 .. a week). Only its SHA-256 is kept,
+/// in the request's transaction; the user's earlier tokens for the same
+/// purpose stop working, so only the newest link does.
+pub(crate) fn __rt_issue_token(
+    purpose: &str,
+    user_id: i64,
+    minutes: u64,
+) -> Result<String, String> {
+    let minutes = minutes.clamp(1, __RT_TOKEN_MINUTES);
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
+    let token: String = bytes.iter().map(|b| format!("{:02x}", b)).collect();
+    let now = __rt_now();
+    __rt_db_run(
+        "execute",
+        "DELETE FROM irq_tokens WHERE (purpose = ? AND user_id = ?) OR expires_ms <= ?",
+        &[
+            IrqDbValue::Text(purpose.to_string()),
+            IrqDbValue::Int(user_id),
+            IrqDbValue::Int(now),
+        ],
+    )?;
+    __rt_db_run(
+        "execute",
+        "INSERT INTO irq_tokens (token_hash, purpose, user_id, expires_ms) VALUES (?, ?, ?, ?)",
+        &[
+            IrqDbValue::Text(__rt_sha256_hex(&token)),
+            IrqDbValue::Text(purpose.to_string()),
+            IrqDbValue::Int(user_id),
+            IrqDbValue::Int(now + minutes as i64 * 60_000),
+        ],
+    )?;
+    Ok(token)
+}
+
+/// The user a token was issued to, once: the token is deleted as it is
+/// used. `Err("InvalidToken")` for a token that is unknown, for another
+/// purpose, expired or already used (all alike, so none can be told apart).
+pub(crate) fn __rt_redeem_token(purpose: &str, token: &str) -> Result<i64, String> {
+    let invalid = || Err("InvalidToken".to_string());
+    if token.len() != 64 || !token.chars().all(|c| c.is_ascii_hexdigit()) {
+        return invalid();
+    }
+    let hash = __rt_sha256_hex(&token.to_ascii_lowercase());
+    let found = __rt_db_run(
+        "query",
+        "SELECT user_id FROM irq_tokens WHERE token_hash = ? AND purpose = ? AND expires_ms > ?",
+        &[
+            IrqDbValue::Text(hash.clone()),
+            IrqDbValue::Text(purpose.to_string()),
+            IrqDbValue::Int(__rt_now()),
+        ],
+    )?;
+    let user = match found {
+        __RtDbOut::Rows(_, rows) => match rows.first().map(|r| &r[0]) {
+            Some(IrqDbValue::Int(id)) => *id,
+            _ => return invalid(),
+        },
+        _ => return invalid(),
+    };
+    // Deleting it is what uses it: of two requests with one token, one wins.
+    match __rt_db_run(
+        "execute",
+        "DELETE FROM irq_tokens WHERE token_hash = ?",
+        &[IrqDbValue::Text(hash)],
+    )? {
+        __RtDbOut::Changed(1) => Ok(user),
+        _ => invalid(),
+    }
 }
 
 /// Ends the session the request came with (`session` is its token hash).

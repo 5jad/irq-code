@@ -2335,7 +2335,8 @@ fn intrinsic(
         "len" | "to_str" | "parse_i64" | "keys" | "values" | "encode_json" | "decode_json"
         | "read_line" | "read_all" | "now_ms" | "assert" => 1,
         "print" | "env_var" => 2,
-        "execute" | "insert" | "start_session" => 3,
+        "execute" | "insert" | "start_session" | "redeem_token" => 3,
+        "issue_token" => 4,
         "user_id" | "hash_password" | "end_session" => 1,
         "has_role" | "verify_password" | "read_secret" | "http_get" | "page" => 2,
         "text" | "fragment" | "trusted_html" | "redirect" | "sign_out" | "stylesheet"
@@ -2669,6 +2670,30 @@ fn intrinsic(
         "end_session" => {
             expect(0, "CurrentUser")?;
             "()".to_owned()
+        }
+        "issue_token" | "redeem_token" => {
+            expect(0, "Db")?;
+            // The purpose is part of the code, like SQL: a token for
+            // "reset" never confirms an email.
+            let purpose_ok = matches!(&arguments[1], Expression::String(p)
+                if !p.is_empty() && p.len() <= 32
+                    && p.chars().all(|c| c.is_ascii_lowercase() || c == '_'));
+            if !purpose_ok {
+                return Err(at(
+                    &arguments[1],
+                    format!(
+                        "argument 2 of `{name}` is the token's purpose, a literal of lowercase letters and `_` (\"reset_password\")"
+                    ),
+                ));
+            }
+            if name == "issue_token" {
+                expect(2, "i64")?;
+                expect(3, "u64")?;
+                "str".to_owned()
+            } else {
+                expect(2, "str")?;
+                "i64".to_owned()
+            }
         }
         "execute" | "insert" => {
             db_call_arguments(name, arguments, env, ctx)?;

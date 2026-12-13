@@ -1,0 +1,11 @@
+pub struct Payload
+  email: str
+
+# POST /accounts/password/forgot
+pub fn post(payload: Payload, mail: Mail, db: Db) -> () | err(InvalidMail, DbError)
+  auth: none
+  reads: db
+  writes: db, mail
+  body:
+    try forgot(mail, db, payload.email)
+    return ok(())

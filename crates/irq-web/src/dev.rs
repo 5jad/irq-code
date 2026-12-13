@@ -263,6 +263,22 @@ impl irq_interp::DbHost for Sqlite {
                 __rt_start_session(id, &roles).map(DbValue::Text)
             }
             "end_session" => __rt_end_session(&text(0)).map(|()| DbValue::Null),
+            "issue_token" => {
+                let number = |i: usize| match args.get(i) {
+                    Some(DbValue::Int(n)) => *n,
+                    _ => 0,
+                };
+                crate::db_runtime::__rt_issue_token(
+                    &text(0),
+                    number(1),
+                    u64::try_from(number(2)).unwrap_or(0),
+                )
+                .map(DbValue::Text)
+            }
+            // Not a failure to log: a bad token is the route's `InvalidToken`.
+            "redeem_token" => {
+                return crate::db_runtime::__rt_redeem_token(&text(0), &text(1)).map(DbValue::Int);
+            }
             "http_get" => crate::db_runtime::__rt_http("GET", &text(0), None).map(DbValue::Text),
             "http_post" => {
                 crate::db_runtime::__rt_http("POST", &text(0), Some(&text(1))).map(DbValue::Text)
