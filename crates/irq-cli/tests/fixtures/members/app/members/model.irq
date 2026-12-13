@@ -7,3 +7,8 @@ pub type MemberId = i64
 pub struct Member
   id: MemberId
   email: Email
+
+pub struct Page<T>
+  items: list<T>
+  number: u64
+  more: bool

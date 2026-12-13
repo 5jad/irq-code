@@ -350,6 +350,7 @@ pub fn find(db: Db, id: TaskId) -> Task | err(NotFound, DbError)
 | `let row: opt<R> = try query_opt(db, sql, [...])` | the first row, if any | `DbError` |
 | `execute(db, sql, [...])` | rows changed, `u64` | `DbError` |
 | `insert(db, sql, [...])` | the new row's id, `i64` | `DbError` |
+| `let p: Page<R> = try query_page(db, sql, [...], number, size)` | one page of rows | `DbError` |
 
 - **SQL is always a string literal.** Values are `?` in the SQL and a list written in
   place. Building SQL from strings does not compile, so **SQL injection cannot be
@@ -359,6 +360,29 @@ pub fn find(db: Db, id: TaskId) -> Task | err(NotFound, DbError)
 - **A column** holds a scalar, an `opt` of one (NULL is `none`), or a typed ID: a struct
   with one field, such as `TaskId(value: i64)`. `bool` is stored as 0 or 1, and `dec` as
   its exact text (`"19.99"`) in a `TEXT` column.
+
+#### Pages: `query_page`
+
+```text
+pub struct Page<T>
+  items: list<T>
+  number: u64
+  more: bool
+
+pub fn page_of(db: Db, number: u64) -> Page<Task> | err(DbError)
+  reads: db
+  body:
+    let p: Page<Task> = try query_page(db, "SELECT id, title, done FROM tasks ORDER BY id", [], number, 20)
+    return ok(p)
+```
+
+- `query_page` fills **your own struct** whose fields are exactly `items: list<R>`,
+  `number: u64` and `more: bool` (a generic `Page<T>` serves every list).
+- Pages count from 0. It adds `LIMIT ? OFFSET ?` itself and reads `size + 1` rows, so
+  `more` is exact without a `COUNT(*)`. A size outside 1..1000 becomes the nearest; a
+  page past the end is empty.
+- `irq web check` requires `ORDER BY` (end it with a unique column, such as `id`, so pages
+  never repeat or skip rows) and refuses a `LIMIT` or `OFFSET` of the SQL's own.
 
 ### Checked before the app runs
 

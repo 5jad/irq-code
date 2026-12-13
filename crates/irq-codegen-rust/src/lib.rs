@@ -306,6 +306,17 @@ fn __rt_db_query_one<T: IrqDbRow>(sql: &str, params: Vec<Option<IrqDbValue>>) ->
     __rt_db_rows("query_one", sql, params)?.into_iter().next().ok_or(IrqError::NotFound)
 }
 #[allow(dead_code)]
+fn __rt_db_page<T: IrqDbRow>(sql: &str, number: u64, size: u64, mut params: Vec<Option<IrqDbValue>>) -> Result<(Vec<T>, bool), IrqError> {
+    let size = size.clamp(1, 1000);
+    let offset = number.saturating_mul(size).min(i64::MAX as u64);
+    params.push((size as i64 + 1).irq_to_db());
+    params.push((offset as i64).irq_to_db());
+    let mut items: Vec<T> = __rt_db_rows("query", &format!("{sql} LIMIT ? OFFSET ?"), params)?;
+    let more = items.len() as u64 > size;
+    items.truncate(size as usize);
+    Ok((items, more))
+}
+#[allow(dead_code)]
 fn __rt_db_query_opt<T: IrqDbRow>(sql: &str, params: Vec<Option<IrqDbValue>>) -> Result<Option<T>, IrqError> {
     Ok(__rt_db_rows("query_opt", sql, params)?.into_iter().next())
 }
@@ -2284,6 +2295,24 @@ fn emit_intrinsic(name: &str, args: &[Expression], ty: &Type) -> Result<String, 
         "env_var" => format!("__rt_env_var(&{})", index(1)?),
         "now_ms" => "__rt_now_ms()".to_owned(),
         "read_secret" => format!("__rt_secret({})", emit_borrow(&args[1])?),
+        "query_page" => {
+            let params: Vec<String> = args[4..]
+                .iter()
+                .map(|a| Ok(format!("IrqDbColumn::irq_to_db({})", emit_borrow(a)?)))
+                .collect::<Result<_, CodegenError>>()?;
+            let Type::Struct(page, _) = ty else {
+                unreachable!("checked: a page is a struct")
+            };
+            format!(
+                "{{ let __number: u64 = {}; let __size: u64 = {}; __rt_db_page({}, __number, __size, vec![{}]).map(|(__items, __more)| -> {} {{ {} {{ __irq_items: __items, __irq_number: __number, __irq_more: __more }} }}) }}",
+                emit_expr(&args[2])?,
+                emit_expr(&args[3])?,
+                emit_borrow(&args[1])?,
+                params.join(", "),
+                rust_type(ty),
+                struct_path(page)
+            )
+        }
         "query" | "query_one" | "query_opt" | "execute" | "insert" => {
             let params: Vec<String> = args[2..]
                 .iter()

@@ -5,6 +5,12 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **Pages from the database.** `let p: Page<Task> = try query_page(db, "SELECT ... ORDER BY
+  id", [...], number, size)` fills the app's own struct of `items`, `number` and `more`. It
+  adds `LIMIT ? OFFSET ?` itself and reads one row more than the size, so `more` is exact;
+  `irq web check` requires `ORDER BY` and refuses the SQL's own `LIMIT`/`OFFSET`. The size
+  is kept within 1..1000 ([web guide](docs/web.md#pages-query_page)).
+
 - **Languages.** `[i18n] languages = ["ar", "en"]` in irq.toml and `locales/<code>.toml`
   files of `Key = "text"` make a generated `i18n` module: `i18n.t(lang, i18n.Welcome)`,
   `i18n.dir(lang)` (`rtl`/`ltr`), `i18n.code(lang)`. A key that does not exist is a type

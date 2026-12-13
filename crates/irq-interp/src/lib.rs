@@ -32,7 +32,7 @@ mod html {
     include!("../../irq-codegen-rust/src/html_runtime.rs");
 }
 
-pub use db::{DbHost, DbOutput, DbValue};
+pub use db::{DbHost, DbOutput, DbValue, page_row};
 
 use irq_ast::{BinaryOp, UnaryOp};
 use irq_hir::{ErrorValue, Expression, ExpressionKind, Function, Module, Statement, Type};
@@ -1055,6 +1055,9 @@ impl<'m, 'h> Machine<'m, 'h> {
         let Value::Str(sql) = &values[1] else {
             unreachable!("checked: the SQL is a string")
         };
+        if name == "query_page" {
+            return self.page(values, ty);
+        }
         let Some(params) = values[2..]
             .iter()
             .map(db::to_db)
@@ -1099,6 +1102,58 @@ impl<'m, 'h> Machine<'m, 'h> {
             }
             _ => Err("DbError".into()),
         })
+    }
+
+    /// `query_page(db, sql, [values], number, size)` (lowered as `db, sql,
+    /// number, size, values...`): `size + 1` rows from `number * size`, so
+    /// `more` says whether another page follows.
+    fn page(&mut self, values: &[Value], ty: &Type) -> Result<Result<Value, Failure>, Trap> {
+        let (module, modules) = (self.module, self.modules);
+        let Some((row_ty, row_module)) = db::page_row(modules, module, ty) else {
+            return Ok(Err("DbError".into()));
+        };
+        let Value::Str(sql) = &values[1] else {
+            unreachable!("checked: the SQL is a string")
+        };
+        let number = u64::try_from(int(&values[2])).unwrap_or(u64::MAX);
+        let size = u64::try_from(int(&values[3]))
+            .unwrap_or(0)
+            .clamp(1, irq_ast::PAGE_LIMIT);
+        let offset = number.saturating_mul(size).min(i64::MAX as u64);
+        let Some(mut params) = values[4..]
+            .iter()
+            .map(db::to_db)
+            .collect::<Option<Vec<_>>>()
+        else {
+            return Ok(Err("DbError".into()));
+        };
+        params.push(DbValue::Int((size + 1) as i64));
+        params.push(DbValue::Int(offset as i64));
+        let host = self.db.as_deref_mut().ok_or_else(|| {
+            Trap::Unsupported(
+                "`query_page` needs a database (run the app with `irq web dev` or `irq web test`)"
+                    .into(),
+            )
+        })?;
+        let Ok(DbOutput::Rows { columns, rows }) =
+            host.run("query", &format!("{sql} LIMIT ? OFFSET ?"), &params)
+        else {
+            return Ok(Err("DbError".into()));
+        };
+        let more = rows.len() as u64 > size;
+        let Some(items) = rows
+            .iter()
+            .take(size as usize)
+            .map(|r| db::row(modules, row_module, &columns, r, &row_ty))
+            .collect::<Option<Vec<Value>>>()
+        else {
+            return Ok(Err("DbError".into()));
+        };
+        Ok(Ok(Value::Struct(vec![
+            ("items".into(), Value::List(items)),
+            ("number".into(), Value::Int(i128::from(number))),
+            ("more".into(), Value::Bool(more)),
+        ])))
     }
 
     /// List, string and file intrinsics; `Ok(Err(tag))` is a declared error.

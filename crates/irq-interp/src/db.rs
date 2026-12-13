@@ -77,6 +77,30 @@ fn fields_of<'m>(
     Some((owner, &def.fields))
 }
 
+/// The row type of a page struct (`items: list<Row>`), and the module the row
+/// type is written in: the caller's for a generic page (`Page<Product>`), the
+/// declaring module's otherwise.
+pub fn page_row<'m>(
+    modules: &'m [Module],
+    module: &'m Module,
+    ty: &Type,
+) -> Option<(Type, &'m Module)> {
+    let Type::Struct(name, args) = ty else {
+        return None;
+    };
+    let (owner, local) = resolve(modules, module, name)?;
+    let def = owner.structs.iter().find(|s| s.name == local)?;
+    let (_, items) = def.fields.iter().find(|(f, _)| f == "items")?;
+    let Type::List(row) = items else {
+        return None;
+    };
+    if def.type_params.is_empty() {
+        return Some(((**row).clone(), owner));
+    }
+    let bindings: Vec<(String, Type)> = def.type_params.iter().cloned().zip(args.clone()).collect();
+    Some((row.substitute(&bindings), module))
+}
+
 /// A struct with one scalar field: a typed ID, stored as one column.
 fn is_typed_id(modules: &[Module], module: &Module, name: &str) -> bool {
     fields_of(modules, module, name).is_some_and(|(_, f)| {

@@ -118,7 +118,9 @@ in place:
 `let rows: list<Task> = try query(db, "SELECT id, title FROM tasks WHERE done = ?", [false])`.
 `query_one` gives one row (`NotFound` when there is none), `query_opt` gives `opt<R>`,
 `execute` gives the rows changed (`u64`), and `insert` gives the new id (`i64`). All of them
-can fail with `DbError`. A row is a struct whose fields are the column names (use
+can fail with `DbError`. Pages: with `pub struct Page<T>` of exactly `items: list<T>`,
+`number: u64`, `more: bool`, write `let p: Page<Task> = try query_page(db, "SELECT ... ORDER BY id", [], number, 20)`
+(needs `ORDER BY`; no `LIMIT`/`OFFSET` of your own). A row is a struct whose fields are the column names (use
 `AS name`), or one column. Columns are scalars, `opt` of one, or typed IDs (a struct with
 one field, such as `TaskId(value: i64)`). Tables come from `db/migrations/NNNN_<feature>_<what>.sql`,
 and SQL in a feature may touch only that feature's tables. `irq web check` prepares every

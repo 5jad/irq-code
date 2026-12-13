@@ -3079,7 +3079,7 @@ fn the_members_app_checks_new_types_counts_and_caches() {
     copy_tree(&app, &copy);
     let (ok, report) = json_of(&["web", "test", copy.to_str().unwrap()]);
     assert!(ok, "{report}");
-    assert_eq!(report["passed"], 11, "{report}");
+    assert_eq!(report["passed"], 16, "{report}");
     let binary = dir.join(format!("members{}", std::env::consts::EXE_SUFFIX));
     let built = irq()
         .args(["web", "build"])
@@ -3173,6 +3173,30 @@ fn the_members_app_checks_new_types_counts_and_caches() {
     assert_eq!(status, 200);
     let (status, body) = request(p, "GET", "/count", None);
     assert_eq!((status, body), (200, serde_json::json!({"members": 2})));
+    // Pages: `size + 1` rows are read, so `more` is exact.
+    let (status, body) = request(p, "GET", "/members/pages?size=1", None);
+    assert_eq!(
+        (status, body),
+        (
+            200,
+            serde_json::json!({"items": [{"id": 1, "email": "ali@example.iq"}], "number": 0, "more": true})
+        )
+    );
+    let (status, body) = request(p, "GET", "/members/pages?number=1&size=1", None);
+    assert_eq!(
+        (status, body),
+        (
+            200,
+            serde_json::json!({"items": [{"id": 2, "email": "sara@example.iq"}], "number": 1, "more": false})
+        )
+    );
+    let (_, body) = request(
+        p,
+        "GET",
+        "/members/pages?number=18446744073709551615&size=1000000",
+        None,
+    );
+    assert_eq!(body["items"], serde_json::json!([]));
     // A request that came through a proxy is not from this machine.
     let (status, _, _) = raw(
         p,
@@ -3189,6 +3213,26 @@ fn the_members_app_checks_new_types_counts_and_caches() {
         ("reads: db", "writes: db", "cannot write"),
     ] {
         std::fs::write(&route, source.replace(from, to)).unwrap();
+        let (ok, report) = json_of(&["web", "check", copy.to_str().unwrap()]);
+        assert!(
+            !ok && report.to_string().contains(message),
+            "{to}: {report}"
+        );
+    }
+    std::fs::write(&route, &source).unwrap();
+    // `query_page` needs an order, and adds LIMIT and OFFSET itself.
+    let service = copy.join("app/members/service.irq");
+    let source = std::fs::read_to_string(&service).unwrap();
+    for (to, message) in [
+        ("FROM members\", [], number", "needs `ORDER BY`"),
+        (
+            "FROM members ORDER BY id LIMIT 5\", [], number",
+            "adds `LIMIT` and `OFFSET` itself",
+        ),
+    ] {
+        let changed = source.replace("FROM members ORDER BY id\", [], number", to);
+        assert_ne!(changed, source);
+        std::fs::write(&service, changed).unwrap();
         let (ok, report) = json_of(&["web", "check", copy.to_str().unwrap()]);
         assert!(
             !ok && report.to_string().contains(message),

@@ -226,7 +226,8 @@ pub(crate) fn calls(function: &irq_hir::Function) -> Vec<Call<'_>> {
             out.push(Call {
                 op: name,
                 sql,
-                values: args.len() - 2,
+                // `query_page` lowers as `db, sql, number, size, values...`.
+                values: args.len() - if name == "query_page" { 4 } else { 2 },
                 ty: &e.ty,
             });
         }
@@ -308,8 +309,32 @@ pub(crate) fn check_sql(app: &WebApp, modules: &[Module], schema: &Schema) -> Ve
                 let mut bad = |m: String| {
                     problems.push(WebDiagnostic::web(Some(file.clone()), line, m));
                 };
+                // A page adds `LIMIT ? OFFSET ?` itself, after the order the
+                // SQL gives: without `ORDER BY` pages could repeat or skip rows.
+                let paged = call.op == "query_page";
+                if paged {
+                    let words: Vec<String> = call
+                        .sql
+                        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                        .map(str::to_ascii_uppercase)
+                        .collect();
+                    let order = words.windows(2).any(|w| w[0] == "ORDER" && w[1] == "BY");
+                    if !order {
+                        bad("`query_page` needs `ORDER BY` (on a unique column last, such as `id`), so pages do not repeat or skip rows".into());
+                        continue;
+                    }
+                    if words.iter().any(|w| w == "LIMIT" || w == "OFFSET") {
+                        bad("`query_page` adds `LIMIT` and `OFFSET` itself from the page number and size; remove them".into());
+                        continue;
+                    }
+                }
+                let sql = if paged {
+                    format!("{} LIMIT ? OFFSET ?", call.sql)
+                } else {
+                    call.sql.to_owned()
+                };
                 take(&touched);
-                let stmt = match schema.conn.prepare(call.sql) {
+                let stmt = match schema.conn.prepare(&sql) {
                     Ok(stmt) => stmt,
                     Err(e) => {
                         bad(format!("SQL: {e}"));
@@ -331,10 +356,11 @@ pub(crate) fn check_sql(app: &WebApp, modules: &[Module], schema: &Schema) -> Ve
                         )),
                     }
                 }
-                if stmt.parameter_count() != call.values {
+                let added = if paged { 2 } else { 0 };
+                if stmt.parameter_count() != call.values + added {
                     bad(format!(
                         "the SQL has {} `?` but {} value(s) are given",
-                        stmt.parameter_count(),
+                        stmt.parameter_count() - added,
                         call.values
                     ));
                 }
@@ -364,7 +390,13 @@ pub(crate) fn check_sql(app: &WebApp, modules: &[Module], schema: &Schema) -> Ve
                 }
                 let columns = stmt.columns();
                 let names: Vec<&str> = columns.iter().map(|c| c.name()).collect();
-                let row = row_type(call.op, call.ty);
+                let page = paged
+                    .then(|| irq_interp::page_row(modules, module, call.ty))
+                    .flatten();
+                let (row, module) = match &page {
+                    Some((row, at)) => (row, *at),
+                    None => (row_type(call.op, call.ty), module),
+                };
                 match row {
                     Type::Struct(name, _) if row_fields(modules, module, name).is_some() => {
                         let fields = row_fields(modules, module, name).unwrap_or_default();

@@ -808,6 +808,7 @@ pub const INTRINSICS: &[(&str, &[&str])] = &[
     ("query", &["DbError"]),
     ("query_one", &["NotFound", "DbError"]),
     ("query_opt", &["DbError"]),
+    ("query_page", &["DbError"]),
     ("execute", &["DbError"]),
     ("insert", &["DbError"]),
     ("user_id", &[]),
@@ -1010,6 +1011,7 @@ pub const NATIVE_INTRINSICS: &[&str] = &[
     "query",
     "query_one",
     "query_opt",
+    "query_page",
     "execute",
     "insert",
     "hash_password",
@@ -1022,11 +1024,21 @@ pub const NATIVE_INTRINSICS: &[&str] = &[
 ];
 
 /// Database built-ins: `(db, "literal SQL", [params])`.
-pub const DB_INTRINSICS: &[&str] = &["query", "query_one", "query_opt", "execute", "insert"];
+pub const DB_INTRINSICS: &[&str] = &[
+    "query",
+    "query_one",
+    "query_opt",
+    "query_page",
+    "execute",
+    "insert",
+];
+
+/// The largest page `query_page` reads; a larger size is this.
+pub const PAGE_LIMIT: u64 = 1000;
 
 /// Database built-ins whose result type comes from the context (rows).
 pub fn is_db_query(name: &str) -> bool {
-    matches!(name, "query" | "query_one" | "query_opt")
+    matches!(name, "query" | "query_one" | "query_opt" | "query_page")
 }
 
 /// Capability types: granted by the host, never built, stored or compared.
@@ -1092,7 +1104,7 @@ pub fn intrinsic_effects(name: &str) -> (&'static [&'static str], &'static [&'st
         "http_get" => (&["net"], &[]),
         "http_post" => (&[], &["net"]),
         "now_ms" => (&["clock"], &[]),
-        "query" | "query_one" | "query_opt" => (&["db"], &[]),
+        "query" | "query_one" | "query_opt" | "query_page" => (&["db"], &[]),
         "execute" | "insert" | "start_session" | "end_session" => (&[], &["db"]),
         "download" => (&["uploads"], &[]),
         "save_upload" | "delete_upload" => (&[], &["uploads"]),

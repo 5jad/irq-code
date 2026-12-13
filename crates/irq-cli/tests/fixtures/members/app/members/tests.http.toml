@@ -37,3 +37,28 @@ expect = { status = 200, body = [{ id = 1, email = "ali@example.iq" }] }
 name = "a bad email in the query is refused"
 request = { method = "GET", path = "/members?email=nobody" }
 expect = { status = 400, body = { error = "InvalidData", field = "email" } }
+
+[[case]]
+name = "a third member"
+request = { method = "POST", path = "/members", body = { email = "zaid@example.iq" } }
+expect = { status = 200, body = { id = 3 } }
+
+[[case]]
+name = "the first page of two"
+request = { method = "GET", path = "/members/pages?size=2" }
+expect = { status = 200, body = { number = 0, more = true, items = [{ id = 1 }, { id = 2 }] } }
+
+[[case]]
+name = "the last page"
+request = { method = "GET", path = "/members/pages?number=1&size=2" }
+expect = { status = 200, body = { number = 1, more = false, items = [{ id = 3, email = "zaid@example.iq" }] } }
+
+[[case]]
+name = "past the end"
+request = { method = "GET", path = "/members/pages?number=99&size=2" }
+expect = { status = 200, body = { number = 99, more = false, items = [] } }
+
+[[case]]
+name = "a size of 0 reads one row"
+request = { method = "GET", path = "/members/pages?size=0" }
+expect = { status = 200, body = { more = true, items = [{ id = 1 }] } }

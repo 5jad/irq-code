@@ -27,3 +27,9 @@ pub fn count(db: Db) -> u64 | err(DbError)
   body:
     let found: list<Member> = try query(db, "SELECT id, email FROM members", [])
     return ok(len(found))
+
+pub fn page_of(db: Db, number: u64, size: u64) -> Page<Member> | err(DbError)
+  reads: db
+  body:
+    let p: Page<Member> = try query_page(db, "SELECT id, email FROM members ORDER BY id", [], number, size)
+    return ok(p)

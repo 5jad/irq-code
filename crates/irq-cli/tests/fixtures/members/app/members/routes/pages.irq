@@ -1,0 +1,23 @@
+pub struct Query
+  number: opt<u64>
+  size: opt<u64>
+
+# GET /members/pages?number=0&size=2
+pub fn get(query: Query, db: Db) -> Page<Member> | err(DbError)
+  auth: none
+  reads: db
+  body:
+    let mut number: u64 = 0
+    match query.number:
+      some(n):
+        number = n
+      none:
+        pass
+    let mut size: u64 = 20
+    match query.size:
+      some(s):
+        size = s
+      none:
+        pass
+    let p: Page<Member> = try page_of(db, number, size)
+    return ok(p)

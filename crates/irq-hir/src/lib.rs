@@ -1234,15 +1234,29 @@ fn lower_expr(
         E::Call { callee, arguments } if irq_ast::DB_INTRINSICS.contains(&callee.as_str()) => {
             // `(db, "SQL", [a, b])` lowers to the arguments `db, "SQL", a, b`: the
             // values may have different types.
-            let [db, sql, ast::Expression::List(values)] = arguments.as_slice() else {
-                return Err(LowerError(format!(
-                    "`{callee}` takes (db, \"SQL\", [values])"
-                )));
+            // `query_page(db, "SQL", [a, b], number, size)` lowers to
+            // `db, "SQL", number, size, a, b`.
+            let (db, sql, values, page) = match arguments.as_slice() {
+                [db, sql, ast::Expression::List(values)] => (db, sql, values, None),
+                [db, sql, ast::Expression::List(values), number, size]
+                    if callee == "query_page" =>
+                {
+                    (db, sql, values, Some((number, size)))
+                }
+                _ => {
+                    return Err(LowerError(format!(
+                        "`{callee}` takes (db, \"SQL\", [values])"
+                    )));
+                }
             };
             let mut args = vec![
                 lower_expr(db, None, locals, signatures)?,
                 lower_expr(sql, Some(&Type::Str), locals, signatures)?,
             ];
+            if let Some((number, size)) = page {
+                args.push(lower_expr(number, Some(&Type::U64), locals, signatures)?);
+                args.push(lower_expr(size, Some(&Type::U64), locals, signatures)?);
+            }
             for value in values {
                 args.push(lower_expr(value, None, locals, signatures)?);
             }

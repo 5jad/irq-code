@@ -2674,7 +2674,10 @@ fn intrinsic(
             db_call_arguments(name, arguments, env, ctx)?;
             if name == "execute" { "u64" } else { "i64" }.to_owned()
         }
-        "query" | "query_one" | "query_opt" => {
+        "query" | "query_one" | "query_opt" | "query_page" => {
+            if name == "query_page" {
+                return Err("`query_page` fills the page type it is given: write `let p: Page<Row> = try query_page(db, \"SELECT ... ORDER BY ...\", [...], number, size)`, where `Page` is your struct of `items: list<T>`, `number: u64` and `more: bool`".into());
+            }
             return Err(format!(
                 "`{name}` reads the row type it is given: write `let rows: {} = try {name}(db, \"SELECT ...\", [...])`",
                 match name {
@@ -3577,6 +3580,25 @@ fn db_column_type(ty: &str, ctx: &Ctx) -> bool {
 }
 
 /// A query row: a struct whose fields are columns (matched by name), or one column.
+/// The row type of a page struct: `Page<Product>` whose fields are exactly
+/// `items: list<Product>`, `number: u64` and `more: bool`.
+fn page_row(ty: &str, ctx: &Ctx) -> Option<String> {
+    let fields = struct_fields(ty, ctx).or_else(|| ctx.structs.get(ty).cloned())?;
+    if fields.len() != 3 {
+        return None;
+    }
+    let field = |name: &str| {
+        fields
+            .iter()
+            .find(|(f, _)| f == name)
+            .map(|(_, t)| t.as_str())
+    };
+    if field("number") != Some("u64") || field("more") != Some("bool") {
+        return None;
+    }
+    list_element(field("items")?).map(str::to_owned)
+}
+
 fn db_row_type(ty: &str, ctx: &Ctx) -> bool {
     db_column_type(ty, ctx)
         || (nameable_struct(ty, ctx)
@@ -3593,11 +3615,25 @@ fn db_call_arguments(
     env: &Env,
     ctx: &Ctx,
 ) -> Result<(), String> {
-    if arguments.len() != 3 {
+    let page = name == "query_page";
+    let count = if page { 5 } else { 3 };
+    if arguments.len() != count {
         return Err(format!(
-            "built-in `{name}` expects 3 argument(s), found {}: `{name}(db, \"SQL with ?\", [values])`",
-            arguments.len()
+            "built-in `{name}` expects {count} argument(s), found {}: `{name}(db, \"SQL with ?\", [values]{})`",
+            arguments.len(),
+            if page { ", number, size" } else { "" }
         ));
+    }
+    if page {
+        for (at, what) in [(3, "number"), (4, "size")] {
+            let ty = infer_expected(&arguments[at], "u64", env, ctx)?;
+            if ty != "u64" {
+                return Err(format!(
+                    "argument {} of `query_page` is the page {what}, a `u64`; found `{ty}`",
+                    at + 1
+                ));
+            }
+        }
     }
     let db = infer(&arguments[0], env, ctx)?;
     if db != "Db" {
@@ -3642,9 +3678,13 @@ fn db_query_into(
             "`{name}` needs to know the exact row type, and `{expected}` depends on a type parameter; query in the caller, where the type is known"
         ));
     }
+    let page_row: Option<String> = (name == "query_page")
+        .then(|| page_row(expected, ctx))
+        .flatten();
     let row = match name {
         "query" => list_element(expected),
         "query_opt" => irq_ast::opt_element(expected),
+        "query_page" => page_row.as_deref(),
         _ => Some(expected),
     };
     let Some(row) = row.filter(|r| db_row_type(r, ctx)) else {
@@ -3653,6 +3693,8 @@ fn db_query_into(
             match name {
                 "query" => "it gives `list<Row>`",
                 "query_one" => "it gives one `Row`",
+                "query_page" =>
+                    "it fills a struct of exactly `items: list<Row>`, `number: u64` and `more: bool` (such as `struct Page<T>`)",
                 _ => "it gives `opt<Row>`",
             }
         ));
