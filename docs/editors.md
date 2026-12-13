@@ -43,8 +43,17 @@ vim.api.nvim_create_autocmd("FileType", {
 
 ## VS Code
 
-Use any generic LSP client extension and point it at the command `irq lsp` for
-`*.irq` files. A dedicated extension is not published yet.
+The extension is in [`editors/vscode`](../editors/vscode). It highlights `.irq` files and
+starts `irq lsp`, which gives diagnostics, formatting, go to definition and hover. It is
+not on the Marketplace yet, so build it and install the `.vsix`:
+
+```console
+$ cd editors/vscode && npm ci && npx @vscode/vsce package
+$ code --install-extension irq-0.10.0.vsix
+```
+
+Set `irq.path` if `irq` is not on your `PATH`. `npm test` checks the grammar with VS
+Code's own tokenizer, against every `.irq` file in the repository.
 
 ## Constrained decoding
 

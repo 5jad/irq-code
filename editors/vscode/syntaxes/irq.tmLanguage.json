@@ -1,0 +1,119 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "IRQ",
+  "scopeName": "source.irq",
+  "fileTypes": ["irq"],
+  "patterns": [
+    { "include": "#comment" },
+    { "include": "#test" },
+    { "include": "#declaration" },
+    { "include": "#section" },
+    { "include": "#string" },
+    { "include": "#number" },
+    { "include": "#keyword" },
+    { "include": "#constant" },
+    { "include": "#type" },
+    { "include": "#call" },
+    { "include": "#operator" }
+  ],
+  "repository": {
+    "comment": {
+      "match": "#.*$",
+      "name": "comment.line.number-sign.irq"
+    },
+    "test": {
+      "match": "^(test)\\s+(\"[^\"]*\")",
+      "captures": {
+        "1": { "name": "keyword.other.test.irq" },
+        "2": { "name": "string.quoted.double.irq" }
+      }
+    },
+    "declaration": {
+      "patterns": [
+        {
+          "match": "\\b(fn)\\s+([a-z_][a-z0-9_]*)",
+          "captures": {
+            "1": { "name": "storage.type.function.irq" },
+            "2": { "name": "entity.name.function.irq" }
+          }
+        },
+        {
+          "match": "\\b(struct|enum|type)\\s+([A-Z][A-Za-z0-9]*)",
+          "captures": {
+            "1": { "name": "storage.type.irq" },
+            "2": { "name": "entity.name.type.irq" }
+          }
+        },
+        {
+          "match": "\\b(use)\\s+([a-z_][a-z0-9_]*)(?:\\s+(as)\\s+([a-z_][a-z0-9_]*))?",
+          "captures": {
+            "1": { "name": "keyword.control.import.irq" },
+            "2": { "name": "entity.name.namespace.irq" },
+            "3": { "name": "keyword.control.import.irq" },
+            "4": { "name": "entity.name.namespace.irq" }
+          }
+        }
+      ]
+    },
+    "section": {
+      "match": "^\\s+(body|reads|writes|requires|ensures|auth|cache|check):",
+      "captures": { "1": { "name": "keyword.other.section.irq" } }
+    },
+    "string": {
+      "name": "string.quoted.double.irq",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        { "match": "\\\\(?:[\\\\\"nrt0]|u\\{[0-9A-Fa-f]{1,6}\\})", "name": "constant.character.escape.irq" }
+      ]
+    },
+    "number": {
+      "match": "\\b[0-9][0-9_]*(?:\\.[0-9][0-9_]*)?\\b",
+      "name": "constant.numeric.irq"
+    },
+    "keyword": {
+      "patterns": [
+        {
+          "match": "\\b(if|else|while|for|in|match|return|break|continue|pass|try)\\b",
+          "name": "keyword.control.irq"
+        },
+        {
+          "match": "\\b(let|mut|pub|mod|const|errdef)\\b",
+          "name": "storage.modifier.irq"
+        },
+        {
+          "match": "\\b(and|or|not)\\b",
+          "name": "keyword.operator.logical.irq"
+        },
+        {
+          "match": "\\b(ok|err|some|none)\\b",
+          "name": "support.function.constructor.irq"
+        }
+      ]
+    },
+    "constant": {
+      "match": "\\b(true|false)\\b",
+      "name": "constant.language.boolean.irq"
+    },
+    "type": {
+      "patterns": [
+        {
+          "match": "\\b(i32|i64|u32|u64|bool|str|dec|list|opt|map)\\b",
+          "name": "support.type.primitive.irq"
+        },
+        {
+          "match": "\\b[A-Z][A-Za-z0-9]*\\b",
+          "name": "entity.name.type.irq"
+        }
+      ]
+    },
+    "call": {
+      "match": "\\b([a-z_][a-z0-9_]*)\\s*(?=\\()",
+      "captures": { "1": { "name": "entity.name.function.call.irq" } }
+    },
+    "operator": {
+      "match": "=>|==|!=|<=|>=|->|[-+*/%<>=|]",
+      "name": "keyword.operator.irq"
+    }
+  }
+}

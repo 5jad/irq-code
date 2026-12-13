@@ -5,6 +5,11 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **VS Code extension** in `editors/vscode`: highlighting, plus diagnostics, formatting,
+  go to definition and hover from `irq lsp`. CI checks its grammar against every `.irq`
+  file in the repository, with VS Code's tokenizer, and packages it
+  ([editors](docs/editors.md#vs-code)).
+
 - **Thumbnails.** `thumbnail(uploads, id, 320)` saves a copy of a stored PNG or JPEG,
   320 pixels wide and the same shape, as a new upload when the request succeeds.
   Decoding is limited (8192 pixels a side, 256 MiB), and an unreadable image is

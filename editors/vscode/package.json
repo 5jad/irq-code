@@ -1,0 +1,47 @@
+{
+  "name": "irq",
+  "displayName": "IRQ",
+  "description": "The IRQ language: highlighting, and diagnostics, formatting, go to definition and hover from `irq lsp`.",
+  "version": "0.10.0",
+  "publisher": "irq-lang",
+  "license": "MIT OR Apache-2.0",
+  "repository": { "type": "git", "url": "https://github.com/5jad/irq-code" },
+  "engines": { "vscode": "^1.82.0" },
+  "categories": ["Programming Languages", "Linters", "Formatters"],
+  "main": "./extension.js",
+  "activationEvents": ["onLanguage:irq", "workspaceContains:**/irq.toml"],
+  "contributes": {
+    "languages": [
+      {
+        "id": "irq",
+        "aliases": ["IRQ", "irq"],
+        "extensions": [".irq"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      { "language": "irq", "scopeName": "source.irq", "path": "./syntaxes/irq.tmLanguage.json" }
+    ],
+    "configuration": {
+      "title": "IRQ",
+      "properties": {
+        "irq.path": {
+          "type": "string",
+          "default": "irq",
+          "description": "The `irq` program that runs the language server (`irq lsp`)."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "test": "node test/grammar.test.js",
+    "package": "vsce package"
+  },
+  "dependencies": {
+    "vscode-languageclient": "9.0.1"
+  },
+  "devDependencies": {
+    "vscode-textmate": "9.2.0",
+    "vscode-oniguruma": "2.0.1"
+  }
+}
