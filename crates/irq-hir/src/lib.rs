@@ -839,6 +839,7 @@ fn newtype_constructor(n: &ast::NewtypeDef) -> ast::Function {
         reads: Vec::new(),
         writes: Vec::new(),
         auth: None,
+        cache: None,
         body,
     }
 }

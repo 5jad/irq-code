@@ -141,6 +141,13 @@ fn check_module(module: &Module, imports: &[Interface]) -> Result<(), Vec<CheckE
                 "`auth:` says who may call a web route: it belongs only on `pub fn get/post/...` in app/<feature>/routes/".into(),
             ));
         }
+        if f.cache.is_some() {
+            errors.push(err(
+                codes::TYPE_UNSUPPORTED,
+                f,
+                "`cache:` keeps a web page's answer: it belongs only on a public `pub fn get` in app/<feature>/routes/".into(),
+            ));
+        }
         if f.name.starts_with("__test_") && irq_ast::test_label(original, &f.name).is_some() {
             continue;
         }

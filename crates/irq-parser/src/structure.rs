@@ -679,12 +679,14 @@ impl<'t> Parser<'_, 't> {
         };
         let Sections {
             auth,
+            cache,
             requires,
             ensures,
             reads,
             writes,
         } = self.sections("test", number, span)?;
         if auth.is_some()
+            || cache.is_some()
             || requires != Expression::Boolean(true)
             || ensures != Expression::Boolean(true)
             || !reads.is_empty()
@@ -1337,6 +1339,7 @@ impl<'t> Parser<'_, 't> {
         self.pos += 1;
         let Sections {
             auth,
+            cache,
             requires,
             ensures,
             reads,
@@ -1375,6 +1378,7 @@ impl<'t> Parser<'_, 't> {
             reads,
             writes,
             auth,
+            cache,
             body,
         })
     }
@@ -1469,6 +1473,7 @@ impl<'t> Parser<'_, 't> {
         fn_span: Span,
     ) -> Result<Sections, ParseError> {
         let mut auth: Option<String> = None;
+        let mut cache: Option<u32> = None;
         let mut requires = Expression::Boolean(true);
         let mut ensures = Expression::Boolean(true);
         let (mut reads, mut writes): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
@@ -1488,7 +1493,7 @@ impl<'t> Parser<'_, 't> {
                         && self.adjacent(&toks[0], colon)
                         && matches!(
                             k.as_str(),
-                            "auth" | "reads" | "writes" | "requires" | "ensures" | "body"
+                            "auth" | "cache" | "reads" | "writes" | "requires" | "ensures" | "body"
                         ) =>
                 {
                     Some(k.as_str())
@@ -1505,7 +1510,7 @@ impl<'t> Parser<'_, 't> {
             let Some(key) = key else {
                 return Err(at(
                     span,
-                    "expected a signature section (`auth:`, `reads:`, `writes:`, `requires:`, `ensures:`) or `body:`",
+                    "expected a signature section (`auth:`, `cache:`, `reads:`, `writes:`, `requires:`, `ensures:`) or `body:`",
                 ));
             };
             if line.indent != 2 {
@@ -1519,11 +1524,12 @@ impl<'t> Parser<'_, 't> {
             }
             let rank = |k: &str| match k {
                 "auth" => 0,
-                "reads" => 1,
-                "writes" => 2,
-                "requires" => 3,
-                "ensures" => 4,
-                _ => 5,
+                "cache" => 1,
+                "reads" => 2,
+                "writes" => 3,
+                "requires" => 4,
+                "ensures" => 5,
+                _ => 6,
             };
             if seen.last().is_some_and(|last| rank(last) > rank(key)) {
                 return Err(at(span, "function sections are out of order"));
@@ -1532,6 +1538,7 @@ impl<'t> Parser<'_, 't> {
             let value = &toks[2..];
             match key {
                 "auth" => auth = Some(self.auth_value(value, span)?),
+                "cache" => cache = Some(self.cache_value(value, span)?),
                 "reads" | "writes" => {
                     let allowed = if key == "reads" {
                         irq_ast::READ_RESOURCES
@@ -1559,6 +1566,7 @@ impl<'t> Parser<'_, 't> {
                     }
                     return Ok(Sections {
                         auth,
+                        cache,
                         requires,
                         ensures,
                         reads,
@@ -1567,6 +1575,42 @@ impl<'t> Parser<'_, 't> {
                 }
             }
             self.pos += 1;
+        }
+    }
+
+    /// `cache: 60s`, `cache: 5m` or `cache: 1h`: seconds, from 1 second to a day.
+    fn cache_value(&self, value: &[Token], span: Span) -> Result<u32, ParseError> {
+        let shape = || {
+            at(
+                span,
+                "`cache:` is a time: `30s`, `5m` or `1h` (at most a day)",
+            )
+        };
+        let [
+            n @ Token {
+                kind: TokenKind::Number(digits),
+                ..
+            },
+            u @ Token {
+                kind: TokenKind::Ident(unit),
+                ..
+            },
+        ] = value
+        else {
+            return Err(shape());
+        };
+        if !self.adjacent(n, u) {
+            return Err(shape());
+        }
+        let scale: u64 = match unit.as_str() {
+            "s" => 1,
+            "m" => 60,
+            "h" => 3600,
+            _ => return Err(shape()),
+        };
+        match digits.parse::<u64>() {
+            Ok(n) if n > 0 && n * scale <= 86_400 => Ok((n * scale) as u32),
+            _ => Err(shape()),
         }
     }
 
@@ -2463,6 +2507,7 @@ fn is_item_head(kind: &TokenKind) -> bool {
 /// The sections before `body:`.
 struct Sections {
     auth: Option<String>,
+    cache: Option<u32>,
     requires: Expression,
     ensures: Expression,
     reads: Vec<String>,

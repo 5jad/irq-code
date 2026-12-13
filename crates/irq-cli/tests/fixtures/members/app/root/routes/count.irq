@@ -1,0 +1,10 @@
+use members
+
+# GET /count: how many members, kept for a minute.
+pub fn get(db: Db) -> Count | err(DbError)
+  auth: none
+  cache: 60s
+  reads: db
+  body:
+    let n: u64 = try members.count(db)
+    return ok(Count(members: n))

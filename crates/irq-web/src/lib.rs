@@ -107,6 +107,8 @@ pub struct Route {
     pub auth: String,
     /// The newtypes among its path, query and form fields, by the type as written.
     pub newtypes: Vec<(String, NewtypeInput)>,
+    /// `cache: 60s`: seconds its answer is kept and may be reused.
+    pub cache: Option<u32>,
 }
 
 /// A path, query or form field of a newtype (`Email`): read as its base, then
@@ -1827,6 +1829,26 @@ fn build_feature(
                     ),
                 ));
             }
+            if f.cache.is_some() {
+                let problem = if f.name != "get" {
+                    Some("`cache:` keeps the answer of a `get`; other methods change things")
+                } else if f.auth.as_deref() != Some("none") {
+                    Some(
+                        "`cache:` is for public pages (`auth: none`): a kept answer is shared by every visitor",
+                    )
+                } else if f.writes.iter().any(|w| w == "db") {
+                    Some("a route with `cache:` cannot write: a kept answer skips the route")
+                } else {
+                    None
+                };
+                if let Some(problem) = problem {
+                    problems.push(WebDiagnostic::web(
+                        Some(relative.clone()),
+                        Some(f.line),
+                        problem.into(),
+                    ));
+                }
+            }
             routes.push(Route {
                 method: f.name.clone(),
                 path: path.clone(),
@@ -1840,12 +1862,15 @@ fn build_feature(
                 errors: f.errors.clone(),
                 writes_db: f.writes.iter().any(|w| w == "db"),
                 auth: f.auth.clone().unwrap_or_else(|| "none".into()),
+                cache: f.cache,
                 newtypes: Vec::new(),
             });
         }
-        // `auth:` is the framework's; the language checker does not know it.
+        // `auth:` and `cache:` are the framework's; the language checker does
+        // not know them.
         for f in &mut module.functions {
             f.auth = None;
+            f.cache = None;
         }
         mangle_route_file(&mut module, index);
         add(module, relative, &mut merged);

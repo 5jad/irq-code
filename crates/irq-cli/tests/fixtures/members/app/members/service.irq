@@ -21,3 +21,9 @@ pub fn with_email(db: Db, email: Email) -> list<Member> | err(DbError)
   body:
     let found: list<Member> = try query(db, "SELECT id, email FROM members WHERE email = ? ORDER BY id", [email.value])
     return ok(found)
+
+pub fn count(db: Db) -> u64 | err(DbError)
+  reads: db
+  body:
+    let found: list<Member> = try query(db, "SELECT id, email FROM members", [])
+    return ok(len(found))

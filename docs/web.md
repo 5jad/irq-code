@@ -176,6 +176,33 @@ pub fn status(error: Error) -> u32
 
 A status outside 400–599 becomes 500.
 
+### Kept pages: `cache:`
+
+```text
+# GET /about
+pub fn get() -> Html
+  auth: none
+  cache: 5m
+  body:
+    ...
+```
+
+- `cache: 30s`, `5m` or `1h` (at most a day) keeps a route's answer in the server's
+  memory. The same URL (path and query) is answered from memory until the time is up,
+  without running the route.
+- Only a public `get` may have it (`auth: none`): a kept answer is shared by every
+  visitor, so a page that depends on who asks can never be kept. A route with `cache:`
+  cannot write either.
+- Only a `200` without a cookie is kept, at most 1 MiB, for at most 1000 URLs.
+- **Any change empties the cache.** A request other than GET, HEAD or OPTIONS that
+  succeeds forgets every kept answer, so a page never shows data older than the last
+  change made through the server. A change made another way (a job, a migration, another
+  program on the database) shows once the time is up.
+- A kept answer says `Cache-Control: public, max-age=<seconds left>` and carries an
+  `ETag`. A browser that sends it back in `If-None-Match` gets `304` without the body.
+- `irq web dev` keeps answers the same way; `irq web test` empties the cache with each
+  test file's fresh database.
+
 ## Tests
 
 Two kinds of test run with one command, `irq web test <app>`:

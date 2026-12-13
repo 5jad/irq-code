@@ -3,6 +3,7 @@ use shared
 # GET /: the home page.
 pub fn get() -> Html
   auth: none
+  cache: 5m
   body:
     let logo: Html = element("img", {"src": "/static/img/logo.jpg", "alt": "IRQ Digital Technologies", "width": "1200", "height": "567"}, [])
     let headline: Html = element("h1", {}, [text("نبني حلولاً رقمية تعمل بثقة")])

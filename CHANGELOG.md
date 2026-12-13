@@ -5,6 +5,12 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **Kept pages.** `cache: 5m` on a public `get` route keeps its answer in memory for that
+  long (`30s`, `5m`, `1h`, at most a day), with `Cache-Control: public` and an `ETag`
+  (`If-None-Match` gets `304`). Any successful change empties the cache. Only `auth: none`
+  routes that do not write may use it. The company site keeps its home, about and
+  services pages ([web guide](docs/web.md#kept-pages-cache)).
+
 - **Health and metrics.** Every server answers `GET /health` (unless the app has its own
   route there) and `GET /metrics` in the Prometheus format: requests by method, declared
   route and status, a latency histogram, open connections and uptime. `/metrics` answers

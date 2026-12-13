@@ -323,9 +323,15 @@ pub fn emit_server(app: &WebApp, modules: &[irq_hir::Module]) -> Result<String, 
                 Err(_) => "None".into(),
             })
             .collect();
+        let call = match route.cache {
+            Some(seconds) => format!(
+                "__rt_cached({seconds}, segs, query, || __handle_{index}(&params, query, body, media, bearer))"
+            ),
+            None => format!("__handle_{index}(&params, query, body, media, bearer)"),
+        };
         writeln!(
             out,
-            "    if let Some(params) = __rt_match(segs, &[{}]) {{ if method == \"{}\" {{ __rt_matched({:?}); return __handle_{index}(&params, query, body, media, bearer); }} allowed.push(\"{}\"); }}",
+            "    if let Some(params) = __rt_match(segs, &[{}]) {{ if method == \"{}\" {{ __rt_matched({:?}); return {call}; }} allowed.push(\"{}\"); }}",
             pattern.join(", "),
             route.method.to_uppercase(),
             route.path,

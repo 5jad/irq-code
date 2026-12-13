@@ -532,10 +532,12 @@ pub(crate) fn route(
             let upper = r.method.to_uppercase();
             if method == upper {
                 crate::http_runtime::__rt_matched(&r.path);
-                return (
-                    handle(loaded, r, &params, query, body, media, bearer),
-                    Some(index),
-                );
+                let run = || handle(loaded, r, &params, query, body, media, bearer);
+                let response = match r.cache {
+                    Some(seconds) => crate::http_runtime::__rt_cached(seconds, segs, query, run),
+                    None => run(),
+                };
+                return (response, Some(index));
             }
             allowed.push(upper);
         }

@@ -107,6 +107,7 @@ pub fn with_tests(module: &Module) -> Module {
             reads: db(),
             writes: db(),
             auth: None,
+            cache: None,
             body,
         });
     }
@@ -459,6 +460,9 @@ pub struct Function {
     /// `auth: none`, `user` or `role(name)`: who may call a web route. Only
     /// irq-web gives it meaning; elsewhere the checker rejects it.
     pub auth: Option<String>,
+    /// `cache: 60s`: a public GET route's answer is kept this many seconds.
+    /// Only irq-web gives it meaning; elsewhere the checker rejects it.
+    pub cache: Option<u32>,
     pub body: Vec<Stmt>,
 }
 

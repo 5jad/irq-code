@@ -60,6 +60,7 @@ pub(crate) fn function(
         reads: Vec::new(),
         writes: Vec::new(),
         auth: None,
+        cache: None,
         body: vec![Stmt {
             line,
             span,

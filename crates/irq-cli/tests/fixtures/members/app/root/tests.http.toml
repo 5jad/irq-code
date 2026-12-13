@@ -1,0 +1,14 @@
+[[case]]
+name = "no members yet"
+request = { method = "GET", path = "/count" }
+expect = { status = 200, body = { members = 0 } }
+
+[[case]]
+name = "a member joins"
+request = { method = "POST", path = "/members", body = { email = "ali@example.iq" } }
+expect = { status = 200 }
+
+[[case]]
+name = "a change empties the cache"
+request = { method = "GET", path = "/count" }
+expect = { status = 200, body = { members = 1 } }

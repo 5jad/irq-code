@@ -742,6 +742,8 @@ pub fn run_http_cases(
         // Each file's cases share one fresh database, in order: a case can
         // create what the next one reads. With PostgreSQL that is a fresh
         // schema, dropped afterwards.
+        // A fresh database: nothing kept from the previous file.
+        crate::http_runtime::__rt_cache_clear();
         let (target, cleanup) = match fresh_target(app, &file) {
             Ok(fresh) => fresh,
             Err(mut e) => {

@@ -3072,14 +3072,14 @@ fn decimals_travel_through_forms_queries_and_the_database() {
 /// query, a path and database rows: the constructor runs on every way in, in
 /// the dev server (tests.http.toml) and in the built server alike.
 #[test]
-fn new_types_are_checked_on_every_way_in() {
+fn the_members_app_checks_new_types_counts_and_caches() {
     let app = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/members");
     let dir = temp_dir("members");
     let copy = dir.join("app");
     copy_tree(&app, &copy);
     let (ok, report) = json_of(&["web", "test", copy.to_str().unwrap()]);
     assert!(ok, "{report}");
-    assert_eq!(report["passed"], 8, "{report}");
+    assert_eq!(report["passed"], 11, "{report}");
     let binary = dir.join(format!("members{}", std::env::consts::EXE_SUFFIX));
     let built = irq()
         .args(["web", "build"])
@@ -3151,6 +3151,28 @@ fn new_types_are_checked_on_every_way_in() {
     ] {
         assert!(metrics.contains(line), "{line}\n{metrics}");
     }
+    // `cache: 60s`: kept, with an ETag a browser can send back.
+    let (status, head, body) = raw(p, b"GET /count HTTP/1.1\r\nHost: x\r\n\r\n");
+    assert_eq!((status, body.as_str()), (200, "{\"members\":1}"), "{head}");
+    assert!(head.contains("Cache-Control: public, max-age=60"), "{head}");
+    let etag = head
+        .lines()
+        .find_map(|l| l.strip_prefix("ETag: "))
+        .expect("an ETag")
+        .to_owned();
+    let again = format!("GET /count HTTP/1.1\r\nHost: x\r\nIf-None-Match: {etag}\r\n\r\n");
+    let (status, head, body) = raw(p, again.as_bytes());
+    assert_eq!((status, body.as_str()), (304, ""), "{head}");
+    // A change that succeeds empties the cache.
+    let (status, _) = request(
+        p,
+        "POST",
+        "/members",
+        Some(r#"{"email":"sara@example.iq"}"#),
+    );
+    assert_eq!(status, 200);
+    let (status, body) = request(p, "GET", "/count", None);
+    assert_eq!((status, body), (200, serde_json::json!({"members": 2})));
     // A request that came through a proxy is not from this machine.
     let (status, _, _) = raw(
         p,
@@ -3158,5 +3180,20 @@ fn new_types_are_checked_on_every_way_in() {
     );
     assert_eq!(status, 404);
     drop(server);
+    // `cache:` only on a public `get` that does not write, for at most a day.
+    let route = copy.join("app/root/routes/count.irq");
+    let source = std::fs::read_to_string(&route).unwrap();
+    for (from, to, message) in [
+        ("auth: none", "auth: user", "is for public pages"),
+        ("cache: 60s", "cache: 2d", "`cache:` is a time"),
+        ("reads: db", "writes: db", "cannot write"),
+    ] {
+        std::fs::write(&route, source.replace(from, to)).unwrap();
+        let (ok, report) = json_of(&["web", "check", copy.to_str().unwrap()]);
+        assert!(
+            !ok && report.to_string().contains(message),
+            "{to}: {report}"
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

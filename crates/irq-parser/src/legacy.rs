@@ -315,6 +315,7 @@ pub(crate) fn parse_inner(source: &str) -> Result<Module, ParseError> {
             reads: Vec::new(),
             writes: Vec::new(),
             auth: None,
+            cache: None,
             body,
         });
     }

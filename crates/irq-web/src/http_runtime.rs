@@ -180,6 +180,7 @@ pub(crate) fn __rt_error_page(mut response: __RtResponse) -> __RtResponse {
     page
 }
 
+#[derive(Clone)]
 pub(crate) struct __RtResponse {
     pub(crate) status: u16,
     pub(crate) body: String,
@@ -761,7 +762,7 @@ fn __rt_serve(
         response = __rt_error_page(response);
     }
     // A file the browser already has: `304`, without the file.
-    if response.bytes.is_some()
+    if response.status == 200
         && if_none_match.is_some_and(|tags| {
             response
                 .headers
@@ -772,6 +773,7 @@ fn __rt_serve(
     {
         response.status = 304;
         response.bytes = None;
+        response.body.clear();
         response
             .headers
             .retain(|(n, _)| n == "ETag" || n == "Cache-Control");
@@ -843,6 +845,10 @@ where
         router(method, &segs, &pairs, body, media, bearer)
     }))
     .unwrap_or_else(|_| __rt_trap("panic", "panic"));
+    // A change that succeeded may change what a kept page shows.
+    if method != "GET" && method != "HEAD" && method != "OPTIONS" && response.status < 400 {
+        __rt_cache_clear();
+    }
     // `/health`, unless the app answers it with a route of its own.
     if response.status == 404 && path == "/health" && __RT_ROUTE.with(|r| r.borrow().is_empty()) {
         __rt_matched("/health");
@@ -1156,6 +1162,96 @@ fn __rt_health(method: &str) -> __RtResponse {
         return r;
     }
     __RtResponse::json(200, "{\"status\":\"ok\"}".into())
+}
+
+// ---------------------------------------------------------------- page cache
+//
+// A public GET route with `cache: 60s` answers from memory for 60 seconds
+// after it first runs: the same URL (path and query) gets the same answer
+// without running the route. Only a `200` without cookies is kept, at most
+// 1 MiB, in at most 1000 URLs. Any request that changes something (not GET,
+// HEAD or OPTIONS) and succeeds empties the cache, so a page never shows data
+// older than the change. A kept answer says `Cache-Control: public,
+// max-age=<seconds left>` and has an `ETag`: a browser that has it gets 304.
+
+struct __RtKept {
+    expires: std::time::Instant,
+    response: __RtResponse,
+}
+
+static __RT_CACHE: std::sync::Mutex<Option<std::collections::HashMap<String, __RtKept>>> =
+    std::sync::Mutex::new(None);
+
+const __RT_CACHE_URLS: usize = 1000;
+const __RT_CACHE_BYTES: usize = 1024 * 1024;
+
+/// Forgets every kept answer.
+pub(crate) fn __rt_cache_clear() {
+    *__RT_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// An `ETag` for a body: FNV-1a, 64 bits.
+fn __rt_etag(body: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in body.as_bytes() {
+        hash ^= u64::from(*b);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("\"irq-{hash:016x}\"")
+}
+
+/// The answer of a `cache:` route: the kept one while it is fresh, else
+/// `run`'s (kept when it can be).
+pub(crate) fn __rt_cached(
+    seconds: u32,
+    segs: &[String],
+    query: &[(String, String)],
+    run: impl FnOnce() -> __RtResponse,
+) -> __RtResponse {
+    let key = format!("{segs:?}{query:?}");
+    let now = std::time::Instant::now();
+    let fresh = |kept: &__RtKept| {
+        let left = kept.expires.saturating_duration_since(now).as_secs().max(1);
+        let mut response = kept.response.clone();
+        response
+            .headers
+            .push(("Cache-Control".into(), format!("public, max-age={left}")));
+        response
+    };
+    {
+        let guard = __RT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(kept) = guard.as_ref().and_then(|c| c.get(&key)) {
+            if kept.expires > now {
+                return fresh(kept);
+            }
+        }
+    }
+    let mut response = run();
+    let keep = response.status == 200
+        && response.bytes.is_none()
+        && response.body.len() <= __RT_CACHE_BYTES
+        && !response.headers.iter().any(|(n, _)| n == "Set-Cookie");
+    if !keep {
+        return response;
+    }
+    response
+        .headers
+        .push(("ETag".into(), __rt_etag(&response.body)));
+    let kept = __RtKept {
+        expires: now + std::time::Duration::from_secs(u64::from(seconds)),
+        response,
+    };
+    let answer = fresh(&kept);
+    let mut guard = __RT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let cache = guard.get_or_insert_with(std::collections::HashMap::new);
+    if cache.len() >= __RT_CACHE_URLS {
+        cache.retain(|_, k| k.expires > now);
+        if cache.len() >= __RT_CACHE_URLS {
+            cache.clear();
+        }
+    }
+    cache.insert(key, kept);
+    answer
 }
 
 // ---------------------------------------------------------------- uploads
