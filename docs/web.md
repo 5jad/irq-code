@@ -53,7 +53,7 @@ The full examples are [`examples/web/shop`](../examples/web/shop) and
 | `irq web test <app> [--cover]` | Run every feature's `test` blocks and `tests.http.toml` cases in the interpreter; `--cover` lists the routes and errors no case reaches |
 | `irq web dev <app> [--port N] [--db FILE]` | Serve the app with the interpreter, without `rustc`; reloads when a file changes. `--db` uses another SQLite file, like a built server |
 | `irq web build <app> <out>` | Compile the app into one native server executable |
-| `irq web serve <app> [--port N]` | Build and run it |
+| `irq web serve <app> [--native \| --interpreted] [--port N]` | Run it in production: natively when Rust is there (built once, kept in `.irq/serve/`), else on the interpreter ([below](#running-in-production-irq-web-serve)) |
 
 Every server listens on `127.0.0.1` at the port from `irq.toml`. Override it with
 `--port N`, where `0` picks a free port, and `--host ADDRESS`. Its first stderr line is
@@ -1026,6 +1026,45 @@ pub fn post(payload: Payload, http: Http) -> str | err(HttpError)
 - **The log** names the host and the kind of failure, never the URL, because a URL can
   carry a secret in its query.
 - `irq web audit` lists every route that calls out, with the hosts it calls.
+
+## Running in production: `irq web serve`
+
+`irq web serve <app>` picks how to run the app:
+
+1. **A cached native build** in `<app>/.irq/serve/` when one matches the app: the same
+   routes, code, static files, `irq` version and platform. It starts at once.
+2. **Otherwise, with Rust installed**, it builds one (`rustc`, or cargo for an app with a
+   database, mail, HTTP or images), keeps it there, and removes older builds.
+3. **Otherwise, the interpreter**, loaded once (no reloading, unlike `irq web dev`).
+
+Its first stderr line says which, for example
+`{"level":"info","event":"serve","mode":"native","build":"cached",...}` or
+`{"level":"info","event":"serve","mode":"interpreter","reason":"no rustc, and no cached build"}`.
+`--native` fails instead of falling back; `--interpreted` skips the build. The other
+options (`--port`, `--host`, `--db`, `--uploads`) are the server's. On Unix the native
+server replaces the `irq` process, so signals reach it directly.
+
+**How fast is the interpreter?** For routes that read the database and answer JSON it
+keeps up with a native build; measured on `examples/web/shop` with 8 clients,
+`GET /products` gave about 7,300 requests a second interpreted and 7,500 native (the
+load tool was the limit). Code that computes a lot in IRQ is where it falls behind: a
+loop of 200,000 additions in a route was about 70 times slower (the native compiler may
+also have simplified that loop, so take it as an upper end). Serve such apps
+natively.
+
+**A server without Rust.** Rust is needed only where the server is built: build with
+`irq web build app server` on your machine or in CI, for the server's platform, and
+copy the one file. For example, in GitHub Actions:
+
+```yaml
+- run: irq web build app irq-server
+- uses: actions/upload-artifact@v4
+  with:
+    name: irq-server
+    path: irq-server
+```
+
+Put `.irq/` in `.gitignore`.
 
 ## In the editor
 

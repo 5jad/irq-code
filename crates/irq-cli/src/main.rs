@@ -1331,27 +1331,196 @@ fn web_command(args: &[String]) -> ExitCode {
             }
             Err(code) => code,
         },
-        _ => {
-            let work = env::temp_dir().join(format!("irq_web_{}", std::process::id()));
-            let _ = fs::create_dir_all(&work);
-            let binary = work.join(format!("server{}", std::env::consts::EXE_SUFFIX));
-            if let Err(code) = web_build(&app, &binary) {
-                return code;
-            }
-            let status = Command::new(&binary).args(&args[4..]).status();
-            let _ = fs::remove_dir_all(&work);
-            match status {
-                Ok(s) if s.success() => ExitCode::SUCCESS,
-                _ => ExitCode::FAILURE,
-            }
+        _ => web_serve(root, &app, &args[4..]).unwrap_or_else(|()| usage()),
+    }
+}
+
+/// How `irq web serve` runs the app.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ServeMode {
+    /// Native when a Rust toolchain (or a cached build) is there, else the interpreter.
+    Auto,
+    Native,
+    Interpreted,
+}
+
+fn tool_works(tool: &str) -> bool {
+    Command::new(tool)
+        .arg("--version")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// What a native build of `app` depends on: the generated server, the static
+/// files it embeds, the compiler's version and the platform. Equal keys mean
+/// the cached binary is the one a build would produce.
+fn serve_key(app: &irq_web::WebApp) -> Result<String, String> {
+    use sha2::Digest;
+    let modules = irq_web::lower(app)?;
+    let generated = irq_web::emit_server(app, &modules)?;
+    let mut hasher = sha2::Sha256::new();
+    for part in [
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        if app.postgres.is_some() {
+            "postgres"
+        } else {
+            "sqlite"
+        },
+    ] {
+        hasher.update(part.as_bytes());
+        hasher.update([0]);
+    }
+    hasher.update(generated.as_bytes());
+    for file in &app.statics {
+        let bytes = fs::read(app.root.join(&file.file))
+            .map_err(|e| format!("{}: {e}", file.file.display()))?;
+        hasher.update((bytes.len() as u64).to_le_bytes());
+        hasher.update(&bytes);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .take(12)
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
+/// `irq web serve <app> [--native | --interpreted] [server options]`.
+///
+/// By default the app runs as a native server: built once with `rustc` and
+/// kept in `<app>/.irq/serve/`, so the next start (and a machine with the
+/// cached binary but no Rust) reuses it until the app changes. Without a
+/// Rust toolchain and without a cached build, the interpreter serves the app
+/// (no reloading: it is loaded once, like a built server).
+fn web_serve(root: &Path, app: &irq_web::WebApp, args: &[String]) -> Result<ExitCode, ()> {
+    let mut mode = ServeMode::Auto;
+    let mut options = Vec::new();
+    for arg in args {
+        match arg.as_str() {
+            "--native" if mode == ServeMode::Auto => mode = ServeMode::Native,
+            "--interpreted" if mode == ServeMode::Auto => mode = ServeMode::Interpreted,
+            "--native" | "--interpreted" => return Err(()),
+            _ => options.push(arg.clone()),
         }
     }
+    let info = |fields: &str| eprintln!("{{\"level\":\"info\",\"event\":\"serve\",{fields}}}");
+    let interpret = |reason: &str| {
+        info(&format!("\"mode\":\"interpreter\",\"reason\":{reason:?}"));
+        serve_interpreted(root, &options, false)
+    };
+    if mode == ServeMode::Interpreted {
+        return interpret("--interpreted");
+    }
+    let key = match serve_key(app) {
+        Ok(key) => key,
+        Err(message) => {
+            emit_error(
+                &[Diagnostic::error(
+                    codes::CODEGEN_ERROR,
+                    "codegen_error",
+                    message,
+                )],
+                &SourceMap::default(),
+            );
+            return Ok(ExitCode::FAILURE);
+        }
+    };
+    let cache = root.join(".irq").join("serve");
+    let binary = cache.join(format!("server-{key}{}", std::env::consts::EXE_SUFFIX));
+    let mut built = false;
+    if !binary.is_file() {
+        let native = app_needs_cargo(app);
+        let toolchain = tool_works("rustc") && (!native || tool_works("cargo"));
+        if !toolchain && mode == ServeMode::Auto {
+            return interpret(if native {
+                "no rustc and cargo, and no cached build"
+            } else {
+                "no rustc, and no cached build"
+            });
+        }
+        if let Err(e) = fs::create_dir_all(&cache) {
+            emit_error(
+                &[Diagnostic::error(
+                    codes::IO_ERROR,
+                    "io_error",
+                    format!("{}: {e}", cache.display()),
+                )],
+                &SourceMap::default(),
+            );
+            return Ok(ExitCode::FAILURE);
+        }
+        let partial = cache.join(format!(
+            "building-{}{}",
+            std::process::id(),
+            std::env::consts::EXE_SUFFIX
+        ));
+        if let Err(code) = web_build(app, &partial) {
+            let _ = fs::remove_file(&partial);
+            return Ok(code);
+        }
+        if fs::rename(&partial, &binary).is_err() {
+            let _ = fs::remove_file(&partial);
+        }
+        // Older builds of this app are no use any more.
+        if let Ok(entries) = fs::read_dir(&cache) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.starts_with("server-") && entry.path() != binary {
+                    let _ = fs::remove_file(entry.path());
+                }
+            }
+        }
+        built = true;
+    }
+    info(&format!(
+        "\"mode\":\"native\",\"build\":{:?},\"binary\":{:?}",
+        if built { "built" } else { "cached" },
+        binary.display().to_string()
+    ));
+    let mut server = Command::new(&binary);
+    server.args(&options);
+    // On Unix the server takes this process's place, so signals (Ctrl+C,
+    // systemd stopping it) reach it directly.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let error = server.exec();
+        emit_error(
+            &[Diagnostic::error(
+                codes::IO_ERROR,
+                "io_error",
+                format!("{}: {error}", binary.display()),
+            )],
+            &SourceMap::default(),
+        );
+        Ok(ExitCode::FAILURE)
+    }
+    #[cfg(not(unix))]
+    Ok(match server.status() {
+        Ok(s) if s.success() => ExitCode::SUCCESS,
+        _ => ExitCode::FAILURE,
+    })
+}
+
+/// Whether the native build of `app` goes through cargo (a database, mail,
+/// HTTP or images) rather than plain `rustc`.
+fn app_needs_cargo(app: &irq_web::WebApp) -> bool {
+    irq_web::lower(app).is_ok_and(|modules| irq_web::needs_native(app, &modules))
 }
 
 /// `irq web dev`: the interpreter serves the app and reloads it when files change.
 /// Diagnostics go to stdout as JSON (like `irq web check`); the request log and
 /// `listening on ...` go to stderr, as with the built server.
 fn web_dev(root: &Path, options: &[String]) -> Result<ExitCode, ()> {
+    serve_interpreted(root, options, true)
+}
+
+/// The interpreter serves the app; `watch` reloads it when files change.
+fn serve_interpreted(root: &Path, options: &[String], watch: bool) -> Result<ExitCode, ()> {
     let mut port = None;
     let mut host = String::from("127.0.0.1");
     let mut db = None;
@@ -1370,12 +1539,14 @@ fn web_dev(root: &Path, options: &[String]) -> Result<ExitCode, ()> {
     let report_root = root.to_owned();
     let report = move |problems: &[irq_web::WebDiagnostic]| {
         if problems.is_empty() {
-            eprintln!("{{\"level\":\"info\",\"event\":\"loaded\",\"mode\":\"interpreter\"}}");
+            eprintln!(
+                "{{\"level\":\"info\",\"event\":\"loaded\",\"mode\":\"interpreter\",\"reload\":{watch}}}"
+            );
         } else {
             web_diagnostics(&report_root, problems);
         }
     };
-    match irq_web::dev::serve(root, &host, port, db, uploads, report) {
+    match irq_web::dev::serve(root, &host, port, db, uploads, watch, report) {
         Ok(()) => Ok(ExitCode::SUCCESS),
         Err(problems) => {
             web_diagnostics(root, &problems);

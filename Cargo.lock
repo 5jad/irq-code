@@ -431,6 +431,7 @@ dependencies = [
  "postgres",
  "rusqlite",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

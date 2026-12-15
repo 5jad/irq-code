@@ -5,6 +5,12 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **`irq web serve` runs without Rust.** It uses a native build kept in
+  `<app>/.irq/serve/` (rebuilt only when the app changes), builds one when Rust is
+  installed, and otherwise serves the app on the interpreter, loaded once. `--native`
+  and `--interpreted` choose explicitly. On Unix the native server replaces the `irq`
+  process ([web guide](docs/web.md#running-in-production-irq-web-serve)).
+
 - **Packages.** `[dependencies]` in a project's `irq.toml` takes packages from git at a
   full commit hash, or from a folder. `irq fetch` downloads git packages into
   `.irq/deps` and writes `irq.lock` with a SHA-256 of each package's files; checking

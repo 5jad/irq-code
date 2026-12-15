@@ -356,13 +356,15 @@ fn log_db_error(e: &str) {
 /// Serves `root` on `host:port` until the process ends, with its SQLite file at
 /// `db` when given (as a built server's `--db`). `report` is called
 /// with the diagnostics each time a reload finds errors, and with an empty
-/// slice when the app loads cleanly.
+/// slice when the app loads cleanly. With `watch` false (`irq web serve`
+/// without Rust) the app is loaded once and files are not watched.
 pub fn serve(
     root: &Path,
     host: &str,
     port: Option<u16>,
     db: Option<PathBuf>,
     uploads: Option<PathBuf>,
+    watch: bool,
     report: impl Fn(&[WebDiagnostic]) + Send + Sync + 'static,
 ) -> Result<(), Vec<WebDiagnostic>> {
     *UPLOADS_DIR.lock().unwrap_or_else(|e| e.into_inner()) = uploads;
@@ -383,6 +385,9 @@ pub fn serve(
     // Reloads when a file changed; answers the app as it is now.
     let current = Arc::new(move || {
         let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
+        if !watch {
+            return state.loaded.clone();
+        }
         let now = fingerprint(&root);
         if now != state.fingerprint {
             state.fingerprint = now;

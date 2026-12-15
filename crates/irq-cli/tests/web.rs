@@ -49,7 +49,12 @@ fn start_dev(app: &Path) -> Server {
     launch(command)
 }
 
-fn launch(mut command: Command) -> Server {
+fn launch(command: Command) -> Server {
+    launch_logged(command).0
+}
+
+/// Like `launch`, with the lines the server wrote before `listening on`.
+fn launch_logged(mut command: Command) -> (Server, Vec<String>) {
     let mut child = command
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -57,12 +62,17 @@ fn launch(mut command: Command) -> Server {
         .unwrap();
     let mut reader = BufReader::new(child.stderr.take().unwrap());
     let mut first = String::new();
+    let mut before = Vec::new();
     loop {
         first.clear();
-        assert!(reader.read_line(&mut first).unwrap() > 0, "server exited");
+        assert!(
+            reader.read_line(&mut first).unwrap() > 0,
+            "server exited: {before:?}"
+        );
         if first.starts_with("listening on ") {
             break;
         }
+        before.push(first.trim().to_owned());
     }
     // Keep draining stderr (the request log) so the server never blocks on it.
     std::thread::spawn(move || {
@@ -77,7 +87,7 @@ fn launch(mut command: Command) -> Server {
         .next()
         .and_then(|p| p.parse().ok())
         .unwrap_or_else(|| panic!("unexpected first line: {first}"));
-    Server { child, port }
+    (Server { child, port }, before)
 }
 
 /// The request with `Connection: close` after its first line, unless it names
@@ -3837,4 +3847,97 @@ fn the_site_serves_the_playground_and_both_languages() {
     if let Some(policy) = header(&head, "content-security-policy") {
         assert!(!policy.contains("wasm"), "{policy}");
     }
+}
+
+/// `irq web serve`: a native server built once and kept in `.irq/serve`
+/// (rebuilt when the app changes, older builds removed), the interpreter on
+/// request, and the interpreter when there is no Rust and no cached build.
+#[test]
+fn serve_builds_once_and_falls_back_to_the_interpreter() {
+    let dir = temp_dir("serve");
+    let app = dir.join("app");
+    copy_tree(&shop(), &app);
+    let serve = |extra: &[&str], path: Option<&std::ffi::OsStr>| {
+        let mut command = irq();
+        command
+            .args(["web", "serve"])
+            .arg(&app)
+            .args(extra)
+            .args(["--port", "0"]);
+        if let Some(path) = path {
+            command.env("PATH", path);
+        }
+        launch_logged(command)
+    };
+    let event = |lines: &[String]| -> Value {
+        let line = lines
+            .iter()
+            .find(|l| l.contains("\"event\":\"serve\""))
+            .unwrap_or_else(|| panic!("no serve event: {lines:?}"));
+        serde_json::from_str(line).unwrap()
+    };
+    let health = |server: &Server| request(server.port, "GET", "/health", None);
+    let cached = || -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(app.join(".irq/serve"))
+            .map(|d| {
+                d.flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    };
+
+    let (server, lines) = serve(&[], None);
+    assert_eq!(health(&server).0, 200);
+    let first = event(&lines);
+    assert_eq!(
+        (first["mode"].as_str(), first["build"].as_str()),
+        (Some("native"), Some("built"))
+    );
+    drop(server);
+    let builds = cached();
+    assert_eq!(builds.len(), 1, "{builds:?}");
+
+    let (server, lines) = serve(&[], None);
+    assert_eq!(health(&server).0, 200);
+    assert_eq!(event(&lines)["build"], "cached");
+    assert_eq!(event(&lines)["binary"], first["binary"]);
+    drop(server);
+
+    // A change to the app is a new build, and the old one goes.
+    std::fs::create_dir_all(app.join("static")).unwrap();
+    std::fs::write(app.join("static/robots.txt"), "User-agent: *\n").unwrap();
+    let (server, lines) = serve(&[], None);
+    assert_eq!(event(&lines)["build"], "built");
+    assert_ne!(event(&lines)["binary"], first["binary"]);
+    drop(server);
+    // (On Windows the earlier server may still hold its file.)
+    #[cfg(unix)]
+    assert_eq!(cached().len(), 1, "{:?}", cached());
+
+    let (server, lines) = serve(&["--interpreted"], None);
+    assert_eq!(health(&server).0, 200);
+    assert_eq!(event(&lines)["mode"], "interpreter");
+    drop(server);
+
+    // Without Rust, and without a build for this version of the app.
+    std::fs::write(app.join("static/robots.txt"), "User-agent: x\n").unwrap();
+    let empty = dir.join("no-tools");
+    std::fs::create_dir_all(&empty).unwrap();
+    let (server, lines) = serve(&[], Some(empty.as_os_str()));
+    assert_eq!(health(&server).0, 200);
+    let fallback = event(&lines);
+    assert_eq!(fallback["mode"], "interpreter", "{fallback}");
+    assert!(fallback["reason"].as_str().unwrap().contains("no rustc"));
+    drop(server);
+
+    let rejected = irq()
+        .args(["web", "serve"])
+        .arg(&app)
+        .args(["--native", "--interpreted"])
+        .output()
+        .unwrap();
+    assert_eq!(rejected.status.code(), Some(2));
 }
