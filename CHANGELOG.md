@@ -5,6 +5,15 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **A faster interpreter.** `irq interpret`, `irq test`, `irq web dev`/`test` and an
+  interpreted `irq web serve` now compile each function to bytecode on its first call
+  and run that: in `bench/interp/cpu.irq`, recursion is about 6 times faster, integer
+  and float loops 3 to 5 times, list work about 3 times. Answers, traps and errors are
+  unchanged (a differential test runs both on thousands of inputs); generic functions
+  still run on the tree interpreter, and `IRQ_INTERPRETER=tree` runs everything there.
+  The step budget now counts bytecode operations, so a long loop gets further before
+  `StepLimit` ([guide](docs/guide.md#19-toolchain-reference)).
+
 - **`f64`.** A 64-bit floating-point type for measurements, statistics and science, kept
   finite: a result past the range traps with `Overflow`, `/ 0.0` with `DivisionByZero`,
   and there is no NaN or infinity. A decimal literal is an `f64` where the context is

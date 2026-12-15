@@ -1051,8 +1051,9 @@ keeps up with a native build; measured on `examples/web/shop` with 8 clients,
 `GET /products` gave about 7,300 requests a second interpreted and 7,500 native (the
 load tool was the limit). Code that computes a lot in IRQ is where it falls behind: a
 loop of 200,000 additions in a route was about 70 times slower (the native compiler may
-also have simplified that loop, so take it as an upper end). Serve such apps
-natively.
+also have simplified that loop, so take it as an upper end). That was measured before
+the interpreter ran bytecode, which runs such loops 3 to 6 times faster; still, serve
+such apps natively.
 
 **A server without Rust.** Rust is needed only where the server is built: build with
 `irq web build app server` on your machine or in CI, for the server's platform, and

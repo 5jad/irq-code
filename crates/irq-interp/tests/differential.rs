@@ -446,3 +446,76 @@ fn agree(modules: &[(String, Module)], rng: &mut Rng, per_function: usize, name:
     eprintln!("{name}: {}", kinds.join(", "));
     compared
 }
+
+/// The bytecode interpreter and the tree interpreter give the same outcome on
+/// random inputs (no compiler needed), and every function that is not generic
+/// runs as bytecode.
+#[test]
+fn bytecode_agrees_with_the_tree_interpreter() {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(root().join("bench/reference/irq"))
+        .unwrap()
+        .chain(std::fs::read_dir(root().join("examples")).unwrap())
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "irq"))
+        .collect();
+    files.sort();
+    let mut modules: Vec<(String, Module)> = files
+        .iter()
+        .filter_map(|file| {
+            let source = std::fs::read_to_string(file).unwrap();
+            (!source.contains("Dir")).then(|| (file.display().to_string(), lower(&source)))
+        })
+        .collect();
+    for index in 0..60 {
+        let seed = 0x0b7e_c0de_u64.wrapping_add(index);
+        let source = program_gen::program(seed, index as usize);
+        let ast = irq_parser::parse(&source).unwrap();
+        irq_check::check(&ast).unwrap();
+        modules.push((format!("seed {seed}"), irq_hir::lower(&ast).unwrap()));
+    }
+    let mut rng = Rng(0x5eed_b17e);
+    let mut compared = 0;
+    for (label, module) in &modules {
+        let left = irq_interp::tree_functions(std::slice::from_ref(module), 0);
+        let generic: Vec<&str> = module
+            .functions
+            .iter()
+            .filter(|f| !f.type_params.is_empty())
+            .map(|f| f.name.as_str())
+            .collect();
+        for (name, why) in &left {
+            assert!(
+                generic.contains(&name.as_str()),
+                "{label}: `{name}` is not bytecode: {why}"
+            );
+        }
+        for function in &module.functions {
+            if !function.type_params.is_empty() {
+                continue;
+            }
+            for _ in 0..30 {
+                let Some(args) = function
+                    .parameters
+                    .iter()
+                    .map(|(_, ty)| random_value(ty, &mut rng))
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    break;
+                };
+                irq_interp::set_tree_only(true);
+                let tree = call(module, &function.name, args.clone(), STEPS);
+                irq_interp::set_tree_only(false);
+                let bytecode = call(module, &function.name, args.clone(), STEPS);
+                if matches!(tree, Outcome::Trap(Trap::StepLimit))
+                    || matches!(bytecode, Outcome::Trap(Trap::StepLimit))
+                {
+                    continue; // the two count steps differently
+                }
+                assert_eq!(bytecode, tree, "{label}: {}({args:?})", function.name);
+                compared += 1;
+            }
+        }
+    }
+    assert!(compared > 2_000, "only {compared} cases compared");
+    eprintln!("compared {compared} cases");
+}

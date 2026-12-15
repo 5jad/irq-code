@@ -1,0 +1,70 @@
+mod cpu
+
+# Recursive calls.
+pub fn fib(n: i64) -> i64
+  body:
+    if n < 2:
+      return n
+    return fib(n - 1) + fib(n - 2)
+
+# A tight loop of integer arithmetic.
+pub fn collatz(limit: i64) -> i64
+  body:
+    let mut longest: i64 = 0
+    let mut start: i64 = 1
+    while start < limit:
+      let mut n: i64 = start
+      let mut steps: i64 = 0
+      while n != 1:
+        if n % 2 == 0:
+          n = n / 2
+        else:
+          n = 3 * n + 1
+        steps = steps + 1
+      if steps > longest:
+        longest = steps
+      start = start + 1
+    return longest
+
+# Lists: a sieve of primes.
+pub fn primes(limit: u64) -> u64 | err(OutOfBounds)
+  body:
+    let mut marks: list<bool> = []
+    for i in range(0, limit):
+      marks = push(marks, true)
+    let mut count: u64 = 0
+    for i in range(2, limit):
+      let prime: bool = try get(marks, i)
+      if prime:
+        count = count + 1
+        let mut j: u64 = i * i
+        while j < limit:
+          marks = try set(marks, j, false)
+          j = j + i
+    return ok(count)
+
+pub struct Body
+  x: f64
+  v: f64
+
+# Floats and structs.
+pub fn orbit(steps: i64) -> str
+  body:
+    let mut b: Body = Body(x: 1.0, v: 0.0)
+    let dt: f64 = 0.001
+    for i in range(0, steps):
+      let a: f64 = 0.0 - b.x
+      b = Body(x: b.x + b.v * dt, v: b.v + a * dt)
+    return format_f64(b.x, 6)
+
+# Strings.
+pub fn words(n: i64) -> i64
+  body:
+    let mut text: str = ""
+    for i in range(0, n):
+      text = text + to_str(i % 10)
+    let mut sevens: i64 = 0
+    for c in split(text, ""):
+      if c == "7":
+        sevens = sevens + 1
+    return sevens

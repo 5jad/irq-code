@@ -15,6 +15,7 @@
 
 mod db;
 mod json;
+mod vm;
 
 /// Exact decimals, shared with the Rust backend (one file, both sides).
 #[allow(dead_code, clippy::all)]
@@ -293,6 +294,8 @@ fn run(
         db,
         types: Vec::new(),
         arg_types: None,
+        compiled: Vec::new(),
+        stack: Vec::new(),
     };
     match machine.call(function, args) {
         Ok(Ok(value)) => Outcome::Ok(value),
@@ -358,6 +361,46 @@ struct Machine<'m, 'h> {
     types: Vec<HashMap<String, Type>>,
     /// The argument types of the call about to start, set at a call site.
     arg_types: Option<Vec<Type>>,
+    /// Bytecode by module and function index: not yet compiled (`None`),
+    /// compiled, or left to the tree interpreter (`Some(None)`).
+    compiled: Vec<Vec<Option<Option<std::rc::Rc<vm::Chunk>>>>>,
+    /// The bytecode frames' slots and values, one after another.
+    stack: Vec<Value>,
+}
+
+/// Each function of `modules[index]` that runs on the tree interpreter rather
+/// than as bytecode, and why.
+pub fn tree_functions(modules: &[Module], index: usize) -> Vec<(String, String)> {
+    let module = &modules[index];
+    module
+        .functions
+        .iter()
+        .filter_map(|f| {
+            vm::compile(modules, module, f)
+                .err()
+                .map(|why| (f.name.clone(), why.0))
+        })
+        .collect()
+}
+
+/// Whether functions run as bytecode: `IRQ_INTERPRETER=tree` keeps every
+/// function on the tree interpreter (for comparing the two).
+fn bytecode_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    TREE_ONLY.with(|t| !t.get())
+        && *ENABLED.get_or_init(|| std::env::var("IRQ_INTERPRETER").as_deref() != Ok("tree"))
+}
+
+thread_local! {
+    static TREE_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs every function on this thread with the tree interpreter (`true`) or
+/// as bytecode where it compiles (`false`, the default). For tests that
+/// compare the two.
+#[doc(hidden)]
+pub fn set_tree_only(tree: bool) {
+    TREE_ONLY.with(|t| t.set(tree));
 }
 
 const MAX_DEPTH: usize = 2_000;
@@ -543,6 +586,12 @@ impl<'m, 'h> Machine<'m, 'h> {
         }
         self.types.push(bindings);
         self.depth += 1;
+        if let Some(chunk) = self.chunk_of(module_fn) {
+            let result = self.run_compiled(module_fn, &chunk, args);
+            self.depth -= 1;
+            self.types.pop();
+            return result;
+        }
         let mut env: Env = module_fn
             .parameters
             .iter()
@@ -573,6 +622,77 @@ impl<'m, 'h> Machine<'m, 'h> {
         self.depth -= 1;
         self.types.pop();
         result
+    }
+
+    /// The bytecode of `function` of the running module.
+    fn chunk_of(&mut self, function: &'m Function) -> Option<std::rc::Rc<vm::Chunk>> {
+        let mi = self
+            .modules
+            .iter()
+            .position(|m| std::ptr::eq(m, self.module))?;
+        let fi = self
+            .module
+            .functions
+            .iter()
+            .position(|f| std::ptr::eq(f, function))?;
+        self.chunk_at(mi, fi)
+    }
+
+    /// The bytecode of function `fi` of module `mi`, compiled on its first call.
+    fn chunk_at(&mut self, mi: usize, fi: usize) -> Option<std::rc::Rc<vm::Chunk>> {
+        if !bytecode_enabled() {
+            return None;
+        }
+        if self.compiled.len() <= mi {
+            self.compiled
+                .resize(self.modules.len().max(mi + 1), Vec::new());
+        }
+        let module = &self.modules[mi];
+        let row = &mut self.compiled[mi];
+        if row.len() <= fi {
+            row.resize(module.functions.len().max(fi + 1), None);
+        }
+        if let Some(chunk) = &row[fi] {
+            return chunk.clone();
+        }
+        let chunk = vm::compile(self.modules, module, &module.functions[fi])
+            .ok()
+            .map(std::rc::Rc::new);
+        self.compiled[mi][fi] = Some(chunk.clone());
+        chunk
+    }
+
+    /// Runs a compiled function, with its contracts.
+    fn run_compiled(
+        &mut self,
+        function: &Function,
+        chunk: &vm::Chunk,
+        args: Vec<Value>,
+    ) -> Result<Result<Value, Failure>, Trap> {
+        let params = || -> Env {
+            function
+                .parameters
+                .iter()
+                .map(|(n, _)| n.clone())
+                .zip(args.iter().cloned())
+                .collect()
+        };
+        if let Some(requires) = &function.requires
+            && !boolean(&self.expr_trapping(requires, &mut params())?)
+        {
+            return Err(Trap::ContractViolation);
+        }
+        let contract_env = function.ensures.as_ref().map(|_| params());
+        let outcome = self.run_chunk(chunk, args)?;
+        if let (Ok(value), Some(ensures), Some(mut env)) =
+            (&outcome, &function.ensures, contract_env)
+        {
+            env.insert("result".into(), value.clone());
+            if !boolean(&self.expr_trapping(ensures, &mut env)?) {
+                return Err(Trap::ContractViolation);
+            }
+        }
+        Ok(outcome)
     }
 
     /// `ty` with the running call's type parameters replaced by what they stand for.
@@ -1432,6 +1552,17 @@ impl<'m, 'h> Machine<'m, 'h> {
             return self.with_closure(name, args, env).map(Ok);
         }
         let values = self.args(args, env)?;
+        self.intrinsic_values(name, values, ty)
+    }
+
+    /// A built-in applied to its argument values (`ty` is the concrete result
+    /// type). Closure built-ins are not here: they run their closure themselves.
+    fn intrinsic_values(
+        &mut self,
+        name: &str,
+        values: Vec<Value>,
+        ty: &Type,
+    ) -> Result<Result<Value, Failure>, Exit> {
         if irq_ast::DB_INTRINSICS.contains(&name) {
             return self.database(name, &values, ty).map_err(Exit::from);
         }

@@ -1847,7 +1847,7 @@ What it means precisely:
 | `irq check-project <dir>` | check a project (all modules, imports, privacy, cycles) |
 | `irq fetch <dir>` | download git `[dependencies]` and write `irq.lock` ([§15](#packages-dependencies)) |
 | `irq run <file.irq> <fn> [args...]` | compile with `rustc` and run one function |
-| `irq interpret <file.irq> <fn> [args...]` | run with the reference interpreter (no `rustc`, no `Dir`) |
+| `irq interpret <file.irq> <fn> [args...]` | run with the reference interpreter (no `rustc`, no `Dir`); it compiles each non-generic function to bytecode on its first call, and `IRQ_INTERPRETER=tree` runs everything on the slower tree interpreter instead |
 | `irq run-project <dir> <module> <fn> [args...]` | compile a project and run `module.fn` |
 | `irq verify <file.irq>` | prove contracts with Z3 ([§18](#18-static-verification-with-irq-verify)) |
 | `irq test <file.irq>` | run the file's `test` blocks in the interpreter ([§11](#tests-test-and-irq-test)) |
