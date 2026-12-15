@@ -208,7 +208,7 @@ pub(crate) fn parse_dependency(name: &str, value: &str) -> Result<Dependency, Pr
         }
         (None, None, Some(path)) => {
             let path = PathBuf::from(path);
-            if path.as_os_str().is_empty() || path.is_absolute() {
+            if path.as_os_str().is_empty() || path.is_absolute() || path.has_root() {
                 return Err(manifest_error(format!(
                     "dependency `{name}`: `path` must be relative to this irq.toml"
                 )));
