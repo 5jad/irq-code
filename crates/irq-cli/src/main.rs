@@ -1453,18 +1453,25 @@ fn web_serve(root: &Path, app: &irq_web::WebApp, args: &[String]) -> Result<Exit
             );
             return Ok(ExitCode::FAILURE);
         }
-        let partial = cache.join(format!(
-            "building-{}{}",
-            std::process::id(),
-            std::env::consts::EXE_SUFFIX
-        ));
+        let stem = format!("building-{}", std::process::id());
+        let partial = cache.join(format!("{stem}{}", std::env::consts::EXE_SUFFIX));
+        // This build's own files: the binary, and on Windows the `.pdb` beside it.
+        let clean_up = || {
+            if let Ok(entries) = fs::read_dir(&cache) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if name == stem || name.starts_with(&format!("{stem}.")) {
+                        let _ = fs::remove_file(entry.path());
+                    }
+                }
+            }
+        };
         if let Err(code) = web_build(app, &partial) {
-            let _ = fs::remove_file(&partial);
+            clean_up();
             return Ok(code);
         }
-        if fs::rename(&partial, &binary).is_err() {
-            let _ = fs::remove_file(&partial);
-        }
+        let _ = fs::rename(&partial, &binary);
+        clean_up();
         // Older builds of this app are no use any more.
         if let Ok(entries) = fs::read_dir(&cache) {
             for entry in entries.flatten() {
