@@ -64,7 +64,7 @@ fn operations_need_the_right_constraint() {
     );
     assert_rejects(
         "fn f<T: Ordered>(xs: list<T>) -> T\n  body:\n    return sum(xs)\n",
-        "`sum` adds a list of integers or `dec`",
+        "`sum` adds a list of integers, `dec` or `f64`",
     );
     assert_rejects(
         "fn f<T>(xs: list<T>) -> list<T>\n  body:\n    return sort(xs)\n",

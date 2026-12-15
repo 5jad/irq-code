@@ -199,7 +199,7 @@ use <other_module>             # zero or more, right after `mod`
 | `opt<T>` | `some(value)`, `none` | a value that may be missing; read it with `match` ([below](#optional-values-optt)) |
 | `Dir` | — | a directory capability; only the host can create one ([§16](#16-files-and-capabilities)) |
 
-There are **no** floats (use `dec`), chars, tuples, generic enums, references or `null`. Use the patterns in [§22](#22-cookbook) instead.
+`f64` holds measurements ([below](#floating-point-f64)); money is `dec`. There are **no** chars, tuples, generic enums, references or `null`. Use the patterns in [§22](#22-cookbook) instead.
 
 ### Value semantics
 
@@ -303,6 +303,58 @@ pub fn total(lines: list<Line>, tax_rate: dec) -> str
 In JSON a `dec` is a number (`19.99`), read exactly from its text. In an irq-web app a
 `dec` can be a form, query or path value and a database column; it is stored as text
 (`"19.99"`), so declare such columns `TEXT` and compare them in IRQ, not in SQL.
+
+### Floating point: `f64`
+
+`f64` is a 64-bit binary floating-point number, for measurements, statistics, geometry
+and science: anything where a close answer is right and speed matters. Money stays
+`dec`: in `f64`, `0.1 + 0.2` is `0.30000000000000004`.
+
+An `f64` is **always finite**. A result past the range (about 1.8e308) traps with
+`Overflow`, `/` by `0.0` traps with `DivisionByZero`, and there is no NaN and no infinity
+to spread silently through later results. `-0.0` is `0.0`. There is no `%`.
+
+A decimal literal takes `f64` from its context: `let g: f64 = 9.81`, `x * 2.0` with `x` an
+`f64`. Without one it is a `dec`. A literal with an exponent is always an `f64`:
+`1e-9`, `6.02e23`. An integer literal is never an `f64` (write `2.0`, not `2`), and `f64`
+never mixes with integers or `dec`: write `to_f64(n) * x`.
+
+| Function | Result | |
+| --- | --- | --- |
+| `to_f64(n)` | `f64` | the nearest `f64` to an integer or a `dec` |
+| `to_i64(x)` (and `to_i32`, `to_u32`, `to_u64`) | the integer | toward zero; fails with `Overflow` out of range |
+| `floor(x)`, `ceil(x)`, `trunc(x)`, `round(x)` | `f64` | `round` takes halves away from zero |
+| `sqrt(x)` | `f64` | fails with `InvalidNumber` below zero |
+| `ln(x)`, `log10(x)` | `f64` | fail with `InvalidNumber` at or below zero |
+| `pow(x, y)` | `f64` | fails with `InvalidNumber` when the result is not a finite number |
+| `exp(x)` | `f64` | traps with `Overflow` past the range |
+| `sin(x)`, `cos(x)`, `tan(x)`, `atan2(y, x)` | `f64` | radians |
+| `parse_f64(s)` | `f64` | `"2.5"`, `"-1e-9"`; fails with `InvalidNumber` (also for `"inf"` and `"NaN"`) |
+| `format_f64(x, places)` | `str` | with exactly that many decimals (`places` a literal 0 to 17), never `"-0.00"` |
+| `to_str(x)` | `str` | the shortest text that reads back as the same number: `"1.0"`, `"0.1"`, `"1e21"` |
+| `abs(x)`, `min(a, b)`, `max(a, b)`, `sum(xs)`, `sort(xs)` | | as for other numbers |
+
+```irq
+mod science
+
+pub fn stats(values: list<f64>) -> str | err(InvalidNumber)
+  body:
+    if len(values) < 2:
+      return err(InvalidNumber)
+    let n: f64 = to_f64(len(values))
+    let mean: f64 = sum(values) / n
+    let mut squares: f64 = 0.0
+    for v in values:
+      squares = squares + (v - mean) * (v - mean)
+    let sd: f64 = try sqrt(squares / (n - 1.0))
+    return ok(format_f64(mean, 3) + " ± " + format_f64(sd, 3))
+```
+
+`f64` is a number in JSON (`37.5`; `1e400` is refused), a form, query or path value, and a
+database column. `f64` cannot be a map key. `irq verify` does not reason about `f64`. The
+math functions come from the platform's library, so the last digit of `sin` or `exp` can
+differ between operating systems; a compiled program and the interpreter on the same
+machine agree. The full example is [`examples/science.irq`](../examples/science.irq).
 
 ### Optional values: `opt<T>`
 

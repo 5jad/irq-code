@@ -1803,3 +1803,105 @@ fn dependencies_are_checked_with_the_project_and_held_to_allow() {
     assert_eq!(irq(&["check-project", dir])["status"], "error");
     std::fs::remove_dir_all(&base).unwrap();
 }
+
+/// `f64` arithmetic, math built-ins, parsing, JSON and traps give the same
+/// answers compiled and interpreted.
+#[test]
+fn floats_agree_compiled_and_interpreted() {
+    let example = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/science.irq");
+    for (args, want) in [
+        (
+            vec!["show", "2.5", "-0.75"],
+            r#""1.75 3.25 -1.875 -2.5 2.5 2.0 3.0 2.0""#,
+        ),
+        (vec!["show", "1e300", "1e300"], ""),
+        (vec!["divide", "1", "0"], ""),
+        (vec!["divide", "-1e-300", "1e300"], "0.0"),
+        (vec!["stats", "[1.5,2.5,10]"], r#""4.667 ± 4.646""#),
+        (vec!["stats", "[1]"], ""),
+        (
+            vec!["distance", r#"{"x":0,"y":0}"#, r#"{"x":3,"y":4}"#],
+            "5.0",
+        ),
+        (
+            vec!["heading", r#"{"x":0,"y":0}"#, r#"{"x":-1,"y":-1}"#],
+            "-135",
+        ),
+        (vec!["grow", "1000", "0.05", "10"], ""),
+        (vec!["grow", "1", "-2", "0.5"], ""),
+        (vec!["decibels", "0"], ""),
+        (vec!["read", "1e400"], ""),
+        (vec!["read", "-0"], "0.0"),
+        (vec!["as_json", "0.1"], r#""{\"x\":0.1,\"y\":0.5}""#),
+        (
+            vec!["spread", "[3.5,1.25,2]"],
+            r#""6.75 6.75 [1.25,2.0,3.5] [3.5,2.0,1.25]""#,
+        ),
+        (vec!["spread", "[1e308,1e308]"], ""),
+    ] {
+        let answer = |command: &str| {
+            let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+                .arg(command)
+                .arg(&example)
+                .args(&args)
+                .output()
+                .unwrap();
+            serde_json::from_slice::<Value>(&output.stdout).unwrap()
+        };
+        let compiled = answer("run");
+        assert_eq!(compiled, answer("interpret"), "{args:?}");
+        assert!(
+            ["ok", "err", "trap"].contains(&compiled["status"].as_str().unwrap_or("")),
+            "{compiled}"
+        );
+        if !want.is_empty() {
+            assert_eq!(compiled["value"].to_string(), want, "{args:?}");
+        }
+    }
+}
+
+/// `f64` never mixes with integers or `dec` silently, and the messages say how
+/// to convert.
+#[test]
+fn floats_do_not_mix_and_the_messages_say_how_to_convert() {
+    let cases = [
+        ("let x: f64 = 2", "write a literal as `2.0`"),
+        (
+            "let x: f64 = 1.5\n    let y: i64 = 2\n    let z: f64 = x * y",
+            "`f64` and `i64` do not mix: convert with `to_f64(x)`",
+        ),
+        (
+            "let x: f64 = 1.5\n    let d: dec = 2.5\n    let z: f64 = x + d",
+            "`f64` and `dec` do not mix",
+        ),
+        (
+            "let x: f64 = 1.5\n    let z: f64 = x % 2.0",
+            "`%` is for integers, not `f64`",
+        ),
+        ("let x: f64 = 1e999", "beyond the range of `f64`"),
+        ("let d: dec = round(2.5)", "keep money in `dec`"),
+        ("let s: str = format_f64(1.0, 18)", "a literal from 0 to 17"),
+        ("let m: map<f64, i64> = {}", "map keys must be"),
+    ];
+    for (body, expected) in cases {
+        let root = temp_project();
+        let file = root.join("t.irq");
+        std::fs::write(
+            &file,
+            format!("mod t\n\npub fn f() -> i64\n  body:\n    {body}\n    return 0\n"),
+        )
+        .unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+            .arg("check")
+            .arg(&file)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let message = first_message(&response);
+        assert!(
+            message.contains(expected),
+            "expected `{expected}`, got `{message}`\n{body}"
+        );
+    }
+}

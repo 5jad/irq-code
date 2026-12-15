@@ -1,0 +1,121 @@
+mod science
+
+# `f64`: binary floating point for measurements, statistics and geometry.
+# Always finite: a result past the range traps with `Overflow`, `/ 0.0` traps
+# with `DivisionByZero`, and `sqrt`, `ln`, `log10` and `pow` answer
+# `err(InvalidNumber)` outside their domain. Money stays `dec`.
+
+pub struct Point
+  x: f64
+  y: f64
+
+# The mean and the sample standard deviation, with 3 decimals.
+pub fn stats(values: list<f64>) -> str | err(InvalidNumber)
+  body:
+    if len(values) < 2:
+      return err(InvalidNumber)
+    let n: f64 = to_f64(len(values))
+    let mean: f64 = sum(values) / n
+    let mut squares: f64 = 0.0
+    for v in values:
+      squares = squares + (v - mean) * (v - mean)
+    let sd: f64 = try sqrt(squares / (n - 1.0))
+    return ok(format_f64(mean, 3) + " ± " + format_f64(sd, 3))
+
+pub fn distance(a: Point, b: Point) -> f64 | err(InvalidNumber)
+  body:
+    let dx: f64 = b.x - a.x
+    let dy: f64 = b.y - a.y
+    let d: f64 = try sqrt(dx * dx + dy * dy)
+    return ok(d)
+
+# The heading from `a` to `b`, in whole degrees.
+pub fn heading(a: Point, b: Point) -> i64 | err(Overflow)
+  body:
+    let radians: f64 = atan2(b.y - a.y, b.x - a.x)
+    let degrees: i64 = try to_i64(round(radians * 180.0 / 3.141592653589793))
+    return ok(degrees)
+
+# Growth at `rate` a year for `years`: `start * (1 + rate) ^ years`.
+pub fn grow(start: f64, rate: f64, years: f64) -> f64 | err(InvalidNumber)
+  body:
+    let factor: f64 = try pow(1.0 + rate, years)
+    return ok(start * factor)
+
+# Decibels of a power ratio.
+pub fn decibels(ratio: f64) -> f64 | err(InvalidNumber)
+  body:
+    let level: f64 = try log10(ratio)
+    return ok(10.0 * level)
+
+pub fn read(text: str) -> f64 | err(InvalidNumber)
+  body:
+    let v: f64 = try parse_f64(trim(text))
+    return ok(v)
+
+pub fn show(a: f64, b: f64) -> str
+  body:
+    return to_str(a + b) + " " + to_str(a - b) + " " + to_str(a * b) + " " + to_str(-a) + " " + to_str(max(a, b)) + " " + to_str(floor(a)) + " " + to_str(ceil(a)) + " " + to_str(trunc(a))
+
+pub fn divide(a: f64, b: f64) -> f64
+  body:
+    return a / b
+
+fn total<T: Number>(xs: list<T>) -> T
+  body:
+    return sum(xs)
+
+fn larger<T: Ordered>(a: T, b: T) -> T
+  body:
+    return max(a, b)
+
+# Generic code takes `f64` like any number; `1.5` follows the other argument.
+pub fn spread(xs: list<f64>) -> str
+  body:
+    let t: f64 = total(xs)
+    let floor_at: f64 = larger(1.5, t)
+    let up: list<f64> = sort(xs)
+    let down: list<f64> = sort_by(xs, x => -x)
+    return to_str(t) + " " + to_str(floor_at) + " " + encode_json(up) + " " + encode_json(down)
+
+pub fn as_json(x: f64) -> str
+  body:
+    return encode_json(Point(x: x, y: 0.5))
+
+test "floats behave like floats"
+  body:
+    let a: f64 = 0.1
+    let b: f64 = 0.2
+    assert(a + b != 0.3)
+    assert(to_str(a + b) == "0.30000000000000004")
+    let one: f64 = 1.0
+    assert(to_str(one) == "1.0")
+    let big: f64 = 1e21
+    assert(to_str(big) == "1e21")
+    let zero: f64 = -0.0
+    assert(to_str(zero) == "0.0")
+    assert(format_f64(2.5, 0) == "2")
+    assert(format_f64(-0.001, 2) == "0.00")
+    assert(round(-2.5) == -3.0)
+    assert(to_f64(3) / 2.0 == 1.5)
+    assert(to_f64(0.1) == a)
+    match stats([2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0]):
+      ok(s):
+        assert(s == "5.000 ± 2.138")
+      err(e):
+        assert(false)
+    match sqrt(-1.0):
+      ok(v):
+        assert(false)
+      err(e):
+        assert(true)
+    match read("6.02e23"):
+      ok(v):
+        assert(v == 6.02e23)
+      err(e):
+        assert(false)
+    match read("inf"):
+      ok(v):
+        assert(false)
+      err(e):
+        assert(true)

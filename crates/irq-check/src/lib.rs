@@ -677,6 +677,7 @@ fn ordered_type(ty: &str, ctx: &Ctx) -> bool {
     integer_type(ty)
         || ty == "str"
         || ty == "dec"
+        || ty == "f64"
         || bound_of(ty, ctx).is_some()
         || ctx
             .newtypes
@@ -686,7 +687,7 @@ fn ordered_type(ty: &str, ctx: &Ctx) -> bool {
 
 /// Values that `sum` can add.
 fn number_type(ty: &str, ctx: &Ctx) -> bool {
-    integer_type(ty) || ty == "dec" || bound_of(ty, ctx) == Some("Number")
+    integer_type(ty) || ty == "dec" || ty == "f64" || bound_of(ty, ctx) == Some("Number")
 }
 
 /// Whether `ty`, the type a call gives to a parameter with `bound`, meets it.
@@ -766,10 +767,10 @@ fn check_newtypes(module: &Module, ctx: &mut Ctx, errors: &mut Vec<CheckError>) 
             |message: String| module_error(module, n.line, codes::TYPE_UNSUPPORTED, message);
         if !matches!(
             n.base.as_str(),
-            "i32" | "i64" | "u32" | "u64" | "str" | "dec" | "bool"
+            "i32" | "i64" | "u32" | "u64" | "str" | "dec" | "f64" | "bool"
         ) {
             errors.push(problem(format!(
-                "`type {} = {}`: a new type stands for `str`, `i32`, `i64`, `u32`, `u64`, `dec` or `bool`; for more fields write a `struct`",
+                "`type {} = {}`: a new type stands for `str`, `i32`, `i64`, `u32`, `u64`, `dec`, `f64` or `bool`; for more fields write a `struct`",
                 n.name, n.base
             )));
             continue;
@@ -1435,7 +1436,7 @@ fn field_path_type(base: &str, path: &[String], ctx: &Ctx) -> Result<String, Str
 fn scalar_type(ty: &str) -> bool {
     matches!(
         ty,
-        "i32" | "i64" | "u32" | "u64" | "dec" | "bool" | "str" | "()"
+        "i32" | "i64" | "u32" | "u64" | "dec" | "f64" | "bool" | "str" | "()"
     )
 }
 
@@ -1555,7 +1556,10 @@ fn check_statement(
                     Ok(actual) => errors.push(err(
                         codes::TYPE_MISMATCH,
                         f,
-                        format!("type mismatch for `{name}`: expected `{ty}`, found `{actual}`"),
+                        format!(
+                            "type mismatch for `{name}`: expected `{ty}`, found `{actual}`{}",
+                            float_hint(ty, &actual)
+                        ),
                     )),
                     Err(e) => errors.push(expr_err(f, e)),
                 }
@@ -2114,7 +2118,11 @@ fn check_return(
         Ok(actual) => errors.push(err(
             codes::TYPE_MISMATCH,
             f,
-            format!("return expects `{}`, found `{actual}`", f.return_type),
+            format!(
+                "return expects `{}`, found `{actual}`{}",
+                f.return_type,
+                float_hint(&f.return_type, &actual)
+            ),
         )),
         Err(e) => errors.push(expr_err(f, e)),
     }
@@ -2357,6 +2365,9 @@ fn intrinsic(
         "trim" | "upper" | "lower" | "sort" | "reverse" | "abs" | "weekday" | "to_dec"
         | "int_part" | "parse_dec" | "error_message" => 1,
         "round_dec" | "format_dec" => 2,
+        "to_f64" | "parse_f64" | "floor" | "ceil" | "round" | "trunc" | "sqrt" | "ln" | "log10"
+        | "exp" | "sin" | "cos" | "tan" => 1,
+        "format_f64" | "pow" | "atan2" => 2,
         "format_time" | "parse_time" => 2,
         "contains" | "starts_with" | "ends_with" | "index_of" | "join" | "min" | "max"
         | "range" => 2,
@@ -2439,7 +2450,7 @@ fn intrinsic(
                 return Err(at(
                     &arguments[1],
                     format!(
-                        "`sort_by` orders by an integer, `dec`, `str` or `bool`, found `{key}`"
+                        "`sort_by` orders by an integer, `dec`, `f64`, `str` or `bool`, found `{key}`"
                     ),
                 ));
             }
@@ -2449,7 +2460,7 @@ fn intrinsic(
             let (ty, elem) = list_arg()?;
             if !number_type(&elem, ctx) {
                 return Err(format!(
-                    "`sum` adds a list of integers or `dec`, found `{ty}`"
+                    "`sum` adds a list of integers, `dec` or `f64`, found `{ty}`"
                 ));
             }
             elem
@@ -2768,9 +2779,9 @@ fn intrinsic(
         }
         "to_str" => {
             let ty = infer(&arguments[0], env, ctx)?;
-            if !integer_type(&ty) && ty != "bool" && ty != "str" && ty != "dec" {
+            if !integer_type(&ty) && !matches!(ty.as_str(), "bool" | "str" | "dec" | "f64") {
                 return Err(format!(
-                    "`to_str` needs an integer, `dec`, bool or str, found `{ty}`"
+                    "`to_str` needs an integer, `dec`, `f64`, bool or str, found `{ty}`"
                 ));
             }
             "str".to_owned()
@@ -2800,6 +2811,50 @@ fn intrinsic(
         "parse_dec" => {
             expect(0, "str")?;
             "dec".to_owned()
+        }
+        "to_f64" => {
+            let ty = infer(&arguments[0], env, ctx)?;
+            if !integer_type(&ty) && ty != "dec" && !is_const_integer(&arguments[0]) {
+                return Err(format!(
+                    "`to_f64` makes an `f64` of an integer or a `dec`, found `{ty}`"
+                ));
+            }
+            "f64".to_owned()
+        }
+        "parse_f64" => {
+            expect(0, "str")?;
+            "f64".to_owned()
+        }
+        "format_f64" => {
+            expect(0, "f64")?;
+            expect(1, "u32")?;
+            if !matches!(&arguments[1], Expression::Integer(0..=17)) {
+                return Err(
+                    "`format_f64` takes the number of decimal places as a literal from 0 to 17"
+                        .into(),
+                );
+            }
+            "str".to_owned()
+        }
+        "floor" | "ceil" | "round" | "trunc" | "sqrt" | "ln" | "log10" | "exp" | "sin" | "cos"
+        | "tan" => {
+            let ty = infer_expected(&arguments[0], "f64", env, ctx)?;
+            if ty != "f64" {
+                let hint = match (name, ty.as_str()) {
+                    ("round", "dec") => "; round a `dec` with `round_dec(d, places)`",
+                    (_, t) if integer_type(t) || t == "dec" => {
+                        "; convert it first with `to_f64(x)`"
+                    }
+                    _ => "",
+                };
+                return Err(format!("`{name}` takes an `f64`, found `{ty}`{hint}"));
+            }
+            "f64".to_owned()
+        }
+        "pow" | "atan2" => {
+            expect(0, "f64")?;
+            expect(1, "f64")?;
+            "f64".to_owned()
         }
         "round_dec" | "format_dec" => {
             expect(0, "dec")?;
@@ -2864,7 +2919,7 @@ fn intrinsic(
             let orderable = list_element(&ty).is_some_and(|e| ordered_type(e, ctx) || e == "bool");
             if name == "sort" && !orderable {
                 return Err(format!(
-                    "`sort` orders a list of integers, `str` or `bool`, found `{ty}`; sort rows in SQL with ORDER BY"
+                    "`sort` orders a list of integers, `dec`, `f64`, `str` or `bool`, found `{ty}`; sort rows in SQL with ORDER BY"
                 ));
             }
             if list_element(&ty).is_none() {
@@ -2889,7 +2944,7 @@ fn intrinsic(
             expect(0, &ty)?;
             if !ordered_type(&ty, ctx) {
                 return Err(format!(
-                    "`{name}` compares integers, `dec` or `str`, found `{ty}`"
+                    "`{name}` compares integers, `dec`, `f64` or `str`, found `{ty}`"
                 ));
             }
             expect(1, &ty)?;
@@ -2897,9 +2952,9 @@ fn intrinsic(
         }
         "abs" => {
             let ty = infer(&arguments[0], env, ctx)?;
-            if ty != "i32" && ty != "i64" && ty != "dec" {
+            if ty != "i32" && ty != "i64" && ty != "dec" && ty != "f64" {
                 return Err(format!(
-                    "`abs` is for `i32`, `i64` and `dec` (unsigned values are already positive), found `{ty}`"
+                    "`abs` is for `i32`, `i64`, `dec` and `f64` (unsigned values are already positive), found `{ty}`"
                 ));
             }
             ty
@@ -2948,9 +3003,9 @@ fn conversion(
         };
     }
     let from = infer(argument, env, ctx)?;
-    if !integer_type(&from) {
+    if !integer_type(&from) && from != "f64" {
         return Err(format!(
-            "`{callee}` converts between integer types, found `{from}`"
+            "`{callee}` converts between integer types, or from `f64`, found `{from}`"
         ));
     }
     Ok((target.to_owned(), !conversion_is_lossless(&from, target)))
@@ -3011,6 +3066,7 @@ fn instantiate(
     for (argument, param) in arguments.iter().zip(&sig.params) {
         if irq_ast::mentions_type_param(param, &sig.type_params)
             && !irq_ast::needs_context(argument)
+            && !irq_ast::is_decimal_constant(argument)
         {
             let found = infer(argument, env, ctx)?;
             irq_ast::bind_type_params(param, &found, &sig.type_params, &mut bindings);
@@ -3018,6 +3074,15 @@ fn instantiate(
     }
     if let Some(expected) = expected {
         irq_ast::bind_type_params(&sig.ret, &expected, &sig.type_params, &mut bindings);
+    }
+    // `1.5` decides `dec` only when nothing else decided (an `f64` argument would).
+    for (argument, param) in arguments.iter().zip(&sig.params) {
+        if irq_ast::mentions_type_param(param, &sig.type_params)
+            && irq_ast::is_decimal_constant(argument)
+        {
+            let found = infer(argument, env, ctx)?;
+            irq_ast::bind_type_params(param, &found, &sig.type_params, &mut bindings);
+        }
     }
     for param in &sig.type_params {
         let Some((_, ty)) = bindings.iter().find(|(p, _)| p == param) else {
@@ -3031,9 +3096,9 @@ fn instantiate(
             return Err(format!(
                 "`{callee}` needs `{param}: {bound}`, and `{ty}` is not {}",
                 if bound == "Number" {
-                    "a number (an integer type or `dec`)"
+                    "a number (an integer type, `dec` or `f64`)"
                 } else {
-                    "ordered (an integer type, `dec` or `str`)"
+                    "ordered (an integer type, `dec`, `f64` or `str`)"
                 }
             ));
         }
@@ -3206,6 +3271,7 @@ fn infer_node(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, 
             }
         }
         Expression::Decimal(_) => Ok("dec".into()),
+        Expression::Float(text) => float_literal(text).map(|_| "f64".into()),
         Expression::Boolean(_) => Ok("bool".into()),
         Expression::String(_) => Ok("str".into()),
         Expression::Lambda { .. } => Err(
@@ -3457,11 +3523,11 @@ fn infer_node(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, 
                 return Err("compile-time integer overflow for default type `i32`".into());
             }
             let t = infer(value, env, signatures)?;
-            if matches!(t.as_str(), "i32" | "i64" | "dec") {
+            if matches!(t.as_str(), "i32" | "i64" | "dec" | "f64") {
                 Ok(t)
             } else {
                 Err(format!(
-                    "unary `-` requires a signed integer or `dec`, found `{t}`"
+                    "unary `-` requires a signed integer, `dec` or `f64`, found `{t}`"
                 ))
             }
         }
@@ -3510,6 +3576,20 @@ fn infer_node(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, 
                         } else {
                             Ok(l)
                         };
+                    }
+                    if l == "f64" && r == "f64" {
+                        if *op == BinaryOp::Remainder {
+                            return Err("`%` is for integers, not `f64`".into());
+                        }
+                        return Ok("f64".into());
+                    }
+                    if (l == "f64") != (r == "f64")
+                        && (integer_type(&l) || integer_type(&r) || l == "dec" || r == "dec")
+                    {
+                        return Err(format!(
+                            "`f64` and `{}` do not mix: convert with `to_f64(x)`, or write a literal as `2.0`",
+                            if l == "f64" { &r } else { &l }
+                        ));
                     }
                     if l == "dec" && r == "dec" {
                         if *op == BinaryOp::Remainder {
@@ -3586,7 +3666,7 @@ fn infer_node(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, 
                         ))
                     } else {
                         Err(format!(
-                            "ordered comparison requires two values of one integer type, `dec` or `str`, found `{l}` and `{r}`"
+                            "ordered comparison requires two values of one integer type, `dec`, `f64` or `str`, found `{l}` and `{r}`"
                         ))
                     }
                 }
@@ -3870,6 +3950,14 @@ fn infer_numeric_pair(
     let right_result = infer(right, env, signatures);
     match (left_result, right_result) {
         (Ok(l), Ok(r)) if l == r => Ok((l, r)),
+        (Ok(l), _) if l == "f64" && is_float_literal(right) => {
+            let r = infer_expected(right, &l, env, signatures)?;
+            Ok((l, r))
+        }
+        (_, Ok(r)) if r == "f64" && is_float_literal(left) => {
+            let l = infer_expected(left, &r, env, signatures)?;
+            Ok((l, r))
+        }
         (Ok(l), Ok(_r)) if integer_type(&l) && is_const_integer(right) => {
             let r = infer_expected(right, &l, env, signatures)?;
             Ok((l, r))
@@ -3926,7 +4014,49 @@ fn takes_context(expr: &Expression) -> bool {
         {
             arguments.iter().all(takes_context)
         }
-        other => is_const_integer(other),
+        other => is_const_integer(other) || is_float_literal(other),
+    }
+}
+
+/// A number literal that can be an `f64`: `1.5`, `1e-9`, or one negated.
+/// How to get an `f64` from an integer or a `dec`, or back.
+fn float_hint(expected: &str, actual: &str) -> &'static str {
+    match (expected, actual) {
+        ("f64", "i32" | "i64" | "u32" | "u64") => {
+            "; write a literal as `2.0`, or convert with `to_f64(x)`"
+        }
+        ("f64", "dec") => "; convert with `to_f64(x)`",
+        ("dec", "f64") => "; `f64` does not convert to `dec`: keep money in `dec` throughout",
+        _ => "",
+    }
+}
+
+fn is_float_literal(expr: &Expression) -> bool {
+    match expr {
+        Expression::Decimal(_) | Expression::Float(_) => true,
+        Expression::Unary {
+            op: UnaryOp::Negate,
+            value,
+        } => is_float_literal(value),
+        _ => false,
+    }
+}
+
+/// The value of an `f64` literal written as `text`; an error when no `f64`
+/// holds it (an `f64` is always finite).
+fn float_literal(text: &str) -> Result<f64, String> {
+    match text.parse::<f64>() {
+        Ok(v) if v.is_finite() => Ok(v),
+        _ => Err(format!("`{text}` is beyond the range of `f64`")),
+    }
+}
+
+fn float_literal_value(expr: &Expression) -> Result<f64, String> {
+    match expr {
+        Expression::Float(text) => float_literal(text),
+        Expression::Decimal(millionths) => Ok(irq_ast::dec_to_f64(*millionths)),
+        Expression::Unary { value, .. } => float_literal_value(value).map(|v| -v),
+        _ => Err("not an `f64` literal".into()),
     }
 }
 
@@ -4030,10 +4160,14 @@ fn infer_expected_node(
             && !list_element(expected).is_some_and(|e| ordered_type(e, signatures) || e == "bool")
         {
             return Err(format!(
-                "`sort` orders a list of integers, `str` or `bool`, found `{expected}`"
+                "`sort` orders a list of integers, `dec`, `f64`, `str` or `bool`, found `{expected}`"
             ));
         }
         return Ok(expected.to_owned());
+    }
+    if expected == "f64" && is_float_literal(expr) {
+        float_literal_value(expr)?;
+        return Ok("f64".into());
     }
     if integer_type(expected) && is_const_integer(expr) {
         if has_const_zero_divisor(expr) {

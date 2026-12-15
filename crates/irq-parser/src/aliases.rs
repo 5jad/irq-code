@@ -250,6 +250,7 @@ impl Aliases<'_> {
             Expression::Unit
             | Expression::Integer(_)
             | Expression::Decimal(_)
+            | Expression::Float(_)
             | Expression::Boolean(_)
             | Expression::String(_)
             | Expression::Name(_)

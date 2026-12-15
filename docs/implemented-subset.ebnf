@@ -7,7 +7,7 @@ module        = "mod", SP, identifier, NL, { "use", SP, identifier, [ SP, "as", 
                 (* `use m as a`: the module is written `a.` in this file, and only so *)
 item          = function | struct_decl | enum_decl | type_decl | test_decl ;
 type_decl     = [ "pub", SP ], "type", SP, identifier, SP, "=", SP, newtype_base, [ NL, "  check:", SP, expression ] ;
-newtype_base  = "i32" | "i64" | "u32" | "u64" | "bool" | "str" | "dec" ;
+newtype_base  = "i32" | "i64" | "u32" | "u64" | "bool" | "str" | "dec" | "f64" ;
 test_decl     = "test", SP, string, NL, [ indent(2), "db: fresh", NL ], indent(2), "body:", NL, block(4) ;   (* assert(...) only here *)
 struct_decl   = [ "pub", SP ], "struct", SP, identifier, [ struct_params ], NL, field, { NL, field } ;
 struct_params = "<", type_param_name, { ",", SP, type_param_name }, ">" ;   (* `struct Page<T>`: no constraints; each used by a field *)
@@ -29,8 +29,8 @@ read_res      = "clock" | "db" | "env" | "events" | "fs" | "io" | "net" | "secre
 write_res     = "db" | "events" | "fs" | "io" | "mail" | "net" | "uploads" ;
 value_type    = scalar_type | "list<", element_type, ">" | "opt<", element_type, ">" | map_type | struct_name | "Dir" | "Stdout" | "Stderr" | "Stdin" | "Env" | "Clock" | "Db" | "Secrets" | "Http" ;
 map_type      = "map<", ( "str" | "i32" | "i64" | "u32" | "u64" ), ",", SP, element_type, ">" ;
-scalar_type   = "i32" | "i64" | "u32" | "u64" | "bool" | "str" | "()" ;
-element_type  = "i32" | "i64" | "u32" | "u64" | "bool" | "str" | "list<", element_type, ">" | "opt<", element_type, ">" | map_type | struct_name ;
+scalar_type   = "i32" | "i64" | "u32" | "u64" | "bool" | "str" | "dec" | "f64" | "()" ;
+element_type  = "i32" | "i64" | "u32" | "u64" | "bool" | "str" | "dec" | "f64" | "list<", element_type, ">" | "opt<", element_type, ">" | map_type | struct_name ;
 struct_name   = [ identifier, "." ], identifier, [ "<", element_type, { ",", SP, element_type }, ">" ] ;   (* a struct or enum, local or `module.Name`; a generic struct with its types: `Page<Order>` *)
 parameters    = parameter, { ",", SP, parameter } ;
 parameter     = identifier, ":", SP, value_type ;
@@ -72,9 +72,11 @@ call          = identifier, "(", [ arguments | named_args ], ")" ;
 arguments     = expression, { ",", SP, expression }, [ ",", SP, closure ] ;
 closure       = identifier, SP, "=>", SP, expression ;   (* last argument of filter, map, any, every, first_where, sort_by *)
 named_args    = identifier, ":", SP, expression, { ",", SP, identifier, ":", SP, expression } ;
-primary       = integer | string | "true" | "false" | "none" | "some(", expression, ")" | identifier | "()" | "(", expression, ")"
+primary       = integer | decimal | string | "true" | "false" | "none" | "some(", expression, ")" | identifier | "()" | "(", expression, ")"
               | "[", [ expression, { ",", SP, expression } ], "]"
               | "{", [ expression, ":", SP, expression, { ",", SP, expression, ":", SP, expression } ], "}" ;
+decimal       = DIGIT, { DIGIT }, ".", DIGIT, { DIGIT }, [ exponent ] | DIGIT, { DIGIT }, exponent ;   (* `dec` by default; `f64` where the context is `f64`, or with an exponent *)
+exponent      = ( "e" | "E" ), [ "+" | "-" ], DIGIT, { DIGIT } ;
 string        = '"', { character | escape }, '"' ;
 escape        = "\\n" | "\\t" | "\\r" | "\\\"" | "\\\\" ;
 error_name    = identifier ;   (* any non-reserved identifier except ContractViolation *)
@@ -93,4 +95,4 @@ identifier    = ( ASCII_ALPHA | "_" ), { ASCII_ALNUM | "_" } ;   (* excluding re
 
 ## غير مدعوم
 
-`Result<T,E>` كنوع محلي، و`bytes`، والأعداد العشرية، والـgenerics التي يكتبها المستخدم، وclosures، والإدخال والإخراج القياسي والشبكة. (structs والـenums والوحدات والملفات عبر `Dir` والإثبات الساكن بـ`irq verify` مدعومة.)
+`Result<T,E>` كنوع محلي، و`bytes`، والـgenerics التي يكتبها المستخدم، وclosures، والإدخال والإخراج القياسي والشبكة. (structs والـenums والوحدات والملفات عبر `Dir` والإثبات الساكن بـ`irq verify` مدعومة.)

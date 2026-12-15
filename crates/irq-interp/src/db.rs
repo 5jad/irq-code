@@ -11,6 +11,8 @@ use irq_hir::{Module, Type};
 pub enum DbValue {
     Null,
     Int(i64),
+    /// The bits of a finite `f64` (REAL / DOUBLE PRECISION).
+    Real(u64),
     Text(String),
 }
 
@@ -58,6 +60,7 @@ pub fn to_db(value: &Value) -> Option<DbValue> {
         Value::Bool(b) => DbValue::Int(i64::from(*b)),
         Value::Str(s) => DbValue::Text(s.clone()),
         Value::Dec(v) => DbValue::Text(crate::dec::__rt_dec_to_str(*v)),
+        Value::F64(bits) => DbValue::Real(*bits),
         Value::Opt(None) => DbValue::Null,
         Value::Opt(Some(inner)) => to_db(inner)?,
         Value::Struct(fields) if fields.len() == 1 => to_db(&fields[0].1)?,
@@ -107,7 +110,14 @@ fn is_typed_id(modules: &[Module], module: &Module, name: &str) -> bool {
         f.len() == 1
             && matches!(
                 f[0].1,
-                Type::I32 | Type::I64 | Type::U32 | Type::U64 | Type::Bool | Type::Str | Type::Dec
+                Type::I32
+                    | Type::I64
+                    | Type::U32
+                    | Type::U64
+                    | Type::Bool
+                    | Type::Str
+                    | Type::Dec
+                    | Type::F64
             )
     })
 }
@@ -132,6 +142,12 @@ fn column(modules: &[Module], module: &Module, value: &DbValue, ty: &Type) -> Op
         (Type::Str, DbValue::Text(s)) => Value::Str(s.clone()),
         (Type::Dec, DbValue::Text(s)) => Value::Dec(crate::dec::__rt_dec_parse(s)?),
         (Type::Dec, DbValue::Int(n)) => Value::Dec(crate::dec::__rt_dec_from_int(i128::from(*n))),
+        (Type::F64, DbValue::Real(bits)) => {
+            Value::F64(crate::float::__rt_f64_fin(f64::from_bits(*bits))?.to_bits())
+        }
+        (Type::F64, DbValue::Int(n)) => {
+            Value::F64(crate::float::__rt_f64_from_int(i128::from(*n)).to_bits())
+        }
         // A newtype column runs the type's `check:`, as decoding JSON does.
         (Type::Newtype(name, base), v) => {
             let value = column(modules, module, v, base)?;

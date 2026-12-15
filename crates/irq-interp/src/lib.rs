@@ -21,6 +21,11 @@ mod json;
 pub mod dec {
     include!("../../irq-codegen-rust/src/dec_runtime.rs");
 }
+/// Finite binary floats, shared with the Rust backend (one file, both sides).
+#[allow(dead_code, clippy::all)]
+pub mod float {
+    include!("../../irq-codegen-rust/src/f64_runtime.rs");
+}
 /// Times, shared with the Rust backend (one file, both sides).
 #[allow(dead_code, clippy::all)]
 mod time {
@@ -43,6 +48,9 @@ pub enum Value {
     Int(i128),
     /// A `dec`, in millionths.
     Dec(i128),
+    /// An `f64`, as its bits: always finite, never `-0.0`, so bit equality is
+    /// number equality.
+    F64(u64),
     Bool(bool),
     Str(String),
     Unit,
@@ -178,6 +186,10 @@ pub fn arguments(module: &Module, function: &str, args: &[String]) -> Result<Vec
             Type::Dec => match dec::__rt_dec_parse(raw) {
                 Some(v) => Value::Dec(v),
                 None => return usage(format!("argument `{name}` must be a decimal such as 12.5")),
+            },
+            Type::F64 => match float::__rt_f64_parse(raw) {
+                Some(v) => Value::F64(v.to_bits()),
+                None => return usage(format!("argument `{name}` must be a number such as 2.5")),
             },
             Type::List(_)
             | Type::Struct(..)
@@ -854,7 +866,10 @@ impl<'m, 'h> Machine<'m, 'h> {
                 })
             }
             ExpressionKind::Convert { value, .. } => {
-                let v = int(&self.expr(value, env)?);
+                let v = match self.expr(value, env)? {
+                    Value::F64(bits) => float::__rt_f64_to_int(f64::from_bits(bits)),
+                    other => int(&other),
+                };
                 Ok(if fits(v, &expr.ty) {
                     Ok(Value::Int(v))
                 } else {
@@ -878,6 +893,7 @@ impl<'m, 'h> Machine<'m, 'h> {
             ExpressionKind::Unit => Value::Unit,
             ExpressionKind::Integer(n) => Value::Int(*n),
             ExpressionKind::Decimal(n) => Value::Dec(*n),
+            ExpressionKind::Float(bits) => Value::F64(*bits),
             ExpressionKind::Boolean(b) => Value::Bool(*b),
             ExpressionKind::String(s) => Value::Str(s.clone()),
             ExpressionKind::Local(name) => env.get(name).cloned().expect("checked local"),
@@ -1002,10 +1018,14 @@ impl<'m, 'h> Machine<'m, 'h> {
                 op: UnaryOp::Negate,
                 value,
             } => {
-                if let Value::Dec(v) = self.expr(value, env)? {
+                let v = self.expr(value, env)?;
+                if let Value::Dec(v) = v {
                     return Ok(Value::Dec(-v));
                 }
-                let v = -int(&self.expr(value, env)?);
+                if let Value::F64(bits) = v {
+                    return Ok(Value::F64(f64_value(-f64::from_bits(bits))?));
+                }
+                let v = -int(&v);
                 if !fits(v, &expr.ty) {
                     return Err(Trap::Overflow.into());
                 }
@@ -1055,6 +1075,17 @@ impl<'m, 'h> Machine<'m, 'h> {
                     _ => unreachable!("checked: no % on dec"),
                 };
                 Value::Dec(v.ok_or(Trap::Overflow)?)
+            }
+            _ if ty == Type::F64 => {
+                let (a, b) = (float_of(&l), float_of(&r));
+                Value::F64(f64_value(match op {
+                    BinaryOp::Add => a + b,
+                    BinaryOp::Subtract => a - b,
+                    BinaryOp::Multiply => a * b,
+                    BinaryOp::Divide if b == 0.0 => return Err(Trap::DivisionByZero.into()),
+                    BinaryOp::Divide => a / b,
+                    _ => unreachable!("checked: no % on f64"),
+                })?)
             }
             _ => {
                 let (a, b) = (int(&l), int(&r));
@@ -1177,6 +1208,7 @@ impl<'m, 'h> Machine<'m, 'h> {
             Ok(DbValue::Text(s)) => Ok(Ok(Value::Str(s))),
             Ok(DbValue::Int(n)) => Ok(Ok(Value::Bool(n != 0))),
             Ok(DbValue::Null) => Ok(Ok(Value::Unit)),
+            Ok(DbValue::Real(bits)) => Ok(Ok(Value::F64(bits))),
             Err(_) if error.is_some() => Ok(Err(error.unwrap_or_default().into())),
             Err(e) => Err(Trap::Unsupported(e)),
         })
@@ -1583,6 +1615,7 @@ impl<'m, 'h> Machine<'m, 'h> {
             "to_str" => Value::Str(match &values[0] {
                 Value::Int(n) => n.to_string(),
                 Value::Dec(v) => dec::__rt_dec_to_str(*v),
+                Value::F64(bits) => float::__rt_f64_to_str(f64::from_bits(*bits)),
                 Value::Bool(b) => b.to_string(),
                 Value::Str(s) => s.clone(),
                 other => unreachable!("to_str of {other:?}"),
@@ -1682,6 +1715,48 @@ impl<'m, 'h> Machine<'m, 'h> {
                 };
                 Value::Str(dec::__rt_dec_format(v, int(&values[1]) as u32))
             }
+            "to_f64" => Value::F64(
+                match &values[0] {
+                    Value::Dec(v) => float::__rt_f64_from_dec(*v),
+                    other => float::__rt_f64_from_int(int(other)),
+                }
+                .to_bits(),
+            ),
+            "parse_f64" => match float::__rt_f64_parse(string(&values[0])) {
+                Some(v) => Value::F64(v.to_bits()),
+                None => return Ok(Err("InvalidNumber".into())),
+            },
+            "format_f64" => Value::Str(float::__rt_f64_format(
+                float_of(&values[0]),
+                int(&values[1]) as u32,
+            )),
+            "floor" | "ceil" | "round" | "trunc" | "exp" | "sin" | "cos" | "tan" | "atan2" => {
+                let v = float_of(&values[0]);
+                Value::F64(f64_value(match name {
+                    "floor" => v.floor(),
+                    "ceil" => v.ceil(),
+                    "round" => v.round(),
+                    "trunc" => v.trunc(),
+                    "exp" => v.exp(),
+                    "sin" => v.sin(),
+                    "cos" => v.cos(),
+                    "tan" => v.tan(),
+                    _ => v.atan2(float_of(&values[1])),
+                })?)
+            }
+            "sqrt" | "ln" | "log10" | "pow" => {
+                let v = float_of(&values[0]);
+                let result = match name {
+                    "sqrt" => float::__rt_f64_sqrt(v),
+                    "ln" => float::__rt_f64_log(v, false),
+                    "log10" => float::__rt_f64_log(v, true),
+                    _ => float::__rt_f64_pow(v, float_of(&values[1])),
+                };
+                match result {
+                    Some(v) => Value::F64(v.to_bits()),
+                    None => return Ok(Err("InvalidNumber".into())),
+                }
+            }
             "format_time" => Value::Str(time::__rt_format_time(
                 int(&values[0]) as i64,
                 string(&values[1]),
@@ -1709,7 +1784,13 @@ impl<'m, 'h> Machine<'m, 'h> {
                     unreachable!("checked: sum takes a list")
                 };
                 // Each step is checked, like `a + b`.
-                if *ty == Type::Dec {
+                if *ty == Type::F64 {
+                    let mut total = 0.0;
+                    for item in items {
+                        total = f64::from_bits(f64_value(total + float_of(item))?);
+                    }
+                    Value::F64(total.to_bits())
+                } else if *ty == Type::Dec {
                     let mut total = 0;
                     for item in items {
                         let Value::Dec(v) = item else { unreachable!() };
@@ -1750,6 +1831,9 @@ impl<'m, 'h> Machine<'m, 'h> {
                     values[1].clone()
                 }
             }
+            "abs" if matches!(values[0], Value::F64(_)) => {
+                Value::F64(float_of(&values[0]).abs().to_bits())
+            }
             "abs" if matches!(values[0], Value::Dec(_)) => {
                 let Value::Dec(v) = values[0] else {
                     unreachable!()
@@ -1778,6 +1862,21 @@ impl<'m, 'h> Machine<'m, 'h> {
     }
 }
 
+/// The number in an `f64` value.
+fn float_of(v: &Value) -> f64 {
+    match v {
+        Value::F64(bits) => f64::from_bits(*bits),
+        other => unreachable!("checked: f64, not {other:?}"),
+    }
+}
+
+/// A computed `f64` as stored bits; an infinity or NaN traps with `Overflow`.
+fn f64_value(v: f64) -> Result<u64, Trap> {
+    float::__rt_f64_fin(v)
+        .map(f64::to_bits)
+        .ok_or(Trap::Overflow)
+}
+
 /// The text of a `str` (or `Html`) value.
 fn text_of(v: &Value) -> String {
     match v {
@@ -1800,6 +1899,7 @@ fn order(a: &Value, b: &Value) -> std::cmp::Ordering {
     match (a, b) {
         (Value::Str(x), Value::Str(y)) => x.cmp(y),
         (Value::Dec(x), Value::Dec(y)) => x.cmp(y),
+        (Value::F64(x), Value::F64(y)) => f64::from_bits(*x).total_cmp(&f64::from_bits(*y)),
         (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
         _ => int(a).cmp(&int(b)),
     }

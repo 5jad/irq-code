@@ -64,11 +64,11 @@ fn a_closure_is_only_the_last_argument_of_a_list_function() {
     );
     assert_rejects(
         "fn f(xs: list<str>) -> str\n  body:\n    return sum(xs)\n",
-        "`sum` adds a list of integers or `dec`",
+        "`sum` adds a list of integers, `dec` or `f64`",
     );
     assert_rejects(
         "fn f(xs: list<i64>) -> list<i64>\n  body:\n    return sort_by(xs, x => some(x))\n",
-        "`sort_by` orders by an integer, `dec`, `str` or `bool`",
+        "`sort_by` orders by an integer, `dec`, `f64`, `str` or `bool`",
     );
 }
 

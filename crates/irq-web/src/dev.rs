@@ -210,12 +210,14 @@ impl irq_interp::DbHost for Sqlite {
             .map(|p| match p {
                 DbValue::Null => IrqDbValue::Null,
                 DbValue::Int(n) => IrqDbValue::Int(*n),
+                DbValue::Real(bits) => IrqDbValue::Real(*bits),
                 DbValue::Text(t) => IrqDbValue::Text(t.clone()),
             })
             .collect();
         let back = |v: IrqDbValue| match v {
             IrqDbValue::Null => DbValue::Null,
             IrqDbValue::Int(n) => DbValue::Int(n),
+            IrqDbValue::Real(bits) => DbValue::Real(bits),
             IrqDbValue::Text(t) => DbValue::Text(t),
         };
         let result = __rt_db_run(op, sql, &params).map(|out| match out {
@@ -614,7 +616,7 @@ pub(crate) fn form_fields(fields: &[(String, String)], newtypes: &[&str]) -> boo
         let base = irq_ast::opt_element(ty).unwrap_or(ty);
         matches!(
             base,
-            "str" | "bool" | "i32" | "i64" | "u32" | "u64" | "dec" | "Upload"
+            "str" | "bool" | "i32" | "i64" | "u32" | "u64" | "dec" | "f64" | "Upload"
         ) || newtypes.contains(&base)
     })
 }
@@ -693,6 +695,7 @@ fn scalar(raw: &str, ty: &str) -> Option<Value> {
         "u32" => Value::Int(raw.parse::<u32>().ok()?.into()),
         "u64" => Value::Int(raw.parse::<u64>().ok()?.into()),
         "dec" => Value::Dec(irq_interp::dec::__rt_dec_parse(raw)?),
+        "f64" => Value::F64(irq_interp::float::__rt_f64_parse(raw)?.to_bits()),
         _ => return None,
     })
 }

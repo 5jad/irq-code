@@ -23,7 +23,8 @@ pub struct Span {
 pub enum TokenKind {
     Ident(String),
     Number(String),
-    /// `12.50`: digits, a point, digits (a `dec` literal).
+    /// `12.50`: digits, a point, digits (a `dec` or `f64` literal), or a number
+    /// with an exponent (`1e-9`, `6.02e23`: an `f64`).
     Decimal(String),
     String(String),
     Newline,
@@ -196,13 +197,30 @@ pub fn lex(source: &str) -> Result<Vec<Token>, LexError> {
                 i += 1;
                 col += 1;
             }
+            let mut decimal = false;
             if i + 1 < chars.len() && chars[i] == '.' && chars[i + 1].is_ascii_digit() {
+                decimal = true;
                 i += 1;
                 col += 1;
                 while i < chars.len() && chars[i].is_ascii_digit() {
                     i += 1;
                     col += 1;
                 }
+            }
+            // `1e-9`, `6.02e23`: an exponent makes an `f64` literal.
+            if i < chars.len() && matches!(chars[i], 'e' | 'E') {
+                let sign = usize::from(matches!(chars.get(i + 1), Some('+' | '-')));
+                if chars.get(i + 1 + sign).is_some_and(|c| c.is_ascii_digit()) {
+                    decimal = true;
+                    i += 1 + sign;
+                    col += 1 + sign;
+                    while i < chars.len() && chars[i].is_ascii_digit() {
+                        i += 1;
+                        col += 1;
+                    }
+                }
+            }
+            if decimal {
                 TokenKind::Decimal(chars[start..i].iter().collect())
             } else {
                 TokenKind::Number(chars[start..i].iter().collect())

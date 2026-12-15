@@ -5,6 +5,17 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **`f64`.** A 64-bit floating-point type for measurements, statistics and science, kept
+  finite: a result past the range traps with `Overflow`, `/ 0.0` with `DivisionByZero`,
+  and there is no NaN or infinity. A decimal literal is an `f64` where the context is
+  `f64` (and a `dec` otherwise); `1e-9` is always an `f64`. It never mixes with integers
+  or `dec` (`to_f64`, `try to_i64`). New built-ins: `to_f64`, `parse_f64`, `format_f64`,
+  `floor`, `ceil`, `round`, `trunc`, `sqrt`, `ln`, `log10`, `exp`, `pow`, `sin`, `cos`,
+  `tan`, `atan2`. In irq-web an `f64` is a JSON number, a form, query or path value, and a
+  `REAL` / `DOUBLE PRECISION` column. **Breaking:** a user function with one of these
+  names now clashes with the built-in
+  ([guide](docs/guide.md#floating-point-f64), [spec](docs/spec.md)).
+
 - **`irq web serve` runs without Rust.** It uses a native build kept in
   `<app>/.irq/serve/` (rebuilt only when the app changes), builds one when Rust is
   installed, and otherwise serves the app on the interpreter, loaded once. `--native`

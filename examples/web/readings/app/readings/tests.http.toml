@@ -1,0 +1,34 @@
+[[case]]
+name = "no readings yet"
+request = { method = "GET", path = "/readings/stats" }
+expect = { status = 200, body = { count = 0 } }
+
+[[case]]
+name = "boiling"
+request = { method = "POST", path = "/readings", body = { sensor = "kettle", fahrenheit = 212 } }
+expect = { status = 200, body = { id = 1, sensor = "kettle", value = 100.0 } }
+
+[[case]]
+name = "body heat"
+request = { method = "POST", path = "/readings", body = { sensor = "hand", fahrenheit = 98.6 } }
+expect = { status = 200, body = { id = 2, value = 37.0 } }
+
+[[case]]
+name = "freezing"
+request = { method = "POST", path = "/readings", body = { sensor = "ice", fahrenheit = 32.0 } }
+expect = { status = 200, body = { value = 0.0 } }
+
+[[case]]
+name = "above 30"
+request = { method = "GET", path = "/readings?min=30.5" }
+expect = { status = 200, body = [{ sensor = "hand" }, { sensor = "kettle" }] }
+
+[[case]]
+name = "a bad number"
+request = { method = "GET", path = "/readings?min=hot" }
+expect = { status = 400 }
+
+[[case]]
+name = "the mean"
+request = { method = "GET", path = "/readings/stats" }
+expect = { status = 200, body = { count = 3, mean = 45.666666666666664 } }

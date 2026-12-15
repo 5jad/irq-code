@@ -3941,3 +3941,91 @@ fn serve_builds_once_and_falls_back_to_the_interpreter() {
         .unwrap();
     assert_eq!(rejected.status.code(), Some(2));
 }
+
+/// `f64` comes in from JSON and the query string, is stored as REAL, comes
+/// back from `AVG`, and goes out as JSON: the same answers from both servers.
+#[test]
+fn floats_are_stored_as_real_and_agree_in_both_servers() {
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/web/readings");
+    let dir = temp_dir("floats");
+    let app = dir.join("app");
+    copy_tree(&source, &app);
+    let tested = irq().args(["web", "test"]).arg(&app).output().unwrap();
+    assert!(
+        tested.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tested.stdout)
+    );
+    let binary = dir.join(format!("readings{}", std::env::consts::EXE_SUFFIX));
+    let built = irq()
+        .args(["web", "build"])
+        .arg(&app)
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&built.stdout),
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let mut command = Command::new(&binary);
+    command
+        .args(["--port", "0", "--db"])
+        .arg(dir.join("built.db"));
+    let native = launch(command);
+    let mut command = irq();
+    command
+        .args(["web", "dev"])
+        .arg(&app)
+        .args(["--port", "0", "--db"])
+        .arg(dir.join("dev.db"));
+    let dev = launch(command);
+    let steps: &[(&str, &str, Option<&str>)] = &[
+        (
+            "POST",
+            "/readings",
+            Some(r#"{"sensor":"kettle","fahrenheit":212}"#),
+        ),
+        (
+            "POST",
+            "/readings",
+            Some(r#"{"sensor":"hand","fahrenheit":98.6}"#),
+        ),
+        (
+            "POST",
+            "/readings",
+            Some(r#"{"sensor":"probe","fahrenheit":-40.5e0}"#),
+        ),
+        (
+            "POST",
+            "/readings",
+            Some(r#"{"sensor":"x","fahrenheit":1e400}"#),
+        ),
+        (
+            "POST",
+            "/readings",
+            Some(r#"{"sensor":"x","fahrenheit":"hot"}"#),
+        ),
+        ("GET", "/readings?min=30.5", None),
+        ("GET", "/readings?min=-1e2", None),
+        ("GET", "/readings?min=NaN", None),
+        ("GET", "/readings/stats", None),
+    ];
+    let mut answers = Vec::new();
+    for server in [&dev, &native] {
+        answers.push(
+            steps
+                .iter()
+                .map(|(method, path, body)| request(server.port, method, path, *body))
+                .collect::<Vec<_>>(),
+        );
+    }
+    assert_eq!(answers[0], answers[1]);
+    let dev_answers = &answers[0];
+    assert_eq!(dev_answers[0].1["value"], 100.0);
+    assert_eq!(dev_answers[3].0, 400, "{:?}", dev_answers[3]);
+    assert_eq!(dev_answers[7].0, 400, "{:?}", dev_answers[7]);
+    assert_eq!(dev_answers[5].1.as_array().unwrap().len(), 2);
+    assert_eq!(dev_answers[8].1["count"], 3);
+}

@@ -23,7 +23,7 @@ mod <name>
 ## Types
 `i32` `i64` `u32` `u64` `bool` `str` `()`, your structs and enums, `list<T>` where T is any of
 those except `()` (lists may nest: `list<list<i64>>`), `map<K, V>` and `opt<T>` (below).
-Nothing else: no floats, references or null. Generic functions and generic structs exist (below).
+Also `dec` (money) and `f64` (measurements; below). No references or null. Generic functions and generic structs exist (below).
 - Integer literals take the type their context expects. Two operands must have the same type.
 - Convert integers explicitly with `to_i32(x)`, `to_i64(x)`, `to_u32(x)`, `to_u64(x)`.
   Lossless conversions (`u32`->`u64`, `i32`->`i64`, `u32`->`i64`) are plain calls. Every other
@@ -220,7 +220,7 @@ let c: u64 = count_of(names, "Ada")    # names: list<str>, so T = str
 - Constraints (only these two): `<T: Ordered>` also allows `<` `<=` `>` `>=`, `sort`, `min`,
   `max` and a `sort_by` key; `<T: Number>` also allows `+` `-` `*` (not `/` `%`) and `sum`.
   A `T` mixes only with another `T` (`x + 1` is an error). The call's `T` must be an
-  integer type or `dec` (`Ordered`: also `str`).
+  integer type, `dec` or `f64` (`Ordered`: also `str`).
 - Each call decides `T` from arguments with a known type; `[]`, `none` and numbers do not
   decide it. `count_of(xs, 3)` works (`xs` decides), `wrap(3)` alone does not: write
   `let w: opt<i64> = wrap(3)`. `T` is never `()`, `Dir` or `opt<...>` inside `opt<T>`.
@@ -230,7 +230,7 @@ let c: u64 = count_of(names, "Ada")    # names: list<str>, so T = str
   error. `Page(items: orders, number: 0)` finds `T` from the fields; with `items: []` it
   needs a typed context (`let p: Page<str> = Page(items: [], number: 0)`). `p.items` is a
   `list<Order>`. Not a database row.
-- New types: `type Email = str` (base: an integer type, `bool`, `str` or `dec`), with an
+- New types: `type Email = str` (base: an integer type, `bool`, `str`, `dec` or `f64`), with an
   optional next line `  check: <bool expression on value>`. It never mixes with its base:
   build one with `Email(text)` (with a `check:` it returns `Email | err(InvalidValue)`, so
   use `try`/`match`), read it with `e.value`. No other fields; no `e.value = ...`. JSON,
@@ -342,10 +342,10 @@ bool code; a caller only knows what a callee's `ensures` promises, so state resu
 `join(parts, sep)` -> str. Strings compare with `<` `<=` `>` `>=` (by character code).
 Closures `x => expr` are only the last argument of `filter(xs, x => cond)` -> list,
 `map(xs, x => v)` -> list<V>, `any`/`every(xs, x => cond)` -> bool, `first_where(xs, x => cond)`
--> opt<T>, `sort_by(xs, x => key)` -> list; `sum(xs)` adds integers or dec. A closure reads
+-> opt<T>, `sort_by(xs, x => key)` -> list; `sum(xs)` adds integers, dec or f64. A closure reads
 locals, changes none, never uses `try`, and its parameter is a new name. There is no `all`,
 `find` or `count`: write `every`, `first_where`, `len(filter(...))`.
-`sort(xs)` (integers, str or bool) and `reverse(xs)` return a new list; `min(a, b)`,
+`sort(xs)` (numbers, str or bool) and `reverse(xs)` return a new list; `min(a, b)`,
 `max(a, b)`; `abs(n)` for i32/i64 can fail with Overflow (use `try`).
 Times are i64 ms since 1970 UTC: `format_time(ms, "YYYY-MM-DD hh:mm:ss")` -> str,
 `parse_time(text, pattern)` -> i64 | err(InvalidTime), `weekday(ms)` -> u32 (1 = Monday).
@@ -353,6 +353,14 @@ Money is `dec` (exact, 6 decimals; `*` `/` round half to even): literals `19.99`
 (never `0`); `dec` never mixes with integers, so write `price * to_dec(qty)`.
 `int_part(d)` -> i64 | err(Overflow), `parse_dec(s)` -> dec | err(InvalidNumber),
 `round_dec(d, 2)` -> dec, `format_dec(d, 2)` -> str ("12.50"), `to_str(d)` ("12.5").
+Measurements are `f64` (always finite: past the range traps Overflow, `/ 0.0` traps
+DivisionByZero, no `%`). A decimal literal is `f64` only where the context is `f64`
+(`let g: f64 = 9.81`, `x * 2.0`), otherwise `dec`; `1e-9` is always `f64`; never `2`, write
+`2.0`. `f64` never mixes with integers or dec: `to_f64(n)` (integer or dec) -> f64,
+`try to_i64(x)` (toward zero, err Overflow). `floor ceil trunc round(x)` (half away from
+zero), `exp sin cos tan(x)`, `atan2(y, x)` -> f64; `sqrt(x)`, `ln(x)`, `log10(x)`,
+`pow(x, y)`, `parse_f64(s)` -> f64 | err(InvalidNumber); `format_f64(x, 3)` -> str ("3.142");
+`to_str(x)` ("1.0", "0.1"). Never use `f64` for money.
 
 ## Tests
 `test "what it checks"` + `  body:` at top level, next to the code. Only tests may call

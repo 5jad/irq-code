@@ -44,6 +44,7 @@ impl<'m> Schemas<'m> {
             Type::Bool => "{\"type\":\"boolean\"}".into(),
             Type::Str => "{\"type\":\"string\"}".into(),
             Type::Dec => "{\"type\":\"number\"}".into(),
+            Type::F64 => "{\"type\":\"number\",\"format\":\"double\"}".into(),
             Type::Upload => "{\"type\":\"string\",\"format\":\"binary\"}".into(),
             Type::List(inner) => format!(
                 "{{\"type\":\"array\",\"items\":{}}}",
@@ -223,6 +224,7 @@ fn spelled(ty: &Type, owner: &str) -> String {
         Type::Bool => "bool".into(),
         Type::Str => "str".into(),
         Type::Dec => "dec".into(),
+        Type::F64 => "f64".into(),
         _ => "value".into(),
     }
 }

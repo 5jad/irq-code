@@ -147,6 +147,7 @@ pub fn calls_in(body: &[Stmt]) -> Vec<(String, usize)> {
             Expression::Unit
             | Expression::Integer(_)
             | Expression::Decimal(_)
+            | Expression::Float(_)
             | Expression::Boolean(_)
             | Expression::String(_)
             | Expression::Name(_)
@@ -544,6 +545,7 @@ pub fn post_order<'a>(e: &'a Expression, out: &mut Vec<&'a Expression>) {
         Expression::Unit
         | Expression::Integer(_)
         | Expression::Decimal(_)
+        | Expression::Float(_)
         | Expression::Boolean(_)
         | Expression::String(_)
         | Expression::Name(_)
@@ -636,8 +638,12 @@ pub struct EnumArm {
 pub enum Expression {
     Unit,
     Integer(i128),
-    /// A `dec` literal, in millionths (`12.5` is 12_500_000).
+    /// A `dec` literal, in millionths (`12.5` is 12_500_000). Where an `f64` is
+    /// expected it is that number as an `f64`.
     Decimal(i128),
+    /// A literal only an `f64` can hold, as written: an exponent (`1e-9`), more
+    /// than 6 decimals, or beyond the range of `dec`.
+    Float(String),
     Boolean(bool),
     String(String),
     Name(String),
@@ -778,6 +784,22 @@ pub const INTRINSICS: &[(&str, &[&str])] = &[
     ("abs", &["Overflow"]),
     ("format_time", &[]),
     ("to_dec", &[]),
+    ("to_f64", &[]),
+    ("parse_f64", &["InvalidNumber"]),
+    ("format_f64", &[]),
+    ("floor", &[]),
+    ("ceil", &[]),
+    ("round", &[]),
+    ("trunc", &[]),
+    ("sqrt", &["InvalidNumber"]),
+    ("ln", &["InvalidNumber"]),
+    ("log10", &["InvalidNumber"]),
+    ("pow", &["InvalidNumber"]),
+    ("exp", &[]),
+    ("sin", &[]),
+    ("cos", &[]),
+    ("tan", &[]),
+    ("atan2", &[]),
     ("int_part", &["Overflow"]),
     ("parse_dec", &["InvalidNumber"]),
     ("round_dec", &[]),
@@ -1052,6 +1074,20 @@ pub fn is_db_query(name: &str) -> bool {
     matches!(name, "query" | "query_one" | "query_opt" | "query_page")
 }
 
+/// The `f64` nearest to a `dec` given in millionths (correctly rounded: the
+/// decimal text is exact, and parsing it rounds once).
+pub fn dec_to_f64(millionths: i128) -> f64 {
+    let sign = if millionths < 0 { "-" } else { "" };
+    let magnitude = millionths.unsigned_abs();
+    format!(
+        "{sign}{}.{:06}",
+        magnitude / 1_000_000,
+        magnitude % 1_000_000
+    )
+    .parse()
+    .unwrap_or(0.0)
+}
+
 /// Capability types: granted by the host, never built, stored or compared.
 pub const CAPABILITIES: &[&str] = &[
     "Dir",
@@ -1230,6 +1266,45 @@ pub fn mentions_type_param(ty: &str, params: &[String]) -> bool {
 /// An argument whose type comes from its context (`[]`, `none`, `5`, `[1, 2]`):
 /// it does not decide a type parameter of a generic call; it is checked against
 /// the parameter type once the other arguments have decided it.
+/// A constant with a decimal literal in it (`1.5`, `-0.25`, `2.0 * 3`): a `dec`
+/// unless the context says `f64`. For a generic call it decides a type
+/// parameter only after the other arguments and the expected result type.
+pub fn is_decimal_constant(expr: &Expression) -> bool {
+    fn constant(expr: &Expression) -> bool {
+        match expr {
+            Expression::Integer(_) | Expression::Decimal(_) => true,
+            Expression::Unary {
+                op: UnaryOp::Negate,
+                value,
+            } => constant(value),
+            Expression::Binary { left, op, right } => {
+                !matches!(
+                    op,
+                    BinaryOp::Equal
+                        | BinaryOp::NotEqual
+                        | BinaryOp::Less
+                        | BinaryOp::LessEqual
+                        | BinaryOp::Greater
+                        | BinaryOp::GreaterEqual
+                        | BinaryOp::And
+                        | BinaryOp::Or
+                ) && constant(left)
+                    && constant(right)
+            }
+            _ => false,
+        }
+    }
+    fn decimal(expr: &Expression) -> bool {
+        match expr {
+            Expression::Decimal(_) => true,
+            Expression::Unary { value, .. } => decimal(value),
+            Expression::Binary { left, right, .. } => decimal(left) || decimal(right),
+            _ => false,
+        }
+    }
+    constant(expr) && decimal(expr)
+}
+
 pub fn needs_context(expr: &Expression) -> bool {
     match expr {
         Expression::None | Expression::Integer(_) => true,

@@ -25,12 +25,16 @@ pub(crate) fn literal(value: &Expression) -> bool {
     match value {
         Expression::Integer(_)
         | Expression::Decimal(_)
+        | Expression::Float(_)
         | Expression::Boolean(_)
         | Expression::String(_) => true,
         Expression::Unary {
             op: UnaryOp::Negate,
             value,
-        } => matches!(**value, Expression::Integer(_) | Expression::Decimal(_)),
+        } => matches!(
+            **value,
+            Expression::Integer(_) | Expression::Decimal(_) | Expression::Float(_)
+        ),
         Expression::List(items) => items.iter().all(literal),
         _ => false,
     }
@@ -221,6 +225,7 @@ impl Resolver<'_> {
             Expression::Unit
             | Expression::Integer(_)
             | Expression::Decimal(_)
+            | Expression::Float(_)
             | Expression::Boolean(_)
             | Expression::String(_)
             | Expression::Name(_)

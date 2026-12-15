@@ -1,0 +1,7 @@
+# GET /readings/stats
+pub fn get(db: Db) -> Stats | err(DbError, NotFound)
+  auth: none
+  reads: db
+  body:
+    let s: Stats = try stats(db)
+    return ok(s)

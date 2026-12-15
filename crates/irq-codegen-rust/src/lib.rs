@@ -77,6 +77,8 @@ fn emit_prelude(tags: BTreeSet<String>, db: bool, uploads: bool, out: &mut Strin
     out.push_str(TIME_RUNTIME);
     out.push_str(DEC_RUNTIME);
     out.push_str(DEC_TYPE);
+    out.push_str(F64_RUNTIME);
+    out.push_str(F64_TYPE);
     out.push_str(NUMBER_RUNTIME);
     if db {
         out.push_str(DB_RUNTIME);
@@ -164,6 +166,12 @@ impl IrqNumber for IrqDec {
     fn checked_sub(self, other: Self) -> Option<Self> { __rt_dec_sub(self.0, other.0).map(IrqDec) }
     fn checked_mul(self, other: Self) -> Option<Self> { __rt_dec_mul(self.0, other.0).map(IrqDec) }
 }
+impl IrqNumber for IrqF64 {
+    fn irq_zero() -> Self { IrqF64(0.0) }
+    fn checked_add(self, other: Self) -> Option<Self> { __rt_f64_fin(self.0 + other.0).map(IrqF64) }
+    fn checked_sub(self, other: Self) -> Option<Self> { __rt_f64_fin(self.0 - other.0).map(IrqF64) }
+    fn checked_mul(self, other: Self) -> Option<Self> { __rt_f64_fin(self.0 * other.0).map(IrqF64) }
+}
 "#;
 
 const DEC_TYPE: &str = r#"
@@ -179,6 +187,41 @@ impl IrqJson for IrqDec {
     fn irq_from_json(v: &IrqJsonValue) -> Option<Self> {
         match v { IrqJsonValue::Int(t) | IrqJsonValue::Real(t) => __rt_dec_parse(t).map(IrqDec), _ => None }
     }
+}
+"#;
+
+/// Finite binary floats (`f64`), shared with the reference interpreter.
+const F64_RUNTIME: &str = include_str!("f64_runtime.rs");
+
+/// `f64` as a Rust type: always finite and never `-0.0` (every operation goes
+/// through `__rt_f64_fin`), so it can be `Eq` and `Ord` like the other values.
+const F64_TYPE: &str = r#"
+#[derive(Debug, Clone, Copy)]
+pub struct IrqF64(pub f64);
+impl PartialEq for IrqF64 {
+    fn eq(&self, other: &Self) -> bool { self.0.to_bits() == other.0.to_bits() }
+}
+impl Eq for IrqF64 {}
+impl PartialOrd for IrqF64 {
+    fn partial_cmp(&self, other: &Self) -> Option<::std::cmp::Ordering> { Some(self.cmp(other)) }
+}
+impl Ord for IrqF64 {
+    fn cmp(&self, other: &Self) -> ::std::cmp::Ordering { self.0.total_cmp(&other.0) }
+}
+impl ::std::fmt::Display for IrqF64 {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        f.write_str(&__rt_f64_to_str(self.0))
+    }
+}
+impl IrqJson for IrqF64 {
+    fn irq_json(&self, out: &mut String) { out.push_str(&__rt_f64_to_str(self.0)); }
+    fn irq_from_json(v: &IrqJsonValue) -> Option<Self> {
+        match v { IrqJsonValue::Int(t) | IrqJsonValue::Real(t) => __rt_f64_parse(t).map(IrqF64), _ => None }
+    }
+}
+#[allow(dead_code)]
+fn __rt_f64_ok(v: f64) -> Result<IrqF64, IrqTrap> {
+    __rt_f64_fin(v).map(IrqF64).ok_or(IrqTrap::Overflow)
 }
 "#;
 
@@ -280,6 +323,11 @@ impl IrqDbColumn for IrqDec {
     fn irq_from_db(v: &IrqDbValue) -> Option<Self> { match v { IrqDbValue::Text(s) => __rt_dec_parse(s).map(IrqDec), IrqDbValue::Int(n) => Some(IrqDec(__rt_dec_from_int(i128::from(*n)))), _ => None } }
     fn irq_to_db(&self) -> Option<IrqDbValue> { Some(IrqDbValue::Text(__rt_dec_to_str(self.0))) }
 }
+impl IrqDbColumn for IrqF64 {
+    fn irq_from_db(v: &IrqDbValue) -> Option<Self> { match v { IrqDbValue::Real(b) => __rt_f64_fin(f64::from_bits(*b)).map(IrqF64), IrqDbValue::Int(n) => Some(IrqF64(__rt_f64_from_int(i128::from(*n)))), _ => None } }
+    fn irq_to_db(&self) -> Option<IrqDbValue> { Some(IrqDbValue::Real(self.0.to_bits())) }
+}
+impl IrqDbRow for IrqF64 { fn irq_from_row(_c: &[String], v: &[IrqDbValue]) -> Option<Self> { if v.len() != 1 { return None; } <IrqF64 as IrqDbColumn>::irq_from_db(&v[0]) } }
 impl IrqDbRow for IrqDec { fn irq_from_row(_c: &[String], v: &[IrqDbValue]) -> Option<Self> { if v.len() != 1 { return None; } <IrqDec as IrqDbColumn>::irq_from_db(&v[0]) } }
 impl<T: IrqDbColumn> IrqDbColumn for Option<T> {
     fn irq_from_db(v: &IrqDbValue) -> Option<Self> { match v { IrqDbValue::Null => Some(None), other => T::irq_from_db(other).map(Some) } }
@@ -980,7 +1028,14 @@ fn uses_db(modules: &[&Module]) -> DbIds {
 fn db_scalar(ty: &Type) -> bool {
     matches!(
         ty,
-        Type::I32 | Type::I64 | Type::U32 | Type::U64 | Type::Bool | Type::Str | Type::Dec
+        Type::I32
+            | Type::I64
+            | Type::U32
+            | Type::U64
+            | Type::Bool
+            | Type::Str
+            | Type::Dec
+            | Type::F64
     )
 }
 
@@ -1375,6 +1430,9 @@ fn runner(
                 "match args[{at}].as_str() {{ \"true\" => true, \"false\" => false, _ => __rt_usage(\"argument `{name}` must be true or false\") }}"
             ),
             Type::Str => format!("args[{at}].clone()"),
+            Type::F64 => format!(
+                "IrqF64(__rt_f64_parse(&args[{at}]).unwrap_or_else(|| __rt_usage(\"argument `{name}` must be a number such as 2.5\")))"
+            ),
             Type::Dec => format!(
                 "IrqDec(__rt_dec_parse(&args[{at}]).unwrap_or_else(|| __rt_usage(\"argument `{name}` must be a decimal such as 12.5\")))"
             ),
@@ -1492,6 +1550,7 @@ impl __RtJson for u32 { fn json(&self) -> String { self.to_string() } }
 impl __RtJson for u64 { fn json(&self) -> String { self.to_string() } }
 impl __RtJson for bool { fn json(&self) -> String { self.to_string() } }
 impl __RtJson for IrqDec { fn json(&self) -> String { self.to_string() } }
+impl __RtJson for IrqF64 { fn json(&self) -> String { self.to_string() } }
 impl __RtJson for () { fn json(&self) -> String { "null".to_string() } }
 /// JSON object keys are strings: a str key as itself, an integer key as its digits.
 trait __RtKey { fn key(&self) -> String; }
@@ -1866,6 +1925,14 @@ fn emit_fallible(expr: &Expression) -> Result<String, CodegenError> {
         ExpressionKind::Convert {
             value,
             fallible: true,
+        } if value.ty == Type::F64 => Ok(format!(
+            "<{} as ::std::convert::TryFrom<i128>>::try_from(__rt_f64_to_int(({}).0)).map_err(|_| IrqError::Overflow)",
+            rust_type(&expr.ty),
+            emit_expr(value)?
+        )),
+        ExpressionKind::Convert {
+            value,
+            fallible: true,
         } => Ok(format!(
             "<{} as ::std::convert::TryFrom<{}>>::try_from({}).map_err(|_| IrqError::Overflow)",
             rust_type(&expr.ty),
@@ -1889,6 +1956,7 @@ fn emit_expr(expr: &Expression) -> Result<String, CodegenError> {
         ExpressionKind::Unit => Ok("()".into()),
         ExpressionKind::Integer(n) => Ok(format!("{n}{}", rust_type(&expr.ty))),
         ExpressionKind::Decimal(n) => Ok(format!("IrqDec({n}i128)")),
+        ExpressionKind::Float(bits) => Ok(format!("IrqF64({:?}f64)", f64::from_bits(*bits))),
         ExpressionKind::Boolean(v) => Ok(v.to_string()),
         ExpressionKind::String(v) => Ok(format!("String::from({v:?})")),
         ExpressionKind::Map(entries) => {
@@ -2037,6 +2105,9 @@ fn emit_expr(expr: &Expression) -> Result<String, CodegenError> {
             if expr.ty == Type::Dec {
                 return Ok(format!("IrqDec(-({}).0)", emit_expr(value)?));
             }
+            if expr.ty == Type::F64 {
+                return Ok(format!("__rt_f64_ok(-({}).0)?", emit_expr(value)?));
+            }
             if let ExpressionKind::Integer(magnitude) = value.kind {
                 if expr.ty == Type::I32 && magnitude == 2_147_483_648 {
                     return Ok("i32::MIN".into());
@@ -2082,6 +2153,26 @@ fn emit_binary(
             };
             return Ok(format!(
                 "{{ let __tmp_l: IrqDec = {l}; let __tmp_r: IrqDec = {r}; {zero}IrqDec({call}(__tmp_l.0, __tmp_r.0).ok_or(IrqTrap::Overflow)?) }}"
+            ));
+        }
+    }
+    // `f64` arithmetic: a result past the range traps, as it does for integers.
+    if left.ty == Type::F64 {
+        let symbol = match op {
+            BinaryOp::Add => Some("+"),
+            BinaryOp::Subtract => Some("-"),
+            BinaryOp::Multiply => Some("*"),
+            BinaryOp::Divide => Some("/"),
+            _ => None,
+        };
+        if let Some(symbol) = symbol {
+            let zero = if op == BinaryOp::Divide {
+                "if __tmp_r.0 == 0.0 { return Err(IrqTrap::DivisionByZero); } "
+            } else {
+                ""
+            };
+            return Ok(format!(
+                "{{ let __tmp_l: IrqF64 = {l}; let __tmp_r: IrqF64 = {r}; {zero}__rt_f64_ok(__tmp_l.0 {symbol} __tmp_r.0)? }}"
             ));
         }
     }
@@ -2138,6 +2229,7 @@ fn irq_type(ty: &Type) -> String {
         Type::Dir => "Dir".into(),
         Type::Str => "str".into(),
         Type::Dec => "dec".into(),
+        Type::F64 => "f64".into(),
         Type::Html => "Html".into(),
         Type::Redirect => "Redirect".into(),
         Type::Error => "error".into(),
@@ -2153,6 +2245,7 @@ fn rust_type(ty: &Type) -> String {
         Type::U32 => "u32".into(),
         Type::U64 => "u64".into(),
         Type::Dec => "IrqDec".into(),
+        Type::F64 => "IrqF64".into(),
         Type::Bool => "bool".into(),
         Type::Str
         | Type::Html
@@ -2248,11 +2341,14 @@ fn emit_intrinsic(name: &str, args: &[Expression], ty: &Type) -> Result<String, 
             let element = rust_type(ty);
             let step = if *ty == Type::Dec {
                 "IrqDec(__rt_dec_add(__tmp_sum.0, __tmp_v.0).ok_or(IrqTrap::Overflow)?)"
+            } else if *ty == Type::F64 {
+                "__rt_f64_ok(__tmp_sum.0 + __tmp_v.0)?"
             } else {
                 "__tmp_sum.checked_add(__tmp_v).ok_or(IrqTrap::Overflow)?"
             };
             let zero = match ty {
                 Type::Dec => "IrqDec(0)".to_owned(),
+                Type::F64 => "IrqF64(0.0)".to_owned(),
                 Type::Param(_) => format!("<{element} as IrqNumber>::irq_zero()"),
                 _ => format!("0{element}"),
             };
@@ -2492,6 +2588,10 @@ fn emit_intrinsic(name: &str, args: &[Expression], ty: &Type) -> Result<String, 
             emit_expr(&args[0])?,
             emit_expr(&args[1])?
         ),
+        "abs" if args[0].ty == Type::F64 => format!(
+            "Ok::<IrqF64, IrqError>(IrqF64(({}).0.abs()))",
+            emit_expr(&args[0])?
+        ),
         "abs" if args[0].ty == Type::Dec => format!(
             "Ok::<IrqDec, IrqError>(IrqDec(({}).0.abs()))",
             emit_expr(&args[0])?
@@ -2514,6 +2614,44 @@ fn emit_intrinsic(name: &str, args: &[Expression], ty: &Type) -> Result<String, 
         ),
         "round_dec" => format!(
             "IrqDec(__rt_dec_round(({}).0, {}))",
+            emit_expr(&args[0])?,
+            emit_expr(&args[1])?
+        ),
+        "to_f64" if args[0].ty == Type::Dec => {
+            format!("IrqF64(__rt_f64_from_dec(({}).0))", emit_expr(&args[0])?)
+        }
+        "to_f64" => format!(
+            "IrqF64(__rt_f64_from_int(({}) as i128))",
+            emit_expr(&args[0])?
+        ),
+        "parse_f64" => format!(
+            "__rt_f64_parse(({}).as_str()).map(IrqF64).ok_or(IrqError::InvalidNumber)",
+            emit_borrow(&args[0])?
+        ),
+        "format_f64" => format!(
+            "__rt_f64_format(({}).0, {})",
+            emit_expr(&args[0])?,
+            emit_expr(&args[1])?
+        ),
+        "floor" | "ceil" | "round" | "trunc" | "exp" | "sin" | "cos" | "tan" => {
+            format!("__rt_f64_ok(({}).0.{name}())?", emit_expr(&args[0])?)
+        }
+        "atan2" => format!(
+            "__rt_f64_ok(({}).0.atan2(({}).0))?",
+            emit_expr(&args[0])?,
+            emit_expr(&args[1])?
+        ),
+        "sqrt" => format!(
+            "__rt_f64_sqrt(({}).0).map(IrqF64).ok_or(IrqError::InvalidNumber)",
+            emit_expr(&args[0])?
+        ),
+        "ln" | "log10" => format!(
+            "__rt_f64_log(({}).0, {}).map(IrqF64).ok_or(IrqError::InvalidNumber)",
+            emit_expr(&args[0])?,
+            name == "log10"
+        ),
+        "pow" => format!(
+            "__rt_f64_pow(({}).0, ({}).0).map(IrqF64).ok_or(IrqError::InvalidNumber)",
             emit_expr(&args[0])?,
             emit_expr(&args[1])?
         ),

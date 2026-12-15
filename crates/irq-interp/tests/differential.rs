@@ -45,6 +45,7 @@ fn to_json(value: &Value) -> Json {
         Value::Int(n) => serde_json::from_str(&n.to_string()).unwrap(),
         // As text, so large values are compared exactly, not as floats.
         Value::Dec(v) => json!(irq_interp::dec::__rt_dec_to_str(*v)),
+        Value::F64(bits) => json!(irq_interp::float::__rt_f64_to_str(f64::from_bits(*bits))),
         Value::Bool(b) => json!(b),
         Value::Str(s) => json!(s),
         Value::Unit => Json::Null,
@@ -255,6 +256,7 @@ impl Out for u32 { fn out(&self) -> String { self.to_string() } }
 impl Out for u64 { fn out(&self) -> String { self.to_string() } }
 impl Out for bool { fn out(&self) -> String { self.to_string() } }
 impl Out for IrqDec { fn out(&self) -> String { format!("\"{}\"", self) } }
+impl Out for IrqF64 { fn out(&self) -> String { format!("\"{}\"", self) } }
 impl Out for () { fn out(&self) -> String { "null".into() } }
 impl Out for String {
     fn out(&self) -> String {

@@ -3,7 +3,7 @@
 root ::= gap "mod" sp ident eol (gap "use" sp ident (sp "as" sp ident)? eol)* (gap item)+ gap
 item ::= function | struct-decl | enum-decl | type-decl | const-decl | test-decl
 type-decl ::= ("pub type" | "type") sp ident sp "=" sp newtype-base eol (gap "  check:" ws expr eol)?
-newtype-base ::= "i32" | "i64" | "u32" | "u64" | "bool" | "str" | "dec"
+newtype-base ::= "i32" | "i64" | "u32" | "u64" | "bool" | "str" | "dec" | "f64"
 const-decl ::= ("pub const" | "const") sp const-name ":" sp type sp "=" sp const-value eol
 const-name ::= [A-Z] [A-Z0-9_]*
 const-value ::= "-"? (decimal | integer) | string | "true" | "false" | "[" ws (const-value ws ("," sp const-value ws)*)? "]"
@@ -26,8 +26,8 @@ return-type ::= type (sp "|" sp "err(" ws ident ws ("," sp ident ws)* ")")?
 type ::= scalar | "list<" element ">" | "opt<" element ">" | "map<" key-type ", " element ">" | qname
 key-type ::= "str" | "i32" | "i64" | "u32" | "u64"
 qname ::= ident ("." ident)? ("<" element (", " element)* ">")?
-scalar ::= "i32" | "i64" | "u32" | "u64" | "bool" | "str" | "dec" | "()"
-element ::= "i32" | "i64" | "u32" | "u64" | "bool" | "str" | "dec" | "list<" element ">" | "opt<" element ">" | "map<" key-type ", " element ">" | qname
+scalar ::= "i32" | "i64" | "u32" | "u64" | "bool" | "str" | "dec" | "f64" | "()"
+element ::= "i32" | "i64" | "u32" | "u64" | "bool" | "str" | "dec" | "f64" | "list<" element ">" | "opt<" element ">" | "map<" key-type ", " element ">" | qname
 sections ::= (gap "  reads:" ws ("none" | read-res (", " read-res)*) eol)? (gap "  writes:" ws ("none" | write-res (", " write-res)*) eol)? (gap "  requires:" ws expr eol)? (gap "  ensures:" ws expr eol)?
 read-res ::= "clock" | "db" | "env" | "events" | "fs" | "io" | "net" | "secrets" | "uploads"
 write-res ::= "db" | "events" | "fs" | "io" | "mail" | "net" | "uploads"
@@ -73,7 +73,8 @@ call ::= ident (ws "." ws ident)? ws "(" ws (arg ws ("," sp arg ws)*)? ")"
 arg ::= ident ws ":" sp expr | ident sp "=>" sp expr | expr
 list ::= "[" ws (expr ws ("," sp expr ws)*)? "]"
 map ::= "{" ws (expr ":" sp expr ws ("," sp expr ":" sp expr ws)*)? "}"
-decimal ::= [0-9]+ "." [0-9]+
+decimal ::= [0-9]+ "." [0-9]+ exponent? | [0-9]+ exponent
+exponent ::= [eE] [-+]? [0-9]+
 integer ::= [0-9]+
 string ::= "\"" ([^"\\\n] | "\\" [nrt"\\])* "\""
 ident ::= [A-Za-z_] [A-Za-z0-9_]*

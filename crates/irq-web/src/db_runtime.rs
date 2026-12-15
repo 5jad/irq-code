@@ -15,6 +15,8 @@
 pub enum IrqDbValue {
     Null,
     Int(i64),
+    /// The bits of a finite `f64` (REAL / DOUBLE PRECISION).
+    Real(u64),
     Text(String),
 }
 
@@ -150,6 +152,16 @@ impl postgres::types::ToSql for __RtPg<'_> {
                     Err(format!("an integer cannot be sent as {}", t).into())
                 }
             }
+            IrqDbValue::Real(bits) => {
+                let v = f64::from_bits(*bits);
+                if t == postgres::types::Type::FLOAT4 {
+                    (v as f32).to_sql(ty, out)
+                } else if t == postgres::types::Type::FLOAT8 {
+                    v.to_sql(ty, out)
+                } else {
+                    Err(format!("an f64 cannot be sent as {}", t).into())
+                }
+            }
             IrqDbValue::Text(s) => s.as_str().to_sql(ty, out),
         }
     }
@@ -275,10 +287,10 @@ impl __RtConn {
                                 rusqlite::types::ValueRef::Text(t) => IrqDbValue::Text(
                                     String::from_utf8(t.to_vec()).map_err(|e| e.to_string())?,
                                 ),
-                                rusqlite::types::ValueRef::Real(_)
-                                | rusqlite::types::ValueRef::Blob(_) => {
+                                rusqlite::types::ValueRef::Real(v) => IrqDbValue::Real(v.to_bits()),
+                                rusqlite::types::ValueRef::Blob(_) => {
                                     return Err(format!(
-                                        "column `{}` holds a real or a blob, which IRQ cannot read",
+                                        "column `{}` holds a blob, which IRQ cannot read",
                                         columns[i]
                                     ));
                                 }
@@ -396,6 +408,16 @@ fn __rt_pg_value(
         int(row.try_get::<_, Option<i16>>(i).map_err(e)?.map(i64::from))
     } else if t == postgres::types::Type::BOOL {
         int(row.try_get::<_, Option<bool>>(i).map_err(e)?.map(i64::from))
+    } else if t == postgres::types::Type::FLOAT8 {
+        row.try_get::<_, Option<f64>>(i)
+            .map_err(e)?
+            .map_or(IrqDbValue::Null, |v| IrqDbValue::Real(v.to_bits()))
+    } else if t == postgres::types::Type::FLOAT4 {
+        row.try_get::<_, Option<f32>>(i)
+            .map_err(e)?
+            .map_or(IrqDbValue::Null, |v| {
+                IrqDbValue::Real(f64::from(v).to_bits())
+            })
     } else if t == postgres::types::Type::TEXT
         || t == postgres::types::Type::VARCHAR
         || t == postgres::types::Type::BPCHAR
@@ -456,6 +478,7 @@ fn __rt_db_bind(value: &IrqDbValue) -> rusqlite::types::Value {
     match value {
         IrqDbValue::Null => rusqlite::types::Value::Null,
         IrqDbValue::Int(n) => rusqlite::types::Value::Integer(*n),
+        IrqDbValue::Real(bits) => rusqlite::types::Value::Real(f64::from_bits(*bits)),
         IrqDbValue::Text(s) => rusqlite::types::Value::Text(s.clone()),
     }
 }

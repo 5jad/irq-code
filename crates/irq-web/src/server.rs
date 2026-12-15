@@ -38,6 +38,9 @@ fn parse_scalar(raw: &str, ty: &str, on_error: &str) -> String {
         "dec" => {
             format!("match __rt_dec_parse(&{raw}) {{ Some(v) => IrqDec(v), None => {on_error} }}")
         }
+        "f64" => {
+            format!("match __rt_f64_parse(&{raw}) {{ Some(v) => IrqF64(v), None => {on_error} }}")
+        }
         "bool" => format!(
             "match {raw}.as_str() {{ \"true\" => true, \"false\" => false, _ => {on_error} }}"
         ),

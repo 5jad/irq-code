@@ -278,6 +278,7 @@ fn column_fits(decl: Option<&str>, ty: &Type) -> bool {
     match base {
         Type::I32 | Type::I64 | Type::U32 | Type::U64 | Type::Bool => !text,
         Type::Str | Type::Dec => !integer,
+        Type::F64 => !text,
         _ => true,
     }
 }
@@ -458,6 +459,7 @@ fn irq_type_name(ty: &Type) -> String {
         Type::Bool => "bool".into(),
         Type::Str => "str".into(),
         Type::Dec => "dec".into(),
+        Type::F64 => "f64".into(),
         Type::Opt(inner) => format!("opt<{}>", irq_type_name(inner)),
         Type::List(inner) => format!("list<{}>", irq_type_name(inner)),
         Type::Struct(name, _) | Type::Enum(name) => crate::unmangle(name),

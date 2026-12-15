@@ -1,0 +1,8 @@
+[package]
+name = "readings"
+
+[web]
+port = 8095
+
+[database]
+path = "data/readings.db"

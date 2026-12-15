@@ -239,6 +239,7 @@ fn sort(ty: &Type) -> Result<&'static str, Unsupported> {
         Type::I32 | Type::I64 | Type::U32 | Type::U64 => Ok("Int"),
         Type::Bool => Ok("Bool"),
         Type::Dec => unsupported("uses `dec`; only integer and bool code is verified"),
+        Type::F64 => unsupported("uses `f64`; only integer and bool code is verified"),
         Type::Str
         | Type::Html
         | Type::Redirect
@@ -434,6 +435,9 @@ impl Cx<'_> {
             ExpressionKind::Integer(n) => Ok(int(*n)),
             ExpressionKind::Decimal(_) => Err(Unsupported(
                 "uses `dec`; only integer and bool code is verified".into(),
+            )),
+            ExpressionKind::Float(_) => Err(Unsupported(
+                "uses `f64`; only integer and bool code is verified".into(),
             )),
             ExpressionKind::Boolean(b) => Ok(b.to_string()),
             ExpressionKind::Wrap(_) | ExpressionKind::Unwrap(_) => Err(Unsupported(

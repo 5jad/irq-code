@@ -43,6 +43,8 @@ pub enum Type {
     Redirect,
     /// An exact decimal, in millionths (`dec`).
     Dec,
+    /// A 64-bit binary floating-point number, always finite (`f64`).
+    F64,
     /// A file sent with a form, for this request only (stored as a handle).
     Upload,
     /// A route's answer that sends a stored upload (stored as its id).
@@ -129,6 +131,7 @@ impl Type {
             "Redirect" => Ok(Self::Redirect),
             "Upload" => Ok(Self::Upload),
             "dec" => Ok(Self::Dec),
+            "f64" => Ok(Self::F64),
             "Download" => Ok(Self::Download),
             "EventStream" => Ok(Self::EventStream),
             "Dir" => Ok(Self::Dir),
@@ -422,6 +425,8 @@ pub enum ExpressionKind {
     Integer(i128),
     /// A `dec` literal, in millionths.
     Decimal(i128),
+    /// An `f64` literal, as its bits (`f64::to_bits`; always finite).
+    Float(u64),
     Boolean(bool),
     String(String),
     Local(String),
@@ -1119,7 +1124,21 @@ fn lower_expr(
             hint.cloned().unwrap_or(Type::I32),
             ExpressionKind::Integer(*value),
         ),
+        E::Decimal(value) if hint == Some(&Type::F64) => (
+            Type::F64,
+            ExpressionKind::Float(irq_ast::dec_to_f64(*value).to_bits()),
+        ),
         E::Decimal(value) => (Type::Dec, ExpressionKind::Decimal(*value)),
+        E::Float(text) => (
+            Type::F64,
+            ExpressionKind::Float(
+                text.parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite())
+                    .ok_or_else(|| LowerError(format!("`{text}` is not a finite `f64`")))?
+                    .to_bits(),
+            ),
+        ),
         E::Boolean(value) => (Type::Bool, ExpressionKind::Boolean(*value)),
         E::String(value) => (Type::Str, ExpressionKind::String(value.clone())),
         E::Name(name) => (
@@ -1367,7 +1386,11 @@ fn lower_expr(
                 "sort" | "reverse" | "abs" => lower(&arguments[0], hint)?,
                 "format_time" | "weekday" => lower(&arguments[0], Some(&Type::I64))?,
                 "int_part" | "round_dec" | "format_dec" => lower(&arguments[0], Some(&Type::Dec))?,
-                "parse_dec" => lower(&arguments[0], Some(&Type::Str))?,
+                "parse_dec" | "parse_f64" => lower(&arguments[0], Some(&Type::Str))?,
+                "format_f64" | "floor" | "ceil" | "round" | "trunc" | "sqrt" | "ln" | "log10"
+                | "exp" | "sin" | "cos" | "tan" | "pow" | "atan2" => {
+                    lower(&arguments[0], Some(&Type::F64))?
+                }
                 _ => lower(&arguments[0], None)?,
             };
             let elem = match &first.ty {
@@ -1396,7 +1419,8 @@ fn lower_expr(
                     ("start_session", 2) => Some(Type::List(Box::new(Type::Str))),
                     ("put", 2) => map_value.clone(),
                     ("min" | "max", 1) => Some(first.ty.clone()),
-                    ("round_dec" | "format_dec", 1) => Some(Type::U32),
+                    ("round_dec" | "format_dec" | "format_f64", 1) => Some(Type::U32),
+                    ("pow" | "atan2", 1) => Some(Type::F64),
                     ("split", _)
                     | (
                         "contains" | "starts_with" | "ends_with" | "index_of" | "replace" | "join",
@@ -1456,7 +1480,9 @@ fn lower_expr(
                 "parse_time" | "int_part" => Type::I64,
                 "weekday" => Type::U32,
                 "to_dec" | "parse_dec" | "round_dec" => Type::Dec,
-                "format_dec" | "error_message" => Type::Str,
+                "to_f64" | "parse_f64" | "floor" | "ceil" | "round" | "trunc" | "sqrt" | "ln"
+                | "log10" | "exp" | "sin" | "cos" | "tan" | "pow" | "atan2" => Type::F64,
+                "format_dec" | "format_f64" | "error_message" => Type::Str,
                 "write_text" => Type::Unit,
                 "path_exists" => Type::Bool,
                 "subdir" => Type::Dir,
@@ -1476,7 +1502,7 @@ fn lower_expr(
             let [argument] = arguments.as_slice() else {
                 return Err(LowerError(format!("wrong argument count for `{callee}`")));
             };
-            if is_const_expr(argument) {
+            if is_const_expr(argument) && !has_fraction(argument) {
                 // A constant that fits the target is just a literal of that type.
                 return lower_expr(argument, Some(&target), locals, signatures);
             }
@@ -1533,13 +1559,22 @@ fn lower_expr(
             // A generic callee: decide its type parameters the way the checker does.
             let mut bindings = Vec::new();
             for (arg, ty) in arguments.iter().zip(params) {
-                if ty.mentions_param() && !irq_ast::needs_context(arg) {
+                if ty.mentions_param()
+                    && !irq_ast::needs_context(arg)
+                    && !irq_ast::is_decimal_constant(arg)
+                {
                     let found = lower_expr(arg, None, locals, signatures)?.ty;
                     ty.bind(&found, &mut bindings);
                 }
             }
             if let Some(hint) = hint {
                 result.bind(hint, &mut bindings);
+            }
+            for (arg, ty) in arguments.iter().zip(params) {
+                if ty.mentions_param() && irq_ast::is_decimal_constant(arg) {
+                    let found = lower_expr(arg, None, locals, signatures)?.ty;
+                    ty.bind(&found, &mut bindings);
+                }
             }
             let args = arguments
                 .iter()
@@ -1641,6 +1676,7 @@ fn type_name(ty: &Type) -> &'static str {
         Type::Redirect => "Redirect",
         Type::Upload => "Upload",
         Type::Dec => "dec",
+        Type::F64 => "f64",
         Type::Download => "Download",
         Type::EventStream => "EventStream",
         Type::Error => "error",
@@ -1656,9 +1692,21 @@ fn type_name(ty: &Type) -> &'static str {
     }
 }
 
+/// Whether a constant has a `dec` or `f64` literal in it.
+fn has_fraction(expr: &ast::Expression) -> bool {
+    match expr {
+        ast::Expression::Decimal(_) | ast::Expression::Float(_) => true,
+        ast::Expression::Unary { value, .. } => has_fraction(value),
+        ast::Expression::Binary { left, right, .. } => has_fraction(left) || has_fraction(right),
+        _ => false,
+    }
+}
+
 fn is_const_expr(expr: &ast::Expression) -> bool {
     match expr {
-        ast::Expression::Integer(_) | ast::Expression::Decimal(_) => true,
+        ast::Expression::Integer(_) | ast::Expression::Decimal(_) | ast::Expression::Float(_) => {
+            true
+        }
         ast::Expression::Unary {
             op: UnaryOp::Negate,
             value,
@@ -1690,6 +1738,7 @@ fn expression_type(
         ast::Expression::Unit => Ok(Type::Unit),
         ast::Expression::Integer(_) => Ok(Type::I32),
         ast::Expression::Decimal(_) => Ok(Type::Dec),
+        ast::Expression::Float(_) => Ok(Type::F64),
         ast::Expression::Boolean(_) => Ok(Type::Bool),
         ast::Expression::String(_) => Ok(Type::Str),
         ast::Expression::Name(name) => locals
@@ -1749,7 +1798,9 @@ fn expression_type(
                 "parse_time" | "int_part" => Type::I64,
                 "weekday" => Type::U32,
                 "to_dec" | "parse_dec" | "round_dec" => Type::Dec,
-                "format_dec" | "error_message" => Type::Str,
+                "to_f64" | "parse_f64" | "floor" | "ceil" | "round" | "trunc" | "sqrt" | "ln"
+                | "log10" | "exp" | "sin" | "cos" | "tan" | "pow" | "atan2" => Type::F64,
+                "format_dec" | "format_f64" | "error_message" => Type::Str,
                 "write_text" => Type::Unit,
                 "path_exists" => Type::Bool,
                 "subdir" => Type::Dir,
@@ -1857,6 +1908,7 @@ pub fn visit_expressions<'f>(function: &'f Function, visit: &mut dyn FnMut(&'f E
             ExpressionKind::Unit
             | ExpressionKind::Integer(_)
             | ExpressionKind::Decimal(_)
+            | ExpressionKind::Float(_)
             | ExpressionKind::Boolean(_)
             | ExpressionKind::String(_)
             | ExpressionKind::Local(_)
@@ -1961,6 +2013,7 @@ pub fn callees(function: &Function) -> Vec<String> {
             ExpressionKind::Unit
             | ExpressionKind::Integer(_)
             | ExpressionKind::Decimal(_)
+            | ExpressionKind::Float(_)
             | ExpressionKind::Boolean(_)
             | ExpressionKind::String(_)
             | ExpressionKind::Local(_)

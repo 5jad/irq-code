@@ -1,0 +1,17 @@
+pub fn above(db: Db, min: f64) -> list<Reading> | err(DbError)
+  reads: db
+  body:
+    let rows: list<Reading> = try query(db, "SELECT id, sensor, value FROM readings WHERE value >= ? ORDER BY value", [min])
+    return ok(rows)
+
+pub fn add(db: Db, sensor: str, value: f64) -> Reading | err(DbError)
+  writes: db
+  body:
+    let id: i64 = try insert(db, "INSERT INTO readings (sensor, value) VALUES (?, ?)", [sensor, value])
+    return ok(Reading(id: id, sensor: sensor, value: value))
+
+pub fn stats(db: Db) -> Stats | err(DbError, NotFound)
+  reads: db
+  body:
+    let s: Stats = try query_one(db, "SELECT COUNT(*) AS count, AVG(value) AS mean FROM readings", [])
+    return ok(s)

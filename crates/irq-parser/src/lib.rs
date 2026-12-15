@@ -293,13 +293,16 @@ impl ExprParser<'_> {
     // the thread's stack.
     #[inline(never)]
     fn decimal(&self, text: &str) -> Result<Expression, ParseError> {
+        // What a `dec` cannot hold is an `f64` literal; the checker says so
+        // when one is used as a `dec`.
         let digits = text.split_once('.').map_or(0, |(_, p)| p.len());
-        if digits > 6 {
-            return Err(self.err("a `dec` literal has at most 6 digits after the point"));
+        if text.contains(['e', 'E']) || digits > 6 {
+            return Ok(Expression::Float(text.to_owned()));
         }
-        Ok(Expression::Decimal(dec::__rt_dec_parse(text).ok_or_else(
-            || self.err("`dec` literal is out of range (at most 10^20)"),
-        )?))
+        Ok(match dec::__rt_dec_parse(text) {
+            Some(value) => Expression::Decimal(value),
+            None => Expression::Float(text.to_owned()),
+        })
     }
 
     /// The value inside `ok(...)` or `some(...)`, after the word.

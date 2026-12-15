@@ -1,0 +1,25 @@
+pub struct Query
+  min: opt<f64>
+
+pub struct Payload
+  sensor: str
+  fahrenheit: f64
+
+# GET /readings?min=20.5
+pub fn get(query: Query, db: Db) -> list<Reading> | err(DbError)
+  auth: none
+  reads: db
+  body:
+    let min: f64 = match query.min:
+      some(m): m
+      none: -1000.0
+    let rows: list<Reading> = try above(db, min)
+    return ok(rows)
+
+# POST /readings
+pub fn post(payload: Payload, db: Db) -> Reading | err(DbError)
+  auth: none
+  writes: db
+  body:
+    let r: Reading = try add(db, payload.sensor, celsius(payload.fahrenheit))
+    return ok(r)

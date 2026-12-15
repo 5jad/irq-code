@@ -40,6 +40,7 @@ fn write(value: &Value, out: &mut String) {
     match value {
         Value::Int(n) => out.push_str(&n.to_string()),
         Value::Dec(v) => out.push_str(&crate::dec::__rt_dec_to_str(*v)),
+        Value::F64(bits) => out.push_str(&crate::float::__rt_f64_to_str(f64::from_bits(*bits))),
         Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
         Value::Str(s) => write_str(s, out),
         Value::Unit => out.push_str("null"),
@@ -440,6 +441,9 @@ fn from_json(json: &Json, ty: &Type, scope: &Scope, crumbs: &mut Vec<String>) ->
         (Type::I32 | Type::I64 | Type::U32 | Type::U64, Json::Int(text)) => integer(text, ty),
         (Type::Dec, Json::Int(text) | Json::Real(text)) => {
             crate::dec::__rt_dec_parse(text).map(Value::Dec)
+        }
+        (Type::F64, Json::Int(text) | Json::Real(text)) => {
+            crate::float::__rt_f64_parse(text).map(|v| Value::F64(v.to_bits()))
         }
         (Type::Bool, Json::Bool(b)) => Some(Value::Bool(*b)),
         (Type::Str, Json::Str(s)) => Some(Value::Str(s.clone())),
