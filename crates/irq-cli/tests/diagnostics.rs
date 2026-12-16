@@ -1905,3 +1905,31 @@ fn floats_do_not_mix_and_the_messages_say_how_to_convert() {
         );
     }
 }
+
+/// `s = s + ...` appends in place in both backends, and a part that reads `s`
+/// still sees its old value.
+#[test]
+fn appending_to_a_string_in_place_reads_the_old_value() {
+    let dir = std::env::temp_dir().join(format!("irq-append-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("append.irq");
+    std::fs::write(
+        &file,
+        "mod append\n\nfn twice(s: str) -> str\n  body:\n    return s + s\n\npub fn grow(n: i64) -> str\n  body:\n    let mut s: str = \"ab\"\n    for i in range(0, n):\n      s = s + s + twice(s) + to_str(i)\n      let t: str = s\n      s = s + \"-\"\n      if t == s:\n        return \"aliased\"\n    return s\n",
+    )
+    .unwrap();
+    let answer = |command: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+            .arg(command)
+            .arg(&file)
+            .args(["grow", "2"])
+            .output()
+            .unwrap();
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let compiled = answer("run");
+    let expected = "abababab0-abababab0-abababab0-abababab0-1-";
+    assert_eq!(compiled["value"], expected, "{compiled}");
+    assert_eq!(compiled, answer("interpret"));
+    std::fs::remove_dir_all(&dir).ok();
+}

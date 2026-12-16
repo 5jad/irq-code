@@ -10,9 +10,12 @@
 
 /// `v` if finite, with `-0.0` as `0.0`.
 #[allow(dead_code)]
+#[inline(always)]
 pub fn __rt_f64_fin(v: f64) -> Option<f64> {
     if v.is_finite() {
-        Some(if v == 0.0 { 0.0 } else { v })
+        // Adding `0.0` turns `-0.0` into `0.0` and leaves every other finite
+        // value as it is, without a branch.
+        Some(v + 0.0)
     } else {
         None
     }

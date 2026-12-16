@@ -43,13 +43,30 @@ impl IntKind {
     }
 
     /// `l / r` or `l % r` toward zero, failing like the checked operators.
+    #[inline(always)]
     fn divide(self, l: i128, r: i128, remainder: bool) -> Result<i128, Trap> {
+        // The common case first: a positive divisor and a dividend that fits
+        // an `i64`, which divides much faster than an `i128`.
+        if r > 0 && r <= i64::MAX as i128 && l >= i64::MIN as i128 && l <= i64::MAX as i128 {
+            let (a, b) = (l as i64, r as i64);
+            return Ok(if remainder {
+                (a % b) as i128
+            } else {
+                (a / b) as i128
+            });
+        }
         if r == 0 {
             return Err(Trap::DivisionByZero);
         }
         let (lo, _) = self.bounds();
         if r == -1 && lo < 0 && l == lo {
             return Err(Trap::Overflow);
+        }
+        // Most values fit an `i64`, whose division is much cheaper.
+        if let (Ok(a), Ok(b)) = (i64::try_from(l), i64::try_from(r))
+            && let (Some(q), Some(m)) = (a.checked_div(b), a.checked_rem(b))
+        {
+            return Ok(if remainder { m.into() } else { q.into() });
         }
         let q = l / r;
         Ok(if remainder { l - q * r } else { q })
@@ -81,6 +98,8 @@ pub(crate) enum Compare {
 pub(crate) struct Shape {
     names: Vec<String>,
     order: Vec<usize>,
+    /// For each value given (in source order), the field it fills.
+    fills: Vec<usize>,
 }
 
 /// An operand of a fused operation: a local or an integer constant.
@@ -146,6 +165,8 @@ pub(crate) enum Op {
     LenLocal(u32),
     /// `xs = push(xs, v)` and the others, in place.
     PushInPlace(u32),
+    /// `s = s + a + b`: pops the parts and appends them to the string local.
+    AppendInPlace(u32, u32),
     SetInPlace {
         slot: u32,
         under_try: bool,
@@ -202,6 +223,11 @@ pub(crate) enum Op {
     CompareJump(Compare, Arg, Arg, u32),
     /// Jumps when the bool local is false.
     JumpIfFalseLocal(u32, u32),
+    /// A struct stored straight into a local, reusing the struct already there.
+    MakeStructInto(Box<Shape>, u32),
+    /// Compares a local with a constant (a string, say) without copying
+    /// either; jumps when it is false.
+    CompareConstJump(Compare, u32, Box<Value>, u32),
     /// Integer arithmetic on the value on the stack and an operand.
     IntTop(Arith, IntKind, Arg),
     /// Compares the value on the stack with an operand; jumps when it is false.
@@ -220,6 +246,7 @@ impl Op {
             | Op::ForList { exit: t, .. }
             | Op::CompareJump(_, _, _, t)
             | Op::CompareTopJump(_, _, t)
+            | Op::CompareConstJump(_, _, _, t)
             | Op::JumpIfFalseLocal(_, t) => vec![t],
             Op::Switch(table) => table.iter_mut().map(|(_, _, start)| start).collect(),
             _ => Vec::new(),
@@ -274,6 +301,15 @@ fn fuse(code: Vec<Op>) -> Vec<Op> {
             (Some(l), Some(r), Some(Op::Compare(cmp)), Some(Op::JumpIfFalse(t))) if free(at, 3) => {
                 (Some(Op::CompareJump(*cmp, l, r, *t)), 4)
             }
+            (Some(Arg::Slot(slot)), None, Some(Op::Compare(cmp)), Some(Op::JumpIfFalse(t)))
+                if free(at, 3) && matches!(b, Some(Op::Const(_))) =>
+            {
+                let Some(Op::Const(value)) = b else {
+                    unreachable!("matched above")
+                };
+                let fused = Op::CompareConstJump(*cmp, slot, Box::new(value.clone()), *t);
+                (Some(fused), 4)
+            }
             (Some(r), _, _, _) => match (b, c) {
                 (Some(Op::Compare(cmp)), Some(Op::JumpIfFalse(t))) if free(at, 2) => {
                     (Some(Op::CompareTopJump(*cmp, r, *t)), 3)
@@ -285,7 +321,16 @@ fn fuse(code: Vec<Op>) -> Vec<Op> {
                 },
                 _ => (None, 1),
             },
-            _ => (None, 1),
+            (None, _, _, _) => match (a, b) {
+                (Some(Op::MakeStruct(_)), Some(Op::Store(slot))) if free(at, 1) => {
+                    let slot = *slot;
+                    let Some(Op::MakeStruct(shape)) = ops[at].take() else {
+                        unreachable!("matched above")
+                    };
+                    (Some(Op::MakeStructInto(shape, slot)), 2)
+                }
+                _ => (None, 1),
+            },
         };
         moved[at..at + width].fill(here);
         match fused {
@@ -423,6 +468,14 @@ impl Compiler<'_> {
 
     fn statement(&mut self, stmt: &Statement) -> Compiled<()> {
         match stmt {
+            Statement::Assign { name, value } if appended(name, value).is_some() => {
+                let parts = appended(name, value).expect("checked above");
+                for part in &parts {
+                    self.expr(part)?;
+                }
+                let slot = self.slot(name)?;
+                self.emit(Op::AppendInPlace(slot, parts.len() as u32));
+            }
             Statement::Assign { name, value } if in_place_shape(name, value).is_some() => {
                 let (op, args, under_try) = in_place_shape(name, value).expect("checked above");
                 for arg in &args[1..] {
@@ -762,9 +815,14 @@ impl Compiler<'_> {
                     .ok_or_else(|| Unsupported(format!("field `{f}` not given")))
             })
             .collect::<Compiled<Vec<_>>>()?;
+        let mut fills = vec![0; order.len()];
+        for (field, at) in order.iter().enumerate() {
+            fills[*at] = field;
+        }
         Ok(Shape {
             names: declared.iter().map(|(f, _)| f.clone()).collect(),
             order,
+            fills,
         })
     }
 
@@ -982,9 +1040,24 @@ enum Exit2 {
     End,
 }
 
+#[inline(always)]
+fn compare_ints(c: Compare, l: i128, r: i128) -> bool {
+    match c {
+        Compare::Eq => l == r,
+        Compare::Ne => l != r,
+        Compare::Lt => l < r,
+        Compare::Le => l <= r,
+        Compare::Gt => l > r,
+        Compare::Ge => l >= r,
+    }
+}
+
 /// `l <c> r`, with integers compared directly.
-#[inline]
+#[inline(always)]
 fn compare(c: Compare, l: &Value, r: &Value) -> bool {
+    if let (Value::Int(a), Value::Int(b)) = (l, r) {
+        return compare_ints(c, *a, *b);
+    }
     let o = match (l, r) {
         (Value::Int(a), Value::Int(b)) => a.cmp(b),
         _ => match c {
@@ -1004,11 +1077,33 @@ fn compare(c: Compare, l: &Value, r: &Value) -> bool {
 }
 
 /// Puts `value` in a slot, overwriting an integer without dropping a value.
-#[inline]
+#[inline(always)]
 fn store(slot: &mut Value, value: Value) {
-    match (slot, value) {
-        (Value::Int(old), Value::Int(new)) => *old = new,
-        (slot, value) => *slot = value,
+    discard(std::mem::replace(slot, value));
+}
+
+/// The parts of `name + a + b ...` assigned to the string `name`, in order.
+fn appended<'e>(name: &str, value: &'e Expression) -> Option<Vec<&'e Expression>> {
+    if value.ty != Type::Str {
+        return None;
+    }
+    let mut parts = Vec::new();
+    let mut at = value;
+    while let ExpressionKind::Binary {
+        left,
+        op: BinaryOp::Add,
+        right,
+    } = &at.kind
+    {
+        parts.push(right.as_ref());
+        at = left;
+    }
+    match &at.kind {
+        ExpressionKind::Local(n) if n == name && !parts.is_empty() => {
+            parts.reverse();
+            Some(parts)
+        }
+        _ => None,
     }
 }
 
@@ -1025,20 +1120,66 @@ fn copy(value: &Value) -> Value {
     }
 }
 
-#[inline]
+#[inline(always)]
 fn pop_int(stack: &mut Vec<Value>) -> i128 {
-    match stack.pop() {
-        Some(Value::Int(n)) => n,
-        other => unreachable!("checked: an integer, found {other:?}"),
+    let value = stack.pop().expect("the compiler balances the stack");
+    if let Value::Int(n) = value {
+        // A plain value: nothing to drop.
+        std::mem::forget(value);
+        return n;
+    }
+    unreachable!("checked: an integer, found {value:?}")
+}
+
+#[inline(always)]
+fn pop_dec(stack: &mut Vec<Value>) -> i128 {
+    let value = stack.pop().expect("the compiler balances the stack");
+    if let Value::Dec(n) = value {
+        // A plain value: nothing to drop.
+        std::mem::forget(value);
+        return n;
+    }
+    unreachable!("checked: a dec, found {value:?}")
+}
+
+#[inline(always)]
+fn pop_f64(stack: &mut Vec<Value>) -> f64 {
+    let value = stack.pop().expect("the compiler balances the stack");
+    if let Value::F64(n) = value {
+        // A plain value: nothing to drop.
+        std::mem::forget(value);
+        return f64::from_bits(n);
+    }
+    unreachable!("checked: an f64, found {value:?}")
+}
+
+/// Whether a value owns nothing on the heap, so it can be overwritten or
+/// forgotten without running its destructor.
+#[inline(always)]
+fn plain(value: &Value) -> bool {
+    matches!(
+        value,
+        Value::Int(_) | Value::Dec(_) | Value::F64(_) | Value::Bool(_) | Value::Unit
+    )
+}
+
+/// Drops a value, skipping the destructor call for plain ones.
+#[inline(always)]
+fn discard(value: Value) {
+    if plain(&value) {
+        std::mem::forget(value);
     }
 }
 
-#[inline]
+#[inline(always)]
 fn pop_bool(stack: &mut Vec<Value>) -> bool {
-    match stack.pop() {
-        Some(Value::Bool(b)) => b,
-        other => unreachable!("checked: a bool, found {other:?}"),
+    let value = stack.pop().expect("the compiler balances the stack");
+    if let Value::Bool(n) = value {
+        // A plain value: nothing to drop.
+        std::mem::forget(value);
+        return n;
     }
+    unreachable!("checked: a bool, found {value:?}")
 }
 
 fn pop(stack: &mut Vec<Value>) -> Value {
@@ -1050,7 +1191,7 @@ fn pop_n(stack: &mut Vec<Value>, n: usize) -> Vec<Value> {
     stack.split_off(stack.len() - n)
 }
 
-fn build(shape: &Shape, mut given: Vec<Value>) -> Value {
+fn build(shape: &Shape, given: &mut [Value]) -> Value {
     Value::Struct(
         shape
             .names
@@ -1098,7 +1239,7 @@ impl<'m> Machine<'m, '_> {
     }
 
     /// Integer arithmetic on two operands of the frame at `base`.
-    #[inline]
+    #[inline(always)]
     fn int_args(
         &self,
         op: Arith,
@@ -1177,12 +1318,19 @@ impl<'m> Machine<'m, '_> {
                     self.stack.push(Value::Int(v));
                 }
                 Op::CompareTopJump(c, r, to) => {
-                    let l = pop(&mut self.stack);
-                    let truth = match r {
-                        Arg::Slot(r) => compare(*c, &l, &self.stack[base + *r as usize]),
-                        Arg::Int(r) => compare(*c, &l, &Value::Int(*r)),
+                    let l = self.stack.pop().expect("a value");
+                    let truth = match (&l, r) {
+                        (Value::Int(l), Arg::Int(r)) => compare_ints(*c, *l, *r),
+                        (l, Arg::Slot(r)) => compare(*c, l, &self.stack[base + *r as usize]),
+                        (l, Arg::Int(r)) => compare(*c, l, &Value::Int(*r)),
                     };
+                    discard(l);
                     if !truth {
+                        pc = *to as usize;
+                    }
+                }
+                Op::CompareConstJump(c, slot, value, to) => {
+                    if !compare(*c, &self.stack[base + *slot as usize], value) {
                         pc = *to as usize;
                     }
                 }
@@ -1191,15 +1339,14 @@ impl<'m> Machine<'m, '_> {
                         pc = *to as usize;
                     }
                 }
-                Op::Pop => {
-                    pop(&mut self.stack);
-                }
+                Op::Pop => discard(pop(&mut self.stack)),
                 Op::LoadField(slot, path) => {
                     let mut value = &self.stack[base + *slot as usize];
                     for name in path.iter() {
                         value = field_of(value, name);
                     }
-                    self.stack.push(value.clone());
+                    let value = copy(value);
+                    self.stack.push(value);
                 }
                 Op::Field(name) => {
                     let Value::Struct(fields) = pop(&mut self.stack) else {
@@ -1242,11 +1389,7 @@ impl<'m> Machine<'m, '_> {
                     self.stack.push(Value::Int(v));
                 }
                 Op::Dec(op) => {
-                    let (Value::Dec(b), Value::Dec(a)) =
-                        (pop(&mut self.stack), pop(&mut self.stack))
-                    else {
-                        unreachable!("checked: dec arithmetic on dec values")
-                    };
+                    let (b, a) = (pop_dec(&mut self.stack), pop_dec(&mut self.stack));
                     let v = match op {
                         Arith::Add => dec::__rt_dec_add(a, b),
                         Arith::Sub => dec::__rt_dec_sub(a, b),
@@ -1258,10 +1401,7 @@ impl<'m> Machine<'m, '_> {
                     self.stack.push(Value::Dec(v.ok_or(Trap::Overflow)?));
                 }
                 Op::F64(op) => {
-                    let (b, a) = (
-                        float_of(&pop(&mut self.stack)),
-                        float_of(&pop(&mut self.stack)),
-                    );
+                    let (b, a) = (pop_f64(&mut self.stack), pop_f64(&mut self.stack));
                     let v = match op {
                         Arith::Add => a + b,
                         Arith::Sub => a - b,
@@ -1293,7 +1433,7 @@ impl<'m> Machine<'m, '_> {
                     self.stack.push(Value::Dec(-v));
                 }
                 Op::NegF64 => {
-                    let v = float_of(&pop(&mut self.stack));
+                    let v = pop_f64(&mut self.stack);
                     self.stack.push(Value::F64(f64_value(-v)?));
                 }
                 Op::Not => {
@@ -1429,6 +1569,15 @@ impl<'m> Machine<'m, '_> {
                     };
                     self.stack.push(Value::Int(items.len() as i128));
                 }
+                Op::AppendInPlace(slot, count) => {
+                    let parts = pop_n(&mut self.stack, *count as usize);
+                    let Value::Str(target) = &mut self.stack[base + *slot as usize] else {
+                        unreachable!("checked str")
+                    };
+                    for part in &parts {
+                        target.push_str(string(part));
+                    }
+                }
                 Op::PushInPlace(slot) => {
                     let value = pop(&mut self.stack);
                     let Value::List(items) = &mut self.stack[base + *slot as usize] else {
@@ -1491,13 +1640,38 @@ impl<'m> Machine<'m, '_> {
                     self.stack.push(Value::Opt(Some(Box::new(v))));
                 }
                 Op::MakeStruct(shape) => {
-                    let given = pop_n(&mut self.stack, shape.order.len());
-                    self.stack.push(build(shape, given));
+                    let start = self.stack.len() - shape.order.len();
+                    let value = build(shape, &mut self.stack[start..]);
+                    self.stack.truncate(start);
+                    self.stack.push(value);
+                }
+                Op::MakeStructInto(shape, slot) => {
+                    let at = base + *slot as usize;
+                    // A local has one struct type, so once it holds a struct
+                    // (not the `Unit` of a declaration) it has this shape:
+                    // refill its fields from the values on the stack.
+                    if matches!(&self.stack[at], Value::Struct(_)) {
+                        for field in shape.fills.iter().rev() {
+                            let value = self.stack.pop().expect("a field value");
+                            let Value::Struct(fields) = &mut self.stack[at] else {
+                                unreachable!("checked above")
+                            };
+                            debug_assert_eq!(fields[*field].0, shape.names[*field]);
+                            store(&mut fields[*field].1, value);
+                        }
+                    } else {
+                        let start = self.stack.len() - shape.order.len();
+                        let value = build(shape, &mut self.stack[start..]);
+                        self.stack.truncate(start);
+                        self.stack[at] = value;
+                    }
                 }
                 Op::MakeVariant { variant, shape } => {
                     let payload = shape.as_ref().map(|shape| {
-                        let given = pop_n(&mut self.stack, shape.order.len());
-                        Box::new(build(shape, given))
+                        let start = self.stack.len() - shape.order.len();
+                        let value = build(shape, &mut self.stack[start..]);
+                        self.stack.truncate(start);
+                        Box::new(value)
                     });
                     self.stack.push(Value::Enum {
                         variant: variant.clone(),
@@ -1553,8 +1727,8 @@ impl<'m> Machine<'m, '_> {
                         int(&self.stack[base + *end as usize]),
                     );
                     if i < last {
-                        self.stack[base + *binding as usize] = Value::Int(i);
-                        self.stack[base + *counter as usize] = Value::Int(i + 1);
+                        store(&mut self.stack[base + *binding as usize], Value::Int(i));
+                        store(&mut self.stack[base + *counter as usize], Value::Int(i + 1));
                     } else {
                         pc = *exit as usize;
                     }
@@ -1572,8 +1746,11 @@ impl<'m> Machine<'m, '_> {
                     if i < items.len() {
                         // The hidden copy of the list is never read again.
                         let item = std::mem::replace(&mut items[i], Value::Unit);
-                        self.stack[base + *binding as usize] = item;
-                        self.stack[base + *index as usize] = Value::Int(i as i128 + 1);
+                        store(&mut self.stack[base + *binding as usize], item);
+                        store(
+                            &mut self.stack[base + *index as usize],
+                            Value::Int(i as i128 + 1),
+                        );
                     } else {
                         self.stack[base + *list as usize] = Value::Unit;
                         pc = *exit as usize;

@@ -220,6 +220,7 @@ impl IrqJson for IrqF64 {
     }
 }
 #[allow(dead_code)]
+#[inline(always)]
 fn __rt_f64_ok(v: f64) -> Result<IrqF64, IrqTrap> {
     __rt_f64_fin(v).map(IrqF64).ok_or(IrqTrap::Overflow)
 }
@@ -2134,7 +2135,10 @@ fn emit_binary(
     let l = emit_expr(left)?;
     let r = emit_expr(right)?;
     if left.ty == Type::Str && op == BinaryOp::Add {
-        return Ok(format!("format!(\"{{}}{{}}\", {l}, {r})"));
+        return Ok(format!(
+            "{{ let mut __tmp_s: String = {l}; __tmp_s.push_str({}); __tmp_s }}",
+            emit_str_ref(right, &r)
+        ));
     }
     // `dec` arithmetic: exact, rounded half to even, trapping on overflow.
     if left.ty == Type::Dec {
@@ -2197,7 +2201,11 @@ fn emit_binary(
     }
     if left.ty == Type::Str && matches!(op, BinaryOp::Equal | BinaryOp::NotEqual) {
         let symbol = if op == BinaryOp::Equal { "==" } else { "!=" };
-        return Ok(format!("(&({l}) {symbol} &({r}))"));
+        return Ok(format!(
+            "({} {symbol} {})",
+            emit_str_ref(left, &l),
+            emit_str_ref(right, &r)
+        ));
     }
     let symbol = match op {
         BinaryOp::Equal => "==",
@@ -2321,6 +2329,16 @@ fn emit_closure_intrinsic(
         ),
         _ => return Err(CodegenError(format!("`{name}` is not a closure built-in"))),
     }))
+}
+
+/// A `&str` for a string expression already emitted as `owned`, without copying
+/// a local or allocating a literal.
+fn emit_str_ref(expr: &Expression, owned: &str) -> String {
+    match &expr.kind {
+        ExpressionKind::Local(name) => format!("__irq_{name}.as_str()"),
+        ExpressionKind::String(v) => format!("{v:?}"),
+        _ => format!("({owned}).as_str()"),
+    }
 }
 
 fn emit_borrow(expr: &Expression) -> Result<String, CodegenError> {
@@ -2716,6 +2734,33 @@ fn emit_intrinsic(name: &str, args: &[Expression], ty: &Type) -> Result<String, 
 /// `m = remove(m, k)` update the local in place instead of copying it.
 fn emit_in_place_update(name: &str, value: &Expression) -> Result<Option<String>, CodegenError> {
     let is_self = |e: &Expression| matches!(&e.kind, ExpressionKind::Local(n) if n == name);
+    // `s = s + a + b`: append in place. The parts are evaluated first, so one
+    // that reads `s` sees its old value.
+    if value.ty == Type::Str {
+        let mut parts = Vec::new();
+        let mut at = value;
+        while let ExpressionKind::Binary {
+            left,
+            op: BinaryOp::Add,
+            right,
+        } = &at.kind
+        {
+            parts.push(right.as_ref());
+            at = left;
+        }
+        if !parts.is_empty() && is_self(at) {
+            parts.reverse();
+            let mut code = String::from("{ ");
+            for (i, part) in parts.iter().enumerate() {
+                write!(code, "let __tmp_p{i}: String = {}; ", emit_expr(part)?).unwrap();
+            }
+            for i in 0..parts.len() {
+                write!(code, "__irq_{name}.push_str(&__tmp_p{i}); ").unwrap();
+            }
+            code.push('}');
+            return Ok(Some(code));
+        }
+    }
     match &value.kind {
         ExpressionKind::Intrinsic { name: op, args, .. } if op == "put" && is_self(&args[0]) => {
             Ok(Some(format!(
