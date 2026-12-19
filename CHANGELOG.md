@@ -5,6 +5,14 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **`irq verify` proves loops.** `while` loops and `for i in range(a, b)` loops (with
+  `break` and `continue`) are verified with invariants it infers itself, so no annotations
+  are needed: comparisons between the variables a loop changes, their values before it,
+  `0` and the loop's position, kept when Z3 proves them inductive. A counterexample through
+  a loop or a call is now checked by running the function on it, so `refuted` always means
+  the run really breaks a contract; otherwise the verdict is `unknown`
+  ([guide](docs/guide.md#18-static-verification-with-irq-verify)).
+
 - **A faster interpreter.** `irq interpret`, `irq test`, `irq web dev`/`test` and an
   interpreted `irq web serve` now compile each function to bytecode on its first call
   and run that: in `bench/interp/cpu.irq` it is 4 to 9 times faster than before, and

@@ -863,7 +863,31 @@ fn interpret(module: &irq_hir::Module, function: &str, args: &[String]) -> ExitC
 /// object. Exit code 1 when a contract is refuted.
 fn verify_contracts(module: &irq_hir::Module) -> ExitCode {
     let solver = irq_verify::Solver::discover();
-    let reports = irq_verify::verify(module, &solver);
+    // A counterexample through a loop or a call is reported only when running
+    // the function on it really breaks a contract.
+    let confirm = |name: &str, inputs: &[(String, String)]| {
+        let Some(function) = module.functions.iter().find(|f| f.name == name) else {
+            return false;
+        };
+        let mut args = Vec::new();
+        for (parameter, ty) in &function.parameters {
+            let Some((_, text)) = inputs.iter().find(|(n, _)| n == parameter) else {
+                return false;
+            };
+            args.push(match ty {
+                irq_hir::Type::Bool => irq_interp::Value::Bool(text == "true"),
+                _ => match text.parse::<i128>() {
+                    Ok(n) => irq_interp::Value::Int(n),
+                    Err(_) => return false,
+                },
+            });
+        }
+        matches!(
+            irq_interp::call(module, name, args, 10_000_000),
+            irq_interp::Outcome::Trap(irq_interp::Trap::ContractViolation)
+        )
+    };
+    let reports = irq_verify::verify_with(module, &solver, &confirm);
     let mut refuted = false;
     let functions: Vec<String> = reports
         .iter()

@@ -84,8 +84,8 @@ fn weak_callee_contracts_give_unknown_not_refuted() {
 fn unsupported_code_is_unknown_with_a_reason() {
     for (body, reason) in [
         (
-            "    let mut i: u32 = 0\n    while i < 3:\n      i = i + 1\n    return 1\n",
-            "loop",
+            "    let xs: list<u32> = [1, 2]\n    for x in xs:\n      let y: u32 = x\n    return 1\n",
+            "list",
         ),
         ("    let s: str = \"a\"\n    return 1\n", "str"),
         ("    let xs: list<u32> = [1]\n    return 1\n", "list"),
@@ -99,4 +99,127 @@ fn unsupported_code_is_unknown_with_a_reason() {
             "{v:?}"
         );
     }
+}
+
+#[test]
+fn loops_are_verified_with_inferred_invariants() {
+    let source = "mod m
+fn evens(n: u64) -> u64
+  ensures: result <= n
+  body:
+    let mut count: u64 = 0
+    for i in range(0, n):
+      if i % 2 == 0:
+        count = count + 1
+    return count
+fn down(n: i32) -> i32
+  requires: n >= 0
+  ensures: result == 0
+  body:
+    let mut x: i32 = n
+    while x > 0:
+      x = x - 1
+    return x
+fn first_over(limit: i64) -> i64
+  requires: limit >= 0
+  ensures: result > limit
+  body:
+    let mut x: i64 = 0
+    while true:
+      x = x + 7
+      if x > limit:
+        break
+    return x
+fn skips(n: u32) -> u32
+  ensures: result <= n
+  body:
+    let mut kept: u32 = 0
+    for i in range(0, n):
+      if i == 3:
+        continue
+      kept = kept + 1
+    return kept
+fn nested(n: u32) -> u32
+  requires: n <= 100
+  ensures: result >= 0
+  body:
+    let mut total: u32 = 0
+    for i in range(0, n):
+      for j in range(0, i):
+        total = total + 1
+    return total
+";
+    let Some(all) = verdicts(source) else { return };
+    for (name, verdict) in all {
+        assert_eq!(verdict, Verdict::Proven, "{name}");
+    }
+}
+
+#[test]
+fn a_wrong_loop_is_never_proven_and_a_weak_invariant_is_not_refuted() {
+    // `count` reaches `n`, so `result < n` is false. Without a way to run the
+    // function, a counterexample through a loop is only a candidate: unknown.
+    let wrong = "mod m
+fn f(n: u64) -> u64
+  requires: n >= 1
+  ensures: result < n
+  body:
+    let mut count: u64 = 0
+    for i in range(0, n):
+      count = count + 1
+    return count
+";
+    let Some(v) = verdict_of(wrong, "f") else {
+        return;
+    };
+    assert!(
+        matches!(&v, Verdict::Unknown(r) if r.contains("invariants")),
+        "{v:?}"
+    );
+    // Correct, but beyond the inferred invariants: also unknown, never refuted.
+    let square = "mod m
+fn f(n: i64) -> i64
+  requires: n >= 0 and n <= 1000
+  ensures: result == n * n
+  body:
+    let mut sum: i64 = 0
+    for i in range(0, n):
+      sum = sum + 2 * i + 1
+    return sum
+";
+    let Some(v) = verdict_of(square, "f") else {
+        return;
+    };
+    assert!(matches!(&v, Verdict::Unknown(_)), "{v:?}");
+}
+
+#[test]
+fn a_loop_counterexample_is_refuted_when_running_it_fails() {
+    let wrong = "mod m
+fn f(n: u64) -> u64
+  requires: n >= 1
+  ensures: result < n
+  body:
+    let mut count: u64 = 0
+    for i in range(0, n):
+      count = count + 1
+    return count
+";
+    let solver = Solver::discover();
+    if !solver.available() {
+        return;
+    }
+    let ast = irq_parser::parse(wrong).unwrap();
+    irq_check::check(&ast).unwrap();
+    let hir = irq_hir::lower(&ast).unwrap();
+    let reports = irq_verify::verify_with(&hir, &solver, &|name, inputs| {
+        assert_eq!(name, "f");
+        assert_eq!(inputs.len(), 1);
+        true
+    });
+    assert!(
+        matches!(reports[0].verdict, Verdict::Refuted { .. }),
+        "{:?}",
+        reports[0].verdict
+    );
 }

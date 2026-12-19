@@ -43,3 +43,23 @@ pub fn span_of_clamp(x: i64) -> i64
   ensures: result >= 0 and result <= 10
   body:
     return width(0, clamp(x, 0, 10))
+
+# Loops need no annotations: `irq verify` infers that `count` never passes the
+# loop's position, so it never passes `n`.
+pub fn count_evens(n: u64) -> u64
+  ensures: result <= n
+  body:
+    let mut count: u64 = 0
+    for i in range(0, n):
+      if i % 2 == 0:
+        count = count + 1
+    return count
+
+pub fn count_down(n: i32) -> i32
+  requires: n >= 0
+  ensures: result == 0
+  body:
+    let mut x: i32 = n
+    while x > 0:
+      x = x - 1
+    return x

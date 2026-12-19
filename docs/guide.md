@@ -1797,7 +1797,7 @@ inputs**, before the program runs. For each function it reports one verdict:
 | --- | --- |
 | `proven` | the contracts hold for every input that satisfies `requires` |
 | `refuted` | a counterexample exists; it is printed and really fails when run |
-| `unknown` | not decided, with a `reason` (for example a loop, or no solver installed) |
+| `unknown` | not decided, with a `reason` (for example a list, or no solver installed) |
 | `no_contracts` | nothing to prove |
 
 ```irq
@@ -1833,8 +1833,19 @@ What it means precisely:
 - **Modular:** a call is replaced by what the callee's contracts say (`requires` is checked at
   the call, `ensures` is assumed after it). Callees with weak contracts lead to `unknown`
   rather than a false `refuted`.
-- **Supported code:** integer and `bool` code without loops. Code with loops, lists, strings
-  or files gets `unknown` with the reason.
+- **Supported code:** integer and `bool` code, including `while` loops and
+  `for i in range(a, b)` loops with `break` and `continue`. Code with lists, strings or
+  files gets `unknown` with the reason.
+- **Loops need no annotations.** `irq verify` infers their invariants: it compares each
+  variable the loop changes with `0`, with the values variables had before the loop, with
+  the other variables the loop changes and with the loop's position, and keeps the
+  comparisons the solver proves hold on entry and after every way around the body. A
+  contract that needs more than that is `unknown`, for example
+  `ensures: result == n * n` for a loop adding odd numbers.
+- **A counterexample is always real.** One found through a loop or a call might come from
+  the inferred invariants or the callee's contract saying less than the code does, so
+  `irq verify` runs the function on it in the interpreter: it is `refuted` only when that
+  run breaks a contract, and `unknown` otherwise.
 - Exit code: `0` when nothing is refuted, `1` when something is.
 
 ---

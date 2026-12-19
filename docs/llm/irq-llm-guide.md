@@ -332,8 +332,8 @@ fn parse_digit(code: u32) -> u32 | err(NotADigit)
 ## Contracts
 `requires` is checked when the function is called and `ensures` when it returns
 successfully (`result` is the returned value). A violation is a runtime trap. Contracts
-see only parameters and `result`. `irq verify` can also prove them for loop-free integer and
-bool code; a caller only knows what a callee's `ensures` promises, so state results exactly
+see only parameters and `result`. `irq verify` can also prove them for integer and bool code,
+including `while` and `range` loops (their invariants are inferred); a caller only knows what a callee's `ensures` promises, so state results exactly
 (`ensures: result == high - low`) when callers rely on them.
 
 ## Text, order and numbers
