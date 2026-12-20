@@ -39,6 +39,7 @@ fn total(t: Tree<i64>) -> i64
 
 # A tree of `width` levels below the root, each node holding its depth.
 fn grow(depth: i64, width: i64) -> Tree<i64>
+  requires: depth >= 0 and depth <= width and width <= 5
   body:
     if depth >= width:
       return Leaf
