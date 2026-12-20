@@ -23,7 +23,7 @@ mod <name>
 ## Types
 `i32` `i64` `u32` `u64` `bool` `str` `()`, your structs and enums, `list<T>` where T is any of
 those except `()` (lists may nest: `list<list<i64>>`), `map<K, V>` and `opt<T>` (below).
-Also `dec` (money) and `f64` (measurements; below). No references or null. Generic functions and generic structs exist (below).
+Also `dec` (money) and `f64` (measurements; below). No references or null. Generic functions, structs and enums exist (below).
 - Integer literals take the type their context expects. Two operands must have the same type.
 - Convert integers explicitly with `to_i32(x)`, `to_i64(x)`, `to_u32(x)`, `to_u64(x)`.
   Lossless conversions (`u32`->`u64`, `i32`->`i64`, `u32`->`i64`) are plain calls. Every other
@@ -230,6 +230,9 @@ let c: u64 = count_of(names, "Ada")    # names: list<str>, so T = str
   error. `Page(items: orders, number: 0)` finds `T` from the fields; with `items: []` it
   needs a typed context (`let p: Page<str> = Page(items: [], number: 0)`). `p.items` is a
   `list<Order>`. Not a database row.
+- Generic enums: `enum Tree<T>` with variants `Leaf` and `Node(value: T, children:
+  list<Tree<T>>)`; name it `Tree<i64>`. A variant finds `T` from its fields or from the
+  expected type (`let t: Tree<i64> = Leaf`, a return type, a list, `t == Leaf`).
 - New types: `type Email = str` (base: an integer type, `bool`, `str`, `dec` or `f64`), with an
   optional next line `  check: <bool expression on value>`. It never mixes with its base:
   build one with `Email(text)` (with a `check:` it returns `Email | err(InvalidValue)`, so

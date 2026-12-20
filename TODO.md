@@ -92,7 +92,7 @@
 - [x] برامج سطر الأوامر: قدرات `Stdout`/`Stderr`/`Stdin`/`Env`/`Clock`، والآثار قوائم موارد، و`main`، و`irq build --bin` (W1، [`docs/spec.md` §17](docs/spec.md)).
 - [x] دوال عامة `fn first<T>(xs: list<T>) -> opt<T>`: الجسم يُفحص مرة، والاستدعاء يقرر `T` من المعاملات ثم من النوع المتوقع، وتعمل عبر الوحدات ([`docs/spec.md` §18](docs/spec.md)). الـbackend يولّد Rust generics، و`examples/generics.irq` ضمن الاختبار التفاضلي.
 - [x] structs عامة (`struct Page<T>`)، وقيود `Ordered` و`Number` ([`docs/spec.md` §18](docs/spec.md)).
-- [ ] enums عامة (`enum Tree<T>`).
+- [x] enums عامة (`enum Tree<T>`): الـvariant يقرر `T` من حقوله أو من النوع المتوقع، بالمفسّر والـbackend والـOpenAPI ([`docs/spec.md` §18](docs/spec.md)).
 - [ ] `Result<T,E>` كنوع محلي، إذا أثبت الـbenchmark الحاجة إليه.
 
 ## المرحلة G — الوحدات والمشاريع

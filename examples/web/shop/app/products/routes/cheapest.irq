@@ -1,0 +1,10 @@
+use shared
+
+pub struct Query
+  max_price: opt<u64>
+
+# The first product within the price limit, or why there is none.
+pub fn get(query: Query) -> shared.Pick<Product>
+  auth: none
+  body:
+    return shared.first_of(cheaper_than(query.max_price))

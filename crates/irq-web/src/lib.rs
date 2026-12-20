@@ -2002,6 +2002,7 @@ fn build_feature(
     if !errors.is_empty() {
         merged.enums.push(EnumDef {
             name: "Error".into(),
+            type_params: Vec::new(),
             public: true,
             line: 0,
             variants: errors

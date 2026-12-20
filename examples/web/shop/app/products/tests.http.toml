@@ -29,3 +29,14 @@ expect = { status = 200, body = { items = [{ name = "tea" }, { name = "cake" }],
 name = "the last page says there is no more"
 request = { method = "GET", path = "/products/pages?number=1" }
 expect = { status = 200, body = { items = [{ name = "coffee" }], number = 1, more = false } }
+
+[[case]]
+name = "a generic enum answers with the variant it holds"
+request = { method = "GET", path = "/products/cheapest?max_price=5" }
+expect = { status = 200, body = { Picked = { item = { name = "tea" } } } }
+
+[[case]]
+name = "or with the variant that says why not"
+request = { method = "GET", path = "/products/cheapest?max_price=1" }
+expect = { status = 200, body = { Nothing = { reason = "no match" } } }
+

@@ -406,7 +406,9 @@ fn qualified(ty: &Type, module: &str) -> Type {
         Type::Struct(n, args) => {
             Type::Struct(name(n), args.iter().map(|a| qualified(a, module)).collect())
         }
-        Type::Enum(n) => Type::Enum(name(n)),
+        Type::Enum(n, args) => {
+            Type::Enum(name(n), args.iter().map(|a| qualified(a, module)).collect())
+        }
         Type::Newtype(n, base) => Type::Newtype(name(n), base.clone()),
         Type::List(inner) => Type::List(Box::new(qualified(inner, module))),
         Type::Opt(inner) => Type::Opt(Box::new(qualified(inner, module))),
@@ -516,10 +518,21 @@ fn from_json(json: &Json, ty: &Type, scope: &Scope, crumbs: &mut Vec<String>) ->
             let (scope, local) = scope.of(name)?;
             let scope = &scope;
             let fields = fields_of(local, scope.module)?;
-            let fields = match scope.module.structs.iter().find(|s| s.name == local) {
-                Some(def) if !def.type_params.is_empty() => {
-                    let bindings: Vec<(String, Type)> =
-                        def.type_params.iter().cloned().zip(args).collect();
+            // A generic struct, or the payload of a generic enum's variant (`Tree::Node`).
+            let params = match scope.module.structs.iter().find(|s| s.name == local) {
+                Some(def) => Some(&def.type_params),
+                None => local.split_once("::").and_then(|(owner_enum, _)| {
+                    scope
+                        .module
+                        .enums
+                        .iter()
+                        .find(|e| e.name == owner_enum)
+                        .map(|e| &e.type_params)
+                }),
+            };
+            let fields = match params {
+                Some(params) if !params.is_empty() => {
+                    let bindings: Vec<(String, Type)> = params.iter().cloned().zip(args).collect();
                     fields
                         .into_iter()
                         .map(|(f, t)| (f, t.substitute(&bindings)))
@@ -550,7 +563,16 @@ fn from_json(json: &Json, ty: &Type, scope: &Scope, crumbs: &mut Vec<String>) ->
                 .collect::<Option<Vec<_>>>()?;
             Some(Value::Struct(values))
         }
-        (Type::Enum(name), json) => {
+        (Type::Enum(name, args), json) => {
+            // Type arguments are written in the caller's module; the payload is
+            // decoded in the enum's, so name them from here first.
+            let args: Vec<Type> = if name.contains('.') {
+                args.iter()
+                    .map(|a| qualified(a, &scope.module.name))
+                    .collect()
+            } else {
+                args.clone()
+            };
             let (scope, local) = scope.of(name)?;
             let scope = &scope;
             let def = scope.module.enums.iter().find(|e| e.name == local)?;
@@ -570,7 +592,7 @@ fn from_json(json: &Json, ty: &Type, scope: &Scope, crumbs: &mut Vec<String>) ->
                         .find(|(v, fields)| v == variant && fields.is_some())?;
                     let Some(payload) = from_json(
                         inner,
-                        &Type::Struct(irq_ast::payload_type(local, variant), Vec::new()),
+                        &Type::Struct(irq_ast::payload_type(local, variant), args),
                         scope,
                         crumbs,
                     ) else {

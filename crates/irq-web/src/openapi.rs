@@ -59,7 +59,7 @@ impl<'m> Schemas<'m> {
                 self.of(module, value)
             ),
             Type::Newtype(_, base) => self.of(module, base),
-            Type::Struct(name, args) if !args.is_empty() => {
+            Type::Struct(name, args) | Type::Enum(name, args) if !args.is_empty() => {
                 match self.generic_component(module, name, args) {
                     Some(component) => {
                         format!("{{\"$ref\":\"#/components/schemas/{component}\"}}")
@@ -67,7 +67,7 @@ impl<'m> Schemas<'m> {
                     None => "{}".into(),
                 }
             }
-            Type::Struct(name, _) | Type::Enum(name) => match self.component(module, name) {
+            Type::Struct(name, _) | Type::Enum(name, _) => match self.component(module, name) {
                 Some(component) => format!("{{\"$ref\":\"#/components/schemas/{component}\"}}"),
                 None => "{}".into(),
             },
@@ -84,7 +84,6 @@ impl<'m> Schemas<'m> {
         args: &[Type],
     ) -> Option<String> {
         let (owner, local) = owner(self.modules, module, name)?;
-        let def = owner.structs.iter().find(|s| s.name == local)?;
         // The arguments are written in `module`; name them from there.
         let args: Vec<Type> = args
             .iter()
@@ -95,13 +94,31 @@ impl<'m> Schemas<'m> {
         if self.done.contains_key(&component) || !self.pending.insert(component.clone()) {
             return Some(component);
         }
-        let bindings: Vec<(String, Type)> = def.type_params.iter().cloned().zip(args).collect();
-        let fields: Vec<(String, Type)> = def
-            .fields
-            .iter()
-            .map(|(f, t)| (f.clone(), t.substitute(&bindings)))
-            .collect();
-        let schema = self.object(owner, &fields);
+        let substituted = |params: &[String], fields: &[(String, Type)]| -> Vec<(String, Type)> {
+            let bindings: Vec<(String, Type)> =
+                params.iter().cloned().zip(args.iter().cloned()).collect();
+            fields
+                .iter()
+                .map(|(f, t)| (f.clone(), t.substitute(&bindings)))
+                .collect()
+        };
+        let schema = if let Some(def) = owner.structs.iter().find(|s| s.name == local) {
+            let fields = substituted(&def.type_params, &def.fields);
+            self.object(owner, &fields)
+        } else {
+            let def = owner.enums.iter().find(|e| e.name == local)?;
+            let variants: Vec<(String, Option<irq_hir::Fields>)> = def
+                .variants
+                .iter()
+                .map(|(v, fields)| {
+                    (
+                        v.clone(),
+                        fields.as_ref().map(|f| substituted(&def.type_params, f)),
+                    )
+                })
+                .collect();
+            self.variants(owner, &variants)
+        };
         self.pending.remove(&component);
         self.done.insert(component.clone(), schema);
         Some(component)
@@ -117,37 +134,46 @@ impl<'m> Schemas<'m> {
         let schema = if let Some(def) = owner.structs.iter().find(|s| s.name == local) {
             self.object(owner, &def.fields)
         } else if let Some(def) = owner.enums.iter().find(|e| e.name == local) {
-            let units: Vec<String> = def
-                .variants
-                .iter()
-                .filter(|(_, f)| f.is_none())
-                .map(|(v, _)| s(v))
-                .collect();
-            let mut options = Vec::new();
-            if !units.is_empty() {
-                options.push(format!("{{\"type\":\"string\",\"enum\":{}}}", list(units)));
-            }
-            for (variant, fields) in &def.variants {
-                if let Some(fields) = fields {
-                    options.push(format!(
-                        "{{\"type\":\"object\",\"properties\":{{{}:{}}},\"required\":[{}],\"additionalProperties\":false}}",
-                        s(variant),
-                        self.object(owner, fields),
-                        s(variant)
-                    ));
-                }
-            }
-            if options.len() == 1 {
-                options.remove(0)
-            } else {
-                format!("{{\"oneOf\":{}}}", list(options))
-            }
+            self.variants(owner, &def.variants)
         } else {
             return None;
         };
         self.pending.remove(&component);
         self.done.insert(component.clone(), schema);
         Some(component)
+    }
+
+    /// An enum as IRQ encodes it: `"V"` for a variant without fields, `{"V": {...}}`
+    /// for one with fields.
+    fn variants(
+        &mut self,
+        owner: &'m Module,
+        variants: &[(String, Option<irq_hir::Fields>)],
+    ) -> String {
+        let units: Vec<String> = variants
+            .iter()
+            .filter(|(_, f)| f.is_none())
+            .map(|(v, _)| s(v))
+            .collect();
+        let mut options = Vec::new();
+        if !units.is_empty() {
+            options.push(format!("{{\"type\":\"string\",\"enum\":{}}}", list(units)));
+        }
+        for (variant, fields) in variants {
+            if let Some(fields) = fields {
+                options.push(format!(
+                    "{{\"type\":\"object\",\"properties\":{{{}:{}}},\"required\":[{}],\"additionalProperties\":false}}",
+                    s(variant),
+                    self.object(owner, fields),
+                    s(variant)
+                ));
+            }
+        }
+        if options.len() == 1 {
+            options.remove(0)
+        } else {
+            format!("{{\"oneOf\":{}}}", list(options))
+        }
     }
 
     /// A struct as IRQ encodes it: every field, `opt` ones optional, no others.
@@ -184,7 +210,10 @@ fn qualified(ty: &Type, module: &str, qualify: bool) -> Type {
             name(n),
             args.iter().map(|a| qualified(a, module, qualify)).collect(),
         ),
-        Type::Enum(n) => Type::Enum(name(n)),
+        Type::Enum(n, args) => Type::Enum(
+            name(n),
+            args.iter().map(|a| qualified(a, module, qualify)).collect(),
+        ),
         Type::List(inner) => Type::List(Box::new(qualified(inner, module, qualify))),
         Type::Opt(inner) => Type::Opt(Box::new(qualified(inner, module, qualify))),
         Type::Map(k, v) => Type::Map(
@@ -213,7 +242,14 @@ fn spelled(ty: &Type, owner: &str) -> String {
             }
             out
         }
-        Type::Enum(n) => local(n),
+        Type::Enum(n, args) => {
+            let mut out = local(n);
+            for a in args {
+                out.push('_');
+                out.push_str(&spelled(a, owner));
+            }
+            out
+        }
         Type::List(inner) => format!("list_{}", spelled(inner, owner)),
         Type::Opt(inner) => format!("opt_{}", spelled(inner, owner)),
         Type::Map(k, v) => format!("map_{}_{}", spelled(k, owner), spelled(v, owner)),

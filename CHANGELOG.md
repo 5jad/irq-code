@@ -5,6 +5,13 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **Generic enums.** `enum Tree<T>` and `pub enum Either<A, B>` take type parameters like
+  structs, and are named with their types (`Tree<i64>`). A variant finds `T` from its
+  fields or from the expected type (`let t: Tree<i64> = Leaf`, a return type, a list,
+  `t == Leaf`); a `match` arm's fields have the argument in place of `T`. JSON,
+  `decode_json`, modules, both backends and OpenAPI (`Tree_i64`) support them
+  ([guide](docs/guide.md#generic-enums-enum-treet), `examples/generic_enums.irq`).
+
 - **Breaking: more reserved words.** `as`, `continue`, `dec`, `f64`, `in`, `parallel`,
   `pass` and `type` can no longer be names of variables, parameters, functions or types
   (field names may still be anything). The list now lives in one place,

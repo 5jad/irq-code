@@ -732,17 +732,14 @@ impl __RtJsonParser {
 
 "#;
 
-/// `IrqJson` for a struct (also a variant payload): an object with every field,
-/// in declaration order; decoding rejects unknown fields and needs every non-`opt` one.
-fn emit_struct_json(path: &str, fields: &[(String, Type)], out: &mut String) {
-    emit_generic_struct_json(path, &[], fields, out);
-}
-
 /// `emit_struct_json` for a struct with type parameters (`Page<T>`).
+/// `phantom`: the struct is the payload of a generic enum's variant, whose
+/// `__irq_phantom` field holds the type parameters its own fields may not use.
 fn emit_generic_struct_json(
     path: &str,
     params: &[String],
     fields: &[(String, Type)],
+    phantom: bool,
     out: &mut String,
 ) {
     let (generics, path) = if params.is_empty() {
@@ -768,10 +765,13 @@ fn emit_generic_struct_json(
     }
     encode.push_str(" out.push('}');");
     let names: Vec<String> = fields.iter().map(|(n, _)| format!("\"{n}\"")).collect();
-    let decoded: Vec<String> = fields
+    let mut decoded: Vec<String> = fields
         .iter()
         .map(|(n, _)| format!("__irq_{n}: __rt_json_field(entries, \"{n}\")?"))
         .collect();
+    if phantom {
+        decoded.push("__irq_phantom: ::std::marker::PhantomData".into());
+    }
     writeln!(
         out,
         "impl{generics} IrqJson for {path} {{\n    fn irq_json(&self, out: &mut String) {{ {encode} }}\n    fn irq_from_json(v: &IrqJsonValue) -> Option<Self> {{\n        let IrqJsonValue::Obj(entries) = v else {{ return None }};\n        if let Some((k, _)) = entries.iter().find(|(k, _)| !matches!(k.as_str(), {})) {{ __rt_json_crumb(format!(\".{{}}\", k)); return None; }}\n        Some(Self {{ {} }})\n    }}\n}}\n",
@@ -810,9 +810,24 @@ fn emit_newtype(def: &irq_hir::NewtypeDef, db: bool, out: &mut String) {
     }
 }
 
+/// `(<IrqParamT: bound>, <IrqParamT>)` for the type parameters of a generic struct
+/// or enum; two empty strings for a plain one.
+fn generics_of(params: &[String], bound: &str) -> (String, String) {
+    if params.is_empty() {
+        return (String::new(), String::new());
+    }
+    let names: Vec<String> = params.iter().map(|p| format!("IrqParam{p}")).collect();
+    let bounded: Vec<String> = names.iter().map(|n| format!("{n}: {bound}")).collect();
+    (
+        format!("<{}>", bounded.join(", ")),
+        format!("<{}>", names.join(", ")),
+    )
+}
+
 /// `IrqJson` for an enum: `"V"` for a variant without fields, `{"V":{...}}` otherwise.
 fn emit_enum_json(def: &irq_hir::EnumDef, out: &mut String) {
-    let path = enum_path(&def.name);
+    let (generics, args) = generics_of(&def.type_params, "IrqJson");
+    let path = format!("{}{args}", enum_path(&def.name));
     let mut encode = Vec::new();
     let mut unit = Vec::new();
     let mut payload = Vec::new();
@@ -825,7 +840,10 @@ fn emit_enum_json(def: &irq_hir::EnumDef, out: &mut String) {
                 unit.push(format!("\"{variant}\" => Some(Self::__irqv_{variant})"));
             }
             Some(_) => {
-                let ty = struct_path(&irq_ast::payload_type(&def.name, variant));
+                let ty = format!(
+                    "{}{args}",
+                    struct_path(&irq_ast::payload_type(&def.name, variant))
+                );
                 encode.push(format!(
                     "Self::__irqv_{variant}(p) => {{ out.push('{{'); __rt_json_str(\"{variant}\", out); out.push(':'); p.irq_json(out); out.push('}}'); }}"
                 ));
@@ -839,7 +857,7 @@ fn emit_enum_json(def: &irq_hir::EnumDef, out: &mut String) {
     payload.push("_ => None".into());
     writeln!(
         out,
-        "impl IrqJson for {path} {{\n    fn irq_json(&self, out: &mut String) {{ match self {{ {} }} }}\n    fn irq_from_json(v: &IrqJsonValue) -> Option<Self> {{\n        match v {{\n            IrqJsonValue::Str(s) => match s.as_str() {{ {} }},\n            IrqJsonValue::Obj(entries) if entries.len() == 1 => {{ let (k, inner) = &entries[0]; let _ = inner; match k.as_str() {{ {} }} }}\n            _ => None,\n        }}\n    }}\n}}\n",
+        "impl{generics} IrqJson for {path} {{\n    fn irq_json(&self, out: &mut String) {{ match self {{ {} }} }}\n    fn irq_from_json(v: &IrqJsonValue) -> Option<Self> {{\n        match v {{\n            IrqJsonValue::Str(s) => match s.as_str() {{ {} }},\n            IrqJsonValue::Obj(entries) if entries.len() == 1 => {{ let (k, inner) = &entries[0]; let _ = inner; match k.as_str() {{ {} }} }}\n            _ => None,\n        }}\n    }}\n}}\n",
         encode.join(", "),
         unit.join(", "),
         payload.join(", ")
@@ -1128,7 +1146,13 @@ fn emit_items(module: &Module, db: &DbIds, out: &mut String) -> Result<(), Codeg
             fields.join(", ")
         )
         .unwrap();
-        emit_generic_struct_json(&struct_path(&def.name), &def.type_params, &def.fields, out);
+        emit_generic_struct_json(
+            &struct_path(&def.name),
+            &def.type_params,
+            &def.fields,
+            false,
+            out,
+        );
         if let Some(ids) = db
             && def.type_params.is_empty()
         {
@@ -1137,30 +1161,51 @@ fn emit_items(module: &Module, db: &DbIds, out: &mut String) -> Result<(), Codeg
     }
     for def in &module.enums {
         let mut variants = Vec::new();
+        let (_, args) = generics_of(&def.type_params, "");
         for (variant, fields) in &def.variants {
             match fields {
                 None => variants.push(format!("__irqv_{variant}")),
                 Some(fields) => {
                     let payload = irq_ast::payload_type(&def.name, variant);
-                    let rust_fields: Vec<String> = fields
+                    let mut rust_fields: Vec<String> = fields
                         .iter()
                         .map(|(name, ty)| format!("pub __irq_{name}: {}", rust_type(ty)))
                         .collect();
+                    // Every type parameter, also those no field of this variant uses
+                    // (`B` of `Left(value: A)`), so the payload is `Either__Left<A, B>`.
+                    let phantom = !def.type_params.is_empty();
+                    if phantom {
+                        let names: Vec<String> = def
+                            .type_params
+                            .iter()
+                            .map(|p| format!("IrqParam{p}"))
+                            .collect();
+                        rust_fields.push(format!(
+                            "pub __irq_phantom: ::std::marker::PhantomData<({},)>",
+                            names.join(", ")
+                        ));
+                    }
                     writeln!(
                         out,
-                        "#[derive(Debug, Clone, PartialEq, Eq)]\n#[allow(non_camel_case_types)]\npub struct {} {{ {} }}\n",
+                        "#[derive(Debug, Clone, PartialEq, Eq)]\n#[allow(non_camel_case_types)]\npub struct {}{args} {{ {} }}\n",
                         struct_path(&payload),
                         rust_fields.join(", ")
                     )
                     .unwrap();
-                    emit_struct_json(&struct_path(&payload), fields, out);
-                    variants.push(format!("__irqv_{variant}({})", struct_path(&payload)));
+                    emit_generic_struct_json(
+                        &struct_path(&payload),
+                        &def.type_params,
+                        fields,
+                        phantom,
+                        out,
+                    );
+                    variants.push(format!("__irqv_{variant}({}{args})", struct_path(&payload)));
                 }
             }
         }
         writeln!(
             out,
-            "#[derive(Debug, Clone, PartialEq, Eq)]\n#[allow(non_camel_case_types)]\npub enum {} {{ {} }}\n",
+            "#[derive(Debug, Clone, PartialEq, Eq)]\n#[allow(non_camel_case_types)]\npub enum {}{args} {{ {} }}\n",
             enum_path(&def.name),
             variants.join(", ")
         )
@@ -1351,6 +1396,7 @@ fn runner(
         // Enums: a variant without fields is `"Name"`, one with fields `{"Name":{...}}`.
         for def in &module.enums {
             let mut arms = Vec::new();
+            let (generics, args) = generics_of(&def.type_params, "__RtJson");
             for (variant, fields) in &def.variants {
                 let Some(fields) = fields else {
                     arms.push(format!(
@@ -1373,7 +1419,7 @@ fn runner(
                     .collect();
                 writeln!(
                     out,
-                    "impl __RtJson for {payload} {{ fn json(&self) -> String {{ format!(\"{{{{{{}}}}}}\", [{}].join(\",\")) }} }}",
+                    "impl{generics} __RtJson for {payload}{args} {{ fn json(&self) -> String {{ format!(\"{{{{{{}}}}}}\", [{}].join(\",\")) }} }}",
                     parts.join(", ")
                 )
                 .unwrap();
@@ -1384,7 +1430,7 @@ fn runner(
             }
             writeln!(
                 out,
-                "impl __RtJson for {path}{} {{ fn json(&self) -> String {{ match self {{ {} }} }} }}",
+                "impl{generics} __RtJson for {path}{}{args} {{ fn json(&self) -> String {{ match self {{ {} }} }} }}",
                 enum_path(&def.name),
                 arms.join(", ")
             )
@@ -1448,7 +1494,7 @@ fn runner(
             // `decode_json` (`'[1, 2]'`, `'{"x": 1}'`, `null`).
             Type::List(_)
             | Type::Struct(..)
-            | Type::Enum(_)
+            | Type::Enum(..)
             | Type::Newtype(..)
             | Type::Opt(_)
             | Type::Map(..) => {
@@ -1847,7 +1893,7 @@ fn emit_block(body: &[Statement], depth: usize, out: &mut String) -> Result<(), 
                 writeln!(out, "{pad}}}").unwrap();
             }
             Statement::MatchEnum { scrutinee, arms } => {
-                let Type::Enum(enum_name) = &scrutinee.ty else {
+                let Type::Enum(enum_name, _) = &scrutinee.ty else {
                     return Err(CodegenError("`match` on a non-enum value".into()));
                 };
                 let path = enum_path(enum_name);
@@ -1984,17 +2030,20 @@ fn emit_expr(expr: &Expression) -> Result<String, CodegenError> {
             }
         )),
         ExpressionKind::Variant { variant, fields } => {
-            let Type::Enum(enum_name) = &expr.ty else {
+            let Type::Enum(enum_name, args) = &expr.ty else {
                 return Err(CodegenError("variant of a non-enum type".into()));
             };
             let path = enum_path(enum_name);
             Ok(match fields {
                 None => format!("{path}::__irqv_{variant}"),
                 Some(fields) => {
-                    let fields = fields
+                    let mut fields = fields
                         .iter()
                         .map(|(field, value)| Ok(format!("__irq_{field}: {}", emit_expr(value)?)))
                         .collect::<Result<Vec<_>, CodegenError>>()?;
+                    if !args.is_empty() {
+                        fields.push("__irq_phantom: ::std::marker::PhantomData".into());
+                    }
                     format!(
                         "{path}::__irqv_{variant}({} {{ {} }})",
                         struct_path(&irq_ast::payload_type(enum_name, variant)),
@@ -2061,7 +2110,7 @@ fn emit_expr(expr: &Expression) -> Result<String, CodegenError> {
                         | Type::Struct(..)
                         | Type::Opt(_)
                         | Type::Map(..)
-                        | Type::Enum(_)
+                        | Type::Enum(..)
                         | Type::Error
                         | Type::Dir
                         | Type::Param(_)
@@ -2225,13 +2274,14 @@ fn emit_binary(
 fn irq_type(ty: &Type) -> String {
     match ty {
         Type::List(elem) => format!("list<{}>", irq_type(elem)),
-        Type::Struct(name, args) if !args.is_empty() => {
+        Type::Struct(name, args) | Type::Enum(name, args) if !args.is_empty() => {
             let args: Vec<String> = args.iter().map(irq_type).collect();
             format!("{name}<{}>", args.join(", "))
         }
-        Type::Struct(name, _) | Type::Enum(name) | Type::Param(name) | Type::Newtype(name, _) => {
-            name.clone()
-        }
+        Type::Struct(name, _)
+        | Type::Enum(name, _)
+        | Type::Param(name)
+        | Type::Newtype(name, _) => name.clone(),
         Type::Opt(inner) => format!("opt<{}>", irq_type(inner)),
         Type::Map(key, value) => format!("map<{}, {}>", irq_type(key), irq_type(value)),
         Type::Dir => "Dir".into(),
@@ -2269,7 +2319,11 @@ fn rust_type(ty: &Type) -> String {
         }
         Type::Struct(name, _) => struct_path(name),
         Type::Newtype(name, _) => newtype_path(name),
-        Type::Enum(name) => enum_path(name),
+        Type::Enum(name, args) if !args.is_empty() => {
+            let args: Vec<String> = args.iter().map(rust_type).collect();
+            format!("{}<{}>", enum_path(name), args.join(", "))
+        }
+        Type::Enum(name, _) => enum_path(name),
         Type::Opt(inner) => format!("Option<{}>", rust_type(inner)),
         Type::Cap(cap) => format!("Irq{cap}"),
         Type::Map(key, value) => format!(

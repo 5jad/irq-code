@@ -16,6 +16,17 @@ pub fn paginate<T>(xs: list<T>, number: u64, size: u64) -> Page<T>
         items = push(items, get(xs, i))
     return Page(items: items, number: number, more: len(xs) > start + size)
 
+# What a rule picked from a list, or why it picked nothing: `Pick<Product>`.
+pub enum Pick<T>
+  Picked(item: T)
+  Nothing(reason: str)
+
+pub fn first_of<T>(xs: list<T>) -> Pick<T>
+  body:
+    for x in xs:
+      return Picked(item: x)
+    return Nothing(reason: "no match")
+
 pub fn within(value: u64, limit: opt<u64>) -> bool
   body:
     match limit:
@@ -37,3 +48,11 @@ test "a page holds its slice of the list"
     assert(page.items == [3])
     assert(not page.more)
     assert(paginate(xs, 0, 2).more)
+
+test "the first item is picked, or the reason why not"
+  body:
+    let xs: list<i32> = [4, 5]
+    let picked: Pick<i32> = first_of(xs)
+    assert(picked == Picked(item: 4))
+    let none_left: list<i32> = []
+    assert(first_of(none_left) == Nothing(reason: "no match"))

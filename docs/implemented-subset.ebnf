@@ -1,4 +1,4 @@
-# IRQ implemented subset — EBNF (IRQ 0.8 + enum)
+# IRQ implemented subset — EBNF (IRQ 0.10)
 
 هذه القواعد تصف **ما يقبله المترجم الحالي فعلياً**. المرجع المعياري هو [`irq-0.1-language-spec.md`](irq-0.1-language-spec.md) مع تعديلات [`irq-0.2-changes.md`](irq-0.2-changes.md) (تشمل §8 إلى §10 الخاصة بـ0.3 إلى 0.5). نسخة GBNF قابلة للاستخدام في constrained decoding في `docs/llm/irq.gbnf`، ومولّدة ومختبرة بـ`tools/`..
 
@@ -10,9 +10,9 @@ type_decl     = [ "pub", SP ], "type", SP, identifier, SP, "=", SP, newtype_base
 newtype_base  = "i32" | "i64" | "u32" | "u64" | "bool" | "str" | "dec" | "f64" ;
 test_decl     = "test", SP, string, NL, [ indent(2), "db: fresh", NL ], indent(2), "body:", NL, block(4) ;   (* assert(...) only here *)
 struct_decl   = [ "pub", SP ], "struct", SP, identifier, [ struct_params ], NL, field, { NL, field } ;
-struct_params = "<", type_param_name, { ",", SP, type_param_name }, ">" ;   (* `struct Page<T>`: no constraints; each used by a field *)
+struct_params = "<", type_param_name, { ",", SP, type_param_name }, ">" ;   (* `struct Page<T>`, `enum Tree<T>`: no constraints; each used by a field *)
 type_param_name = ASCII_UPPER, { ASCII_ALNUM | "_" } ;
-enum_decl     = [ "pub", SP ], "enum", SP, identifier, NL, variant, { NL, variant } ;
+enum_decl     = [ "pub", SP ], "enum", SP, identifier, [ struct_params ], NL, variant, { NL, variant } ;
 variant       = indent(2), identifier, [ "(", parameter, { ",", SP, parameter }, ")" ] ;
 field         = indent(2), identifier, ":", SP, value_type ;
 function      = [ "pub", SP ], "fn", SP, identifier, [ type_params ], "(", [ parameters ], ")", SP, "->", SP, return_type, NL,
@@ -31,7 +31,7 @@ value_type    = scalar_type | "list<", element_type, ">" | "opt<", element_type,
 map_type      = "map<", ( "str" | "i32" | "i64" | "u32" | "u64" ), ",", SP, element_type, ">" ;
 scalar_type   = "i32" | "i64" | "u32" | "u64" | "bool" | "str" | "dec" | "f64" | "()" ;
 element_type  = "i32" | "i64" | "u32" | "u64" | "bool" | "str" | "dec" | "f64" | "list<", element_type, ">" | "opt<", element_type, ">" | map_type | struct_name ;
-struct_name   = [ identifier, "." ], identifier, [ "<", element_type, { ",", SP, element_type }, ">" ] ;   (* a struct or enum, local or `module.Name`; a generic struct with its types: `Page<Order>` *)
+struct_name   = [ identifier, "." ], identifier, [ "<", element_type, { ",", SP, element_type }, ">" ] ;   (* a struct or enum, local or `module.Name`; a generic struct or enum with its types: `Page<Order>`, `Tree<i64>` *)
 parameters    = parameter, { ",", SP, parameter } ;
 parameter     = identifier, ":", SP, value_type ;
 block(n)      = indent(n), statement(n), { NL, indent(n), statement(n) } ;

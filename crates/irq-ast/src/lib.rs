@@ -237,6 +237,8 @@ pub type FieldTypes = Vec<(String, String)>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InterfaceEnum {
     pub name: String,
+    /// `enum Tree<T>`: the type parameters (empty for a plain enum).
+    pub type_params: Vec<String>,
     /// Variants in declaration order; `None` for a variant without fields,
     /// otherwise its `(field, type)` list with qualified types.
     pub variants: Vec<(String, Option<FieldTypes>)>,
@@ -377,6 +379,7 @@ pub fn interface(module: &Module) -> Interface {
             .iter()
             .map(|e| InterfaceEnum {
                 name: e.name.clone(),
+                type_params: e.type_params.clone(),
                 variants: e
                     .variants
                     .iter()
@@ -414,6 +417,8 @@ pub struct StructDef {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnumDef {
     pub name: String,
+    /// `enum Tree<T>`: the type parameters (empty for a plain enum).
+    pub type_params: Vec<String>,
     pub public: bool,
     pub line: usize,
     pub variants: Vec<Variant>,

@@ -194,7 +194,7 @@ pub fn arguments(module: &Module, function: &str, args: &[String]) -> Result<Vec
             },
             Type::List(_)
             | Type::Struct(..)
-            | Type::Enum(_)
+            | Type::Enum(..)
             | Type::Newtype(..)
             | Type::Opt(_)
             | Type::Map(..) => match decode_json(raw, ty, std::slice::from_ref(module), 0) {
@@ -1075,7 +1075,7 @@ impl<'m, 'h> Machine<'m, 'h> {
                 let payload = match fields {
                     None => None,
                     Some(fields) => {
-                        let Type::Enum(enum_name) = &expr.ty else {
+                        let Type::Enum(enum_name, _) = &expr.ty else {
                             unreachable!("checked: variant of an enum")
                         };
                         let declared = resolve(self.modules, self.module, enum_name)

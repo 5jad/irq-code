@@ -63,6 +63,9 @@ pub struct Ctx {
     /// Enum type -> variants in declaration order, each with its payload struct
     /// type (`Shape::Circle`, registered in `structs`) or `None` without fields.
     pub enums: HashMap<String, Vec<(String, Option<String>)>>,
+    /// Type parameters of generic enums (`Tree` -> `["T"]`). The payload types of
+    /// their variants (`Tree::Node`) are generic structs with the same parameters.
+    pub enum_params: HashMap<String, Vec<String>>,
     /// Variant name as written in source (`Circle`, or `geo.Circle` with `use geo`)
     /// -> (enum type, payload type).
     pub variants: HashMap<String, (String, Option<String>)>,
@@ -250,11 +253,20 @@ fn check_module(module: &Module, imports: &[Interface]) -> Result<(), Vec<CheckE
         .collect();
     let mut enums: HashMap<String, Vec<(String, Option<String>)>> = HashMap::new();
     let mut variants: HashMap<String, (String, Option<String>)> = HashMap::new();
+    let mut enum_params: HashMap<String, Vec<String>> = HashMap::new();
     for def in &module.enums {
         let mut list = Vec::new();
+        if !def.type_params.is_empty() {
+            enum_params
+                .entry(def.name.clone())
+                .or_insert(def.type_params.clone());
+        }
         for v in &def.variants {
             let payload = v.fields.as_ref().map(|fields| {
                 let ty = irq_ast::payload_type(&def.name, &v.name);
+                if !def.type_params.is_empty() {
+                    struct_params.insert(ty.clone(), def.type_params.clone());
+                }
                 structs.insert(
                     ty.clone(),
                     fields
@@ -326,9 +338,15 @@ fn check_module(module: &Module, imports: &[Interface]) -> Result<(), Vec<CheckE
                 continue;
             }
             let mut list = Vec::new();
+            if !item.type_params.is_empty() {
+                enum_params.insert(qualified.clone(), item.type_params.clone());
+            }
             for (variant, fields) in &item.variants {
                 let payload = fields.as_ref().map(|fields| {
                     let ty = irq_ast::payload_type(&qualified, variant);
+                    if !item.type_params.is_empty() {
+                        struct_params.insert(ty.clone(), item.type_params.clone());
+                    }
                     structs.insert(ty.clone(), fields.clone());
                     ty
                 });
@@ -398,6 +416,7 @@ fn check_module(module: &Module, imports: &[Interface]) -> Result<(), Vec<CheckE
         struct_params,
         newtypes,
         enums,
+        enum_params,
         variants,
         uses,
         private,
@@ -409,7 +428,7 @@ fn check_module(module: &Module, imports: &[Interface]) -> Result<(), Vec<CheckE
         bounds: Vec::new(),
     };
     check_structs(module, &mut ctx, &mut errors);
-    check_enums(module, &ctx, &mut errors);
+    check_enums(module, &mut ctx, &mut errors);
     check_newtypes(module, &mut ctx, &mut errors);
     for f in &module.functions {
         ctx.type_params.clear();
@@ -745,6 +764,8 @@ fn nameable_struct(ty: &str, ctx: &Ctx) -> bool {
         return ctx
             .struct_params
             .get(base)
+            .filter(|_| !base.contains("::"))
+            .or_else(|| ctx.enum_params.get(base))
             .is_some_and(|params| params.len() == args.len())
             && args.iter().all(|a| element_type(a, ctx))
             && base
@@ -752,7 +773,7 @@ fn nameable_struct(ty: &str, ctx: &Ctx) -> bool {
                 .is_none_or(|(module, _)| ctx.uses.contains(module));
     }
     ((ctx.structs.contains_key(ty) && !ty.contains("::") && !ctx.struct_params.contains_key(ty))
-        || ctx.enums.contains_key(ty)
+        || (ctx.enums.contains_key(ty) && !ctx.enum_params.contains_key(ty))
         || ctx.newtypes.contains_key(ty))
         && ty
             .split_once('.')
@@ -804,9 +825,12 @@ fn check_newtypes(module: &Module, ctx: &mut Ctx, errors: &mut Vec<CheckError>) 
 }
 
 /// `Page(items: xs, total: 3)`: the type arguments come from the field values
-/// (`xs: list<Order>` makes `T = Order`) or from the expected type.
+/// (`xs: list<Order>` makes `T = Order`) or from the expected type. `name` is the
+/// struct whose fields are given; `built` the generic type that is built (the
+/// struct itself, or the enum of a variant payload `Tree::Node`).
 fn generic_construct(
     name: &str,
+    built: &str,
     params: &[String],
     fields: &[(String, Expression)],
     expected: Option<String>,
@@ -825,26 +849,60 @@ fn generic_construct(
         }
     }
     if let Some(expected) = expected {
-        let pattern = format!("{name}<{}>", params.join(", "));
+        let pattern = format!("{built}<{}>", params.join(", "));
         irq_ast::bind_type_params(&pattern, &expected, params, &mut bindings);
     }
+    let args = type_args(built, params, &bindings, ctx)?;
+    let fields = struct_fields(&format!("{name}<{args}>"), ctx).unwrap_or_default();
+    Ok((fields, format!("{built}<{args}>")))
+}
+
+/// The arguments `bindings` decided for the type parameters of `generic`, as
+/// written between its `<>`.
+fn type_args(
+    generic: &str,
+    params: &[String],
+    bindings: &[(String, String)],
+    ctx: &Ctx,
+) -> Result<String, String> {
     let mut args = Vec::new();
     for param in params {
         let Some((_, ty)) = bindings.iter().find(|(p, _)| p == param) else {
             return Err(format!(
-                "cannot tell which type `{param}` of `{name}` is here; give a field whose type is known (a variable, not a bare `[]`, `none` or number), or store it in a typed `let`, like `let page: {name}<i32> = ...`"
+                "cannot tell which type `{param}` of `{generic}` is here; give a field whose type is known (a variable, not a bare `[]`, `none` or number), or store it in a typed `let`, like `let x: {generic}<{}> = ...`",
+                vec!["i32"; params.len()].join(", ")
             ));
         };
         if !element_type(ty, ctx) {
             return Err(format!(
-                "`{name}` cannot take `{ty}` as `{param}`: a type parameter stands for a value type"
+                "`{generic}` cannot take `{ty}` as `{param}`: a type parameter stands for a value type"
             ));
         }
         args.push(ty.clone());
     }
-    let built = format!("{name}<{}>", args.join(", "));
-    let fields = struct_fields(&built, ctx).unwrap_or_default();
-    Ok((fields, built))
+    Ok(args.join(", "))
+}
+
+/// The variants of enum type `ty`, each with its payload type; for a generic enum
+/// (`Tree<i64>`) the payload types carry the arguments (`Tree::Node<i64>`).
+fn enum_variants(ty: &str, ctx: &Ctx) -> Option<Vec<(String, Option<String>)>> {
+    let Some((base, args)) = irq_ast::struct_args(ty) else {
+        if ctx.enum_params.contains_key(ty) {
+            return None;
+        }
+        return ctx.enums.get(ty).cloned();
+    };
+    if ctx.enum_params.get(base)?.len() != args.len() {
+        return None;
+    }
+    let args = args.join(", ");
+    Some(
+        ctx.enums
+            .get(base)?
+            .iter()
+            .map(|(v, payload)| (v.clone(), payload.as_ref().map(|p| format!("{p}<{args}>"))))
+            .collect(),
+    )
 }
 
 /// The fields of struct type `ty`, with the arguments of a generic struct
@@ -879,7 +937,10 @@ fn bare_generic(ty: &str, ctx: &Ctx) -> Option<String> {
     let base = list_element(ty)
         .or_else(|| irq_ast::opt_element(ty))
         .unwrap_or(ty);
-    let params = ctx.struct_params.get(base)?;
+    let params = ctx
+        .struct_params
+        .get(base)
+        .or_else(|| ctx.enum_params.get(base))?;
     Some(format!(
         "`{base}` is generic: name it with its type{}, like `{base}<{}>`",
         if params.len() == 1 { "" } else { "s" },
@@ -955,6 +1016,9 @@ fn unsupported_type(position: &str, ty: &str, ctx: &Ctx) -> String {
         return format!(
             "unsupported {position} type `{ty}`: map keys must be str, i32, i64, u32 or u64"
         );
+    }
+    if let Some(hint) = bare_generic(base, ctx) {
+        return format!("unsupported {position} type `{ty}`: {hint}");
     }
     if position == "return" {
         format!(
@@ -1246,7 +1310,7 @@ fn contains_directly(outer: &str, target: &str, ctx: &Ctx, visiting: &mut Vec<St
     visiting.push(outer.to_owned());
     let base = |ty: &str| irq_ast::struct_args(ty).map_or(ty.to_owned(), |(b, _)| b.to_owned());
     let found = direct_parts(outer, ctx).iter().any(|ty| {
-        (struct_fields(ty, ctx).is_some() || ctx.enums.contains_key(ty))
+        (struct_fields(ty, ctx).is_some() || enum_variants(ty, ctx).is_some())
             && (base(ty) == base(target) || contains_directly(ty, target, ctx, visiting))
     });
     visiting.pop();
@@ -1255,11 +1319,12 @@ fn contains_directly(outer: &str, target: &str, ctx: &Ctx, visiting: &mut Vec<St
 
 /// Types held directly (not through a list) by a struct, or by any variant of an enum.
 fn direct_parts(ty: &str, ctx: &Ctx) -> Vec<String> {
-    if let Some(variants) = ctx.enums.get(ty) {
+    if let Some(variants) = enum_variants(ty, ctx) {
         return variants
             .iter()
             .filter_map(|(_, payload)| payload.as_ref())
-            .flat_map(|p| ctx.structs[p].iter().map(|(_, t)| t.clone()))
+            .flat_map(|p| struct_fields(p, ctx).unwrap_or_default())
+            .map(|(_, t)| t)
             .collect();
     }
     struct_fields(ty, ctx)
@@ -1269,11 +1334,44 @@ fn direct_parts(ty: &str, ctx: &Ctx) -> Vec<String> {
 
 /// Enum and variant names are unique and distinct from structs and functions;
 /// variant fields have storable types; an enum may not contain itself directly.
-fn check_enums(module: &Module, ctx: &Ctx, errors: &mut Vec<CheckError>) {
+fn check_enums(module: &Module, ctx: &mut Ctx, errors: &mut Vec<CheckError>) {
     let mut seen_types: std::collections::HashSet<&str> =
         module.structs.iter().map(|s| s.name.as_str()).collect();
     let mut seen_variants: HashMap<&str, &str> = HashMap::new();
     for def in &module.enums {
+        ctx.type_params = def.type_params.clone();
+        let ctx: &Ctx = ctx;
+        for param in &def.type_params {
+            let problem = if scalar_type(param)
+                || irq_ast::is_capability(param)
+                || ctx.structs.contains_key(param)
+                || ctx.enums.contains_key(param)
+            {
+                Some(format!(
+                    "type parameter `{param}` has the name of an existing type; choose another name, like `T`"
+                ))
+            } else if !def
+                .variants
+                .iter()
+                .flat_map(|v| v.fields.iter().flatten())
+                .any(|f| irq_ast::mentions_type_param(&f.ty, std::slice::from_ref(param)))
+            {
+                Some(format!(
+                    "type parameter `{param}` of `{}` is not used by any variant field",
+                    def.name
+                ))
+            } else {
+                None
+            };
+            if let Some(message) = problem {
+                errors.push(struct_error(
+                    &def.name,
+                    def.line,
+                    codes::TYPE_UNSUPPORTED,
+                    message,
+                ));
+            }
+        }
         if !seen_types.insert(def.name.as_str()) {
             errors.push(struct_error(
                 &def.name,
@@ -1360,15 +1458,23 @@ fn check_enums(module: &Module, ctx: &Ctx, errors: &mut Vec<CheckError>) {
                         &def.name,
                         v.line,
                         codes::TYPE_UNSUPPORTED,
-                        format!(
-                            "unsupported type `{}` for field `{}.{}`",
-                            field.ty, v.name, field.name
-                        ),
+                        match bare_generic(&field.ty, ctx) {
+                            Some(hint) => format!("field `{}.{}`: {hint}", v.name, field.name),
+                            None => format!(
+                                "unsupported type `{}` for field `{}.{}`",
+                                field.ty, v.name, field.name
+                            ),
+                        },
                     ));
                 }
             }
         }
-        if contains_directly(&def.name, &def.name, ctx, &mut Vec::new()) {
+        let own = if def.type_params.is_empty() {
+            def.name.clone()
+        } else {
+            format!("{}<{}>", def.name, def.type_params.join(", "))
+        };
+        if contains_directly(&own, &own, ctx, &mut Vec::new()) {
             errors.push(struct_error(
                 &def.name,
                 def.line,
@@ -1380,6 +1486,7 @@ fn check_enums(module: &Module, ctx: &Ctx, errors: &mut Vec<CheckError>) {
             ));
         }
     }
+    ctx.type_params = Vec::new();
 }
 
 /// The newtype whose `value` the path `base.path...` reaches into, if any.
@@ -1408,7 +1515,7 @@ fn field_path_type(base: &str, path: &[String], ctx: &Ctx) -> Result<String, Str
             continue;
         }
         let fields = struct_fields(&ty, ctx).ok_or_else(|| {
-            if ctx.enums.contains_key(&ty) {
+            if enum_variants(&ty, ctx).is_some() {
                 format!("`{ty}` is an enum; use `match` to reach the fields of its variants")
             } else {
                 format!("`{ty}` has no fields (only structs do)")
@@ -1866,6 +1973,7 @@ fn check_match_enum(
     };
     let optional;
     let error_names;
+    let declared;
     let variants = if let Some(inner) = irq_ast::opt_element(&ty) {
         optional = vec![
             ("some".to_owned(), Some(inner.to_owned())),
@@ -1881,7 +1989,8 @@ fn check_match_enum(
             .collect::<Vec<(String, Option<String>)>>();
         Some(&error_names)
     } else {
-        ctx.enums.get(&ty)
+        declared = enum_variants(&ty, ctx);
+        declared.as_ref()
     };
     let is_opt = irq_ast::opt_element(&ty).is_some();
     let Some(variants) = variants else {
@@ -3288,14 +3397,25 @@ fn infer_node(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, 
                 let Some(payload) = payload else {
                     return Err(format!("variant `{name}` has no fields; write `{name}`"));
                 };
-                (ctx.structs[payload].clone(), enum_ty.clone())
+                match ctx.enum_params.get(enum_ty) {
+                    Some(params) => generic_construct(
+                        payload,
+                        enum_ty,
+                        params,
+                        fields,
+                        expected_result,
+                        env,
+                        ctx,
+                    )?,
+                    None => (ctx.structs[payload].clone(), enum_ty.clone()),
+                }
             } else if let Some(params) = ctx.struct_params.get(name) {
                 if name.contains('.') && !ctx.uses.contains(name.split('.').next().unwrap_or("")) {
                     return Err(
                         qualified_problem(name, "struct or enum variant", ctx).unwrap_or_default()
                     );
                 }
-                generic_construct(name, params, fields, expected_result, env, ctx)?
+                generic_construct(name, name, params, fields, expected_result, env, ctx)?
             } else {
                 if name.contains('.') && !nameable_struct(name, ctx) {
                     return Err(
@@ -3675,12 +3795,46 @@ fn infer_node(expr: &Expression, env: &Env, signatures: &Ctx) -> Result<String, 
     }
 }
 
+/// The variant name a field-less variant expression is written with, if it may be
+/// one: `Leaf` (not a local) or `tree.Leaf` (not a field of a local).
+fn written_variant(expr: &Expression, env: &Env) -> Option<String> {
+    match expr {
+        Expression::Name(n) if !env.contains_key(n) => Some(n.clone()),
+        Expression::Field { value, field } => match value.as_ref() {
+            Expression::Name(module) if !env.contains_key(module) => {
+                Some(format!("{module}.{field}"))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// `Leaf` or `Node(...)` of a generic enum: its type arguments may come from the
+/// expected type.
+fn generic_variant(name: &str, ctx: &Ctx) -> bool {
+    ctx.variants
+        .get(name)
+        .is_some_and(|(enum_ty, _)| ctx.enum_params.contains_key(enum_ty))
+}
+
 /// The type of a variant written without fields (`Pending`, `order.Pending`), if
 /// `name` is a variant; an error if that variant needs fields.
 fn unit_variant(name: &str, ctx: &Ctx) -> Option<Result<String, String>> {
     let (enum_ty, payload) = ctx.variants.get(name)?;
+    let expected = EXPECTED_RESULT.with(|e| e.borrow_mut().take());
     Some(match payload {
-        None => Ok(enum_ty.clone()),
+        None => match ctx.enum_params.get(enum_ty) {
+            None => Ok(enum_ty.clone()),
+            Some(params) => {
+                let mut bindings = Vec::new();
+                if let Some(expected) = expected {
+                    let pattern = format!("{enum_ty}<{}>", params.join(", "));
+                    irq_ast::bind_type_params(&pattern, &expected, params, &mut bindings);
+                }
+                type_args(enum_ty, params, &bindings, ctx).map(|args| format!("{enum_ty}<{args}>"))
+            }
+        },
         Some(payload) => {
             let example: Vec<String> = ctx.structs[payload]
                 .iter()
@@ -3920,17 +4074,21 @@ fn infer_numeric_pair(
     env: &Env,
     signatures: &Ctx,
 ) -> Result<(String, String), String> {
-    // A list literal, `none` or `some(...)` takes its type from the other operand.
+    // A list literal, `none`, `some(...)` or a variant of a generic enum (`Empty`)
+    // takes its type from the other operand.
     let contextual = |e: &Expression| {
         matches!(
             e,
             Expression::List(_) | Expression::Map(_) | Expression::None | Expression::Some(_)
-        )
+        ) || written_variant(e, env).is_some_and(|name| generic_variant(&name, signatures))
+            || matches!(e, Expression::Construct { name, .. } if generic_variant(name, signatures))
     };
     let typed_by_context = |t: &str| {
         list_element(t).is_some()
             || irq_ast::opt_element(t).is_some()
             || irq_ast::map_types(t).is_some()
+            || irq_ast::struct_args(t)
+                .is_some_and(|(base, _)| signatures.enum_params.contains_key(base))
     };
     if contextual(right) && !matches!(left, Expression::None) {
         let l = infer(left, env, signatures)?;
@@ -4184,7 +4342,15 @@ fn infer_expected_node(
         }
         return Ok(expected.to_owned());
     }
-    let generic_struct = matches!(call, Expression::Construct { name, .. } if signatures.struct_params.contains_key(name));
+    let generic_struct = match call {
+        Expression::Construct { name, .. } => {
+            signatures.struct_params.contains_key(name) || generic_variant(name, signatures)
+        }
+        Expression::Name(_) | Expression::Field { .. } => {
+            written_variant(call, env).is_some_and(|name| generic_variant(&name, signatures))
+        }
+        _ => false,
+    };
     if generic_struct
         || matches!(call, Expression::Call { callee, .. } if signatures
             .sigs

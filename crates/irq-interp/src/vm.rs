@@ -905,7 +905,7 @@ impl Compiler<'_> {
                 let shape = match fields {
                     None => None,
                     Some(fields) => {
-                        let Type::Enum(enum_name) = &expr.ty else {
+                        let Type::Enum(enum_name, _) = &expr.ty else {
                             return unsupported("a variant of a non-enum");
                         };
                         let declared = resolve(self.modules, self.module, enum_name)

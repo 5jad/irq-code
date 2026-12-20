@@ -239,7 +239,7 @@ fn printable(ty: &Type) -> bool {
         Type::List(e) | Type::Opt(e) => printable(e),
         Type::Map(k, v) => printable(k) && printable(v),
         Type::Struct(..)
-        | Type::Enum(_)
+        | Type::Enum(..)
         | Type::Newtype(..)
         | Type::Dir
         | Type::Cap(_)

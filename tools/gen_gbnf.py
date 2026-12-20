@@ -41,7 +41,7 @@ def generate() -> str:
     add('test-decl ::= "test" sp string eol gap ("  db: fresh" eol gap)? "  body:" eol block-4')
     add('struct-decl ::= ("pub struct" | "struct") sp ident struct-params? eol (gap "  " ident ":" sp type eol)+')
     add('struct-params ::= "<" [A-Z] [A-Za-z0-9_]* (", " [A-Z] [A-Za-z0-9_]*)* ">"')
-    add('enum-decl ::= ("pub enum" | "enum") sp ident eol (gap "  " ident ("(" param ("," sp param)* ")")? eol)+')
+    add('enum-decl ::= ("pub enum" | "enum") sp ident struct-params? eol (gap "  " ident ("(" param ("," sp param)* ")")? eol)+')
     add('gap ::= (blank-line | comment-line)*')
     add('blank-line ::= " "* "\\n"')
     add('comment-line ::= " "* "#" [^\\n]* "\\n"')

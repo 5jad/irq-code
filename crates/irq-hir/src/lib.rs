@@ -29,8 +29,9 @@ pub enum Type {
     /// (`Page<Order>`; empty otherwise). Also the payload of an enum variant
     /// (`Shape::Circle`).
     Struct(String, Vec<Type>),
-    /// A user enum, by name.
-    Enum(String),
+    /// A user enum, by name, with the type arguments of a generic enum
+    /// (`Tree<i64>`; empty otherwise).
+    Enum(String, Vec<Type>),
     /// `type Email = str`: a type of its own over a scalar (the second field).
     Newtype(String, Box<Type>),
     /// `opt<T>`: a value or nothing.
@@ -69,7 +70,7 @@ impl Type {
             Self::Param(_) => true,
             Self::List(inner) | Self::Opt(inner) => inner.mentions_param(),
             Self::Map(key, value) => key.mentions_param() || value.mentions_param(),
-            Self::Struct(_, args) => args.iter().any(Self::mentions_param),
+            Self::Struct(_, args) | Self::Enum(_, args) => args.iter().any(Self::mentions_param),
             _ => false,
         }
     }
@@ -88,7 +89,10 @@ impl Type {
                 pk.bind(ak, bindings);
                 pv.bind(av, bindings);
             }
-            (Self::Struct(pn, pa), Self::Struct(an, aa)) if pn == an && pa.len() == aa.len() => {
+            (Self::Struct(pn, pa), Self::Struct(an, aa))
+            | (Self::Enum(pn, pa), Self::Enum(an, aa))
+                if pn == an && pa.len() == aa.len() =>
+            {
                 for (p, a) in pa.iter().zip(aa) {
                     p.bind(a, bindings);
                 }
@@ -111,6 +115,10 @@ impl Type {
                 Box::new(value.substitute(bindings)),
             ),
             Self::Struct(name, args) => Self::Struct(
+                name.clone(),
+                args.iter().map(|a| a.substitute(bindings)).collect(),
+            ),
+            Self::Enum(name, args) => Self::Enum(
                 name.clone(),
                 args.iter().map(|a| a.substitute(bindings)).collect(),
             ),
@@ -163,9 +171,17 @@ impl Type {
                     ))
                 }
                 None if ENUMS.with(|e| e.borrow().contains_key(other)) => {
-                    Ok(Self::Enum(other.to_owned()))
+                    Ok(Self::Enum(other.to_owned(), Vec::new()))
                 }
                 None => match irq_ast::struct_args(other) {
+                    Some((base, args)) if ENUMS.with(|e| e.borrow().contains_key(base)) => {
+                        Ok(Self::Enum(
+                            base.to_owned(),
+                            args.into_iter()
+                                .map(Self::parse)
+                                .collect::<Result<_, _>>()?,
+                        ))
+                    }
                     Some((base, args)) => Ok(Self::Struct(
                         base.to_owned(),
                         args.into_iter()
@@ -204,6 +220,8 @@ pub type Fields = Vec<(String, Type)>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnumDef {
     pub name: String,
+    /// `enum Tree<T>`: the type parameters, used as `Type::Param` in the fields.
+    pub type_params: Vec<String>,
     /// Variants in declaration order with their fields (`None`: no fields).
     pub variants: Vec<(String, Option<Fields>)>,
 }
@@ -231,6 +249,9 @@ thread_local! {
     static STRUCT_PARAMS: std::cell::RefCell<HashMap<String, Vec<String>>> =
         std::cell::RefCell::new(HashMap::new());
     static ENUMS: std::cell::RefCell<HashMap<String, Vec<String>>> =
+        std::cell::RefCell::new(HashMap::new());
+    /// Generic enum -> its type parameters (`Tree` -> `["T"]`).
+    static ENUM_PARAMS: std::cell::RefCell<HashMap<String, Vec<String>>> =
         std::cell::RefCell::new(HashMap::new());
     /// Variant as written in source (`Circle`, `geo.Circle`) -> (enum type, variant, has fields).
     static VARIANTS: std::cell::RefCell<HashMap<String, (String, String, bool)>> =
@@ -274,6 +295,49 @@ fn struct_bindings(struct_name: &str, args: &[Type]) -> Vec<(String, Type)> {
             .map(|params| params.iter().cloned().zip(args.iter().cloned()).collect())
             .unwrap_or_default()
     })
+}
+
+/// The type a variant (`Leaf`, `Node(value: 1, ...)`) builds: a generic enum's
+/// arguments come from the expected type, or else from the field values.
+fn variant_type(
+    enum_name: &str,
+    variant: &str,
+    expr: &ast::Expression,
+    hint: Option<&Type>,
+    locals: &Locals,
+    signatures: &Signatures,
+) -> Result<Type, LowerError> {
+    let Some(params) = ENUM_PARAMS.with(|p| p.borrow().get(enum_name).cloned()) else {
+        return Ok(Type::Enum(enum_name.to_owned(), Vec::new()));
+    };
+    if let Some(Type::Enum(hinted, args)) = hint
+        && hinted == enum_name
+        && args.len() == params.len()
+    {
+        return Ok(hint.cloned().unwrap_or(Type::Unit));
+    }
+    let mut bindings = Vec::new();
+    if let ast::Expression::Construct { fields, .. } = expr {
+        let payload = irq_ast::payload_type(enum_name, variant);
+        for (field, value) in fields {
+            let declared = field_type(&payload, &[], field)?;
+            if declared.mentions_param() && !irq_ast::needs_context(value) {
+                let actual = expression_type(value, locals, signatures)?;
+                declared.bind(&actual, &mut bindings);
+            }
+        }
+    }
+    let args = params
+        .iter()
+        .map(|p| {
+            bindings
+                .iter()
+                .find(|(b, _)| b == p)
+                .map(|(_, ty)| ty.clone())
+                .ok_or_else(|| LowerError(format!("cannot tell `{p}` of `{enum_name}`")))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Type::Enum(enum_name.to_owned(), args))
 }
 
 /// The type a struct literal builds: a generic struct's arguments come from the
@@ -574,7 +638,11 @@ pub fn lower_with(module: &ast::Module, imports: &[ast::Interface]) -> Result<Mo
     // Enum names first: field types may mention enums.
     let mut enum_names: HashMap<String, Vec<String>> = HashMap::new();
     let mut variants: HashMap<String, (String, String, bool)> = HashMap::new();
+    let mut enum_params: HashMap<String, Vec<String>> = HashMap::new();
     for def in &module.enums {
+        if !def.type_params.is_empty() {
+            enum_params.insert(def.name.clone(), def.type_params.clone());
+        }
         enum_names.insert(
             def.name.clone(),
             def.variants.iter().map(|v| v.name.clone()).collect(),
@@ -590,6 +658,9 @@ pub fn lower_with(module: &ast::Module, imports: &[ast::Interface]) -> Result<Mo
     for iface in imports {
         for item in iface.enums.iter().filter(|e| e.public) {
             let qualified = format!("{}.{}", iface.module, item.name);
+            if !item.type_params.is_empty() {
+                enum_params.insert(qualified.clone(), item.type_params.clone());
+            }
             enum_names.insert(
                 qualified.clone(),
                 item.variants.iter().map(|(v, _)| v.clone()).collect(),
@@ -605,6 +676,7 @@ pub fn lower_with(module: &ast::Module, imports: &[ast::Interface]) -> Result<Mo
         }
     }
     ENUMS.with(|e| *e.borrow_mut() = enum_names);
+    ENUM_PARAMS.with(|e| *e.borrow_mut() = enum_params);
     VARIANTS.with(|v| *v.borrow_mut() = variants);
     let structs = module
         .structs
@@ -650,23 +722,39 @@ pub fn lower_with(module: &ast::Module, imports: &[ast::Interface]) -> Result<Mo
         set_type_params(&[]);
         for item in iface.enums.iter().filter(|e| e.public) {
             let qualified = format!("{}.{}", iface.module, item.name);
+            set_type_params(&item.type_params);
             for (v, fields) in &item.variants {
                 if let Some(fields) = fields {
                     let fields = fields
                         .iter()
                         .map(|(f, ty)| Ok((f.clone(), Type::parse(ty)?)))
                         .collect::<Result<Vec<_>, LowerError>>()?;
-                    known_structs.insert(irq_ast::payload_type(&qualified, v), fields);
+                    let payload = irq_ast::payload_type(&qualified, v);
+                    if !item.type_params.is_empty() {
+                        struct_params.insert(payload.clone(), item.type_params.clone());
+                    }
+                    known_structs.insert(payload, fields);
                 }
             }
+            set_type_params(&[]);
         }
     }
     let enums = module
         .enums
         .iter()
         .map(|def| {
+            set_type_params(&def.type_params);
+            if !def.type_params.is_empty() {
+                for v in def.variants.iter().filter(|v| v.fields.is_some()) {
+                    struct_params.insert(
+                        irq_ast::payload_type(&def.name, &v.name),
+                        def.type_params.clone(),
+                    );
+                }
+            }
             Ok(EnumDef {
                 name: def.name.clone(),
+                type_params: def.type_params.clone(),
                 variants: def
                     .variants
                     .iter()
@@ -687,6 +775,7 @@ pub fn lower_with(module: &ast::Module, imports: &[ast::Interface]) -> Result<Mo
             })
         })
         .collect::<Result<Vec<_>, LowerError>>()?;
+    set_type_params(&[]);
     for def in &enums {
         for (v, fields) in &def.variants {
             if let Some(fields) = fields {
@@ -1031,9 +1120,9 @@ fn lower_block(
             }
             ast::Statement::MatchEnum { scrutinee, arms } => {
                 let scrutinee = lower_expr(scrutinee, None, locals, signatures)?;
-                let enum_name = match &scrutinee.ty {
-                    Type::Enum(name) => Some(name.clone()),
-                    Type::Opt(_) | Type::Error => None,
+                let (enum_name, enum_args) = match &scrutinee.ty {
+                    Type::Enum(name, args) => (Some(name.clone()), args.clone()),
+                    Type::Opt(_) | Type::Error => (None, Vec::new()),
                     _ => return Err(LowerError("`match` on a non-enum value".into())),
                 };
                 let arms = arms
@@ -1044,7 +1133,7 @@ fn lower_block(
                             let bound = match (&enum_name, &scrutinee.ty) {
                                 (Some(enum_name), _) => Type::Struct(
                                     irq_ast::payload_type(enum_name, &arm.variant),
-                                    Vec::new(),
+                                    enum_args.clone(),
                                 ),
                                 (None, Type::Opt(inner)) => (**inner).clone(),
                                 _ => unreachable!("checked above"),
@@ -1094,6 +1183,10 @@ fn lower_expr(
 ) -> Result<Expression, LowerError> {
     use ast::Expression as E;
     if let Some((enum_name, variant, has_fields)) = variant_of(expr, locals) {
+        let built = variant_type(&enum_name, &variant, expr, hint, locals, signatures)?;
+        let Type::Enum(_, args) = &built else {
+            unreachable!("a variant builds an enum")
+        };
         let fields = match (expr, has_fields) {
             (E::Construct { fields, .. }, true) => {
                 let payload = irq_ast::payload_type(&enum_name, &variant);
@@ -1101,7 +1194,7 @@ fn lower_expr(
                     fields
                         .iter()
                         .map(|(field, value)| {
-                            let ty = field_type(&payload, &[], field)?;
+                            let ty = field_type(&payload, args, field)?;
                             Ok((
                                 field.clone(),
                                 lower_expr(value, Some(&ty), locals, signatures)?,
@@ -1114,7 +1207,7 @@ fn lower_expr(
             _ => return Err(LowerError(format!("variant `{variant}` needs its fields"))),
         };
         return Ok(Expression {
-            ty: Type::Enum(enum_name),
+            ty: built,
             kind: ExpressionKind::Variant { variant, fields },
         });
     }
@@ -1682,7 +1775,7 @@ fn type_name(ty: &Type) -> &'static str {
         Type::Error => "error",
         Type::List(_) => "list",
         Type::Struct(..) => "struct",
-        Type::Enum(_) => "enum",
+        Type::Enum(..) => "enum",
         Type::Newtype(..) => "newtype",
         Type::Opt(_) => "opt",
         Type::Map(..) => "map",
@@ -1731,8 +1824,8 @@ fn expression_type(
     locals: &Locals,
     signatures: &Signatures,
 ) -> Result<Type, LowerError> {
-    if let Some((enum_name, _, _)) = variant_of(expr, locals) {
-        return Ok(Type::Enum(enum_name));
+    if let Some((enum_name, variant, _)) = variant_of(expr, locals) {
+        return variant_type(&enum_name, &variant, expr, None, locals, signatures);
     }
     match expr {
         ast::Expression::Unit => Ok(Type::Unit),

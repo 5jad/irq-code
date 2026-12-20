@@ -462,7 +462,7 @@ fn irq_type_name(ty: &Type) -> String {
         Type::F64 => "f64".into(),
         Type::Opt(inner) => format!("opt<{}>", irq_type_name(inner)),
         Type::List(inner) => format!("list<{}>", irq_type_name(inner)),
-        Type::Struct(name, _) | Type::Enum(name) => crate::unmangle(name),
+        Type::Struct(name, _) | Type::Enum(name, _) => crate::unmangle(name),
         other => format!("{other:?}"),
     }
 }

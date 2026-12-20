@@ -739,9 +739,10 @@ impl<'t> Parser<'_, 't> {
         };
         let (name, type_params) = match tokens {
             [kw, name_tok, rest @ ..] if self.spaced(kw, name_tok) => match &name_tok.kind {
-                TokenKind::Ident(name) if valid_ident(name) => {
-                    (name.clone(), self.struct_type_params(name_tok, rest, span)?)
-                }
+                TokenKind::Ident(name) if valid_ident(name) => (
+                    name.clone(),
+                    self.type_params_of("struct", name_tok, rest, span)?,
+                ),
                 _ => return Err(at(span, "invalid struct name")),
             },
             _ => return Err(at(span, "invalid struct name")),
@@ -800,9 +801,11 @@ impl<'t> Parser<'_, 't> {
         })
     }
 
-    /// `<T, U>` after a struct name (nothing for a plain struct).
-    fn struct_type_params(
+    /// `<T, U>` after a struct or enum name (nothing for a plain one); `kind` is
+    /// `struct` or `enum`.
+    fn type_params_of(
         &self,
+        kind: &str,
         name_tok: &Token,
         rest: &[Token],
         span: Span,
@@ -813,11 +816,13 @@ impl<'t> Parser<'_, 't> {
         let list_error = || {
             at(
                 span,
-                "a generic struct is written `struct Name<T, U>`: uppercase names, `, ` between them",
+                &format!(
+                    "a generic {kind} is written `{kind} Name<T, U>`: uppercase names, `, ` between them"
+                ),
             )
         };
         if !matches!(rest[0].kind, TokenKind::Lt) || !self.adjacent(name_tok, &rest[0]) {
-            return Err(at(span, "invalid struct name"));
+            return Err(at(span, &format!("invalid {kind} name")));
         }
         let mut params: Vec<String> = Vec::new();
         let mut k = 1;
@@ -857,7 +862,10 @@ impl<'t> Parser<'_, 't> {
                 TokenKind::Colon => {
                     return Err(at(
                         span,
-                        "a struct's type parameters have no constraints; put `T: Ordered` on the functions that need it",
+                        &format!(
+                            "{} {kind}'s type parameters have no constraints; put `T: Ordered` on the functions that need it",
+                            if kind == "enum" { "an" } else { "a" }
+                        ),
                     ));
                 }
                 _ => return Err(list_error()),
@@ -877,9 +885,12 @@ impl<'t> Parser<'_, 't> {
         } else {
             line.tokens
         };
-        let name = match tokens {
-            [kw, name_tok] if self.spaced(kw, name_tok) => match &name_tok.kind {
-                TokenKind::Ident(name) if valid_ident(name) => name.clone(),
+        let (name, type_params) = match tokens {
+            [kw, name_tok, rest @ ..] if self.spaced(kw, name_tok) => match &name_tok.kind {
+                TokenKind::Ident(name) if valid_ident(name) => (
+                    name.clone(),
+                    self.type_params_of("enum", name_tok, rest, span)?,
+                ),
                 _ => return Err(at(span, "invalid enum name")),
             },
             _ => return Err(at(span, "invalid enum name")),
@@ -938,6 +949,7 @@ impl<'t> Parser<'_, 't> {
         }
         Ok(EnumDef {
             name,
+            type_params,
             public,
             line: number,
             variants,

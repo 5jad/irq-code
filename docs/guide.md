@@ -200,7 +200,7 @@ use <other_module>             # zero or more, right after `mod`
 | `opt<T>` | `some(value)`, `none` | a value that may be missing; read it with `match` ([below](#optional-values-optt)) |
 | `Dir` | — | a directory capability; only the host can create one ([§16](#16-files-and-capabilities)) |
 
-`f64` holds measurements ([below](#floating-point-f64)); money is `dec`. There are **no** chars, tuples, generic enums, references or `null`. Use the patterns in [§22](#22-cookbook) instead.
+`f64` holds measurements ([below](#floating-point-f64)); money is `dec`. There are **no** chars, tuples, references or `null`. Use the patterns in [§22](#22-cookbook) instead.
 
 ### Value semantics
 
@@ -720,7 +720,7 @@ fn count_of<T>(xs: list<T>, wanted: T) -> u64
   `irq run`/`irq interpret` run only functions without type parameters; call a generic
   function from one.
 - A `pub` generic function can be used from other modules like any other (`util.first(xs)`).
-- Generic structs and enums do not exist yet.
+- Structs and enums can be generic too ([below](#generic-structs-struct-paget)).
 
 #### Constraints: `T: Ordered` and `T: Number`
 
@@ -789,6 +789,54 @@ pub fn empty() -> Page<str>
 - A generic struct is a value like any other: JSON, route answers (the OpenAPI schema is
   `Page_Order`), `==`. It cannot be a database row, and it cannot hold itself except
   through a list.
+
+#### Generic enums: `enum Tree<T>`
+
+```irq
+mod trees
+
+pub enum Tree<T>
+  Leaf
+  Node(value: T, children: list<Tree<T>>)
+
+pub enum Either<A, B>
+  Left(value: A)
+  Right(value: B)
+
+fn size<T>(t: Tree<T>) -> i64
+  body:
+    match t:
+      Leaf:
+        return 0
+      Node(n):
+        let mut total: i64 = 1
+        for c in n.children:
+          total = total + size(c)
+        return total
+
+pub fn sample(n: i64) -> Tree<i64>
+  body:
+    let leaf: Tree<i64> = Leaf
+    return Node(value: n, children: [leaf, Leaf])
+
+pub fn read(text: str) -> Either<str, i64>
+  body:
+    match parse_i64(text):
+      ok(n):
+        return Right(value: n)
+      err(e):
+        return Left(value: text)
+```
+
+- An enum takes type parameters like a struct: each is used by some variant's field, and
+  none takes a constraint. Name it with its types: `Tree<i64>`, `trees.Either<str, i64>`.
+- A variant finds `T` from its fields (`Node(value: n, ...)` with `n: i64`) or from the
+  expected type: `Leaf`, `Right(value: 7)` and `[leaf, Leaf]` take it from the `let`, the
+  return type, the list or the other side of `==`. With neither, it is an error:
+  `match Leaf:` cannot tell what `T` is.
+- In a `match` on a `Tree<i64>`, the `Node(n)` arm's `n.value` is an `i64`.
+- JSON, `decode_json`, route answers (the OpenAPI schema of a `Tree<i64>` is `Tree_i64`) and `==` work as
+  for any enum.
 
 #### New types: `type Email = str`
 
@@ -2159,8 +2207,7 @@ syntax that is not in this guide: anything not described here does not exist.
 
 ## 24. Limits and what does not exist
 
-**Not in the language (yet):** floating point (`dec` covers money), `char`, tuples,
-generic enums, traits/interfaces, references, `null`, exceptions, global
+**Not in the language (yet):** `char`, tuples, traits/interfaces, references, `null`, exceptions, global
 variables, hexadecimal literals, multi-line strings, network,
 randomness, processes, files other than through `Dir`, and binary data (`bytes`).
 

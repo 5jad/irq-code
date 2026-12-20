@@ -1,0 +1,92 @@
+mod generic_enums
+
+# `enum Tree<T>`: an enum with a type parameter. Name it with its type, like
+# `Tree<i64>`; a variant finds `T` from its fields or from the context.
+pub enum Tree<T>
+  Leaf
+  Node(value: T, children: list<Tree<T>>)
+
+pub enum Either<A, B>
+  Left(value: A)
+  Right(value: B)
+
+pub enum Answer<T>
+  Found(value: T)
+  Missing
+  Failed(reason: str)
+
+fn size<T>(t: Tree<T>) -> i64
+  body:
+    match t:
+      Leaf:
+        return 0
+      Node(n):
+        let mut total: i64 = 1
+        for c in n.children:
+          total = total + size(c)
+        return total
+
+fn total(t: Tree<i64>) -> i64
+  body:
+    match t:
+      Leaf:
+        return 0
+      Node(n):
+        let mut sum: i64 = n.value
+        for c in n.children:
+          sum = sum + total(c)
+        return sum
+
+# A tree of `width` levels below the root, each node holding its depth.
+fn grow(depth: i64, width: i64) -> Tree<i64>
+  body:
+    if depth >= width:
+      return Leaf
+    let mut children: list<Tree<i64>> = []
+    for i in range(0, width - depth):
+      children = push(children, grow(depth + 1, width))
+    return Node(value: depth, children: children)
+
+pub fn tree_size(width: i64) -> i64
+  requires: width >= 0 and width <= 5
+  body:
+    return size(grow(0, width))
+
+pub fn tree_total(width: i64) -> i64
+  requires: width >= 0 and width <= 5
+  body:
+    return total(grow(0, width))
+
+fn parse_side(text: str) -> Either<str, i64>
+  body:
+    match parse_i64(text):
+      ok(n):
+        return Right(value: n)
+      err(e):
+        return Left(value: text)
+
+pub fn describe(text: str) -> str
+  body:
+    return match parse_side(text):
+      Left(l): "text " + l.value
+      Right(r): "number " + to_str(r.value)
+
+fn find<T>(xs: list<T>, wanted: T) -> Answer<u64>
+  body:
+    if len(xs) == 0:
+      return Failed(reason: "empty")
+    for i in range(0, len(xs)):
+      if get(xs, i) == wanted:
+        return Found(value: i)
+    return Missing
+
+pub fn position(words: list<str>, word: str) -> str
+  body:
+    let none_yet: Answer<u64> = Missing
+    let answer: Answer<u64> = find(words, word)
+    if answer == none_yet:
+      return "missing"
+    return match answer:
+      Found(f): "at " + to_str(f.value)
+      Missing: "missing"
+      Failed(f): f.reason

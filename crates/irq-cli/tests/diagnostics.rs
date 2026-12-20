@@ -1933,3 +1933,81 @@ fn appending_to_a_string_in_place_reads_the_old_value() {
     assert_eq!(compiled, answer("interpret"));
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_generic_enum_is_used_from_another_module_in_both_backends() {
+    let dir = std::env::temp_dir().join(format!("irq-generic-enum-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("irq.toml"),
+        "[package]\nname = \"trees\"\nsources = [\"src/app.irq\", \"src/tree.irq\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/tree.irq"),
+        "mod tree\n\npub struct Tag\n  name: str\n\npub enum Tree<T>\n  Leaf\n  Node(value: T, children: list<Tree<T>>)\n\npub fn size<T>(t: Tree<T>) -> i64\n  body:\n    match t:\n      Leaf:\n        return 0\n      Node(n):\n        let mut total: i64 = 1\n        for c in n.children:\n          total = total + size(c)\n        return total\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/app.irq"),
+        "mod app\nuse tree\n\npub fn f(text: str) -> str | err(InvalidData)\n  body:\n    let tag: tree.Tag = tree.Tag(name: \"a\")\n    let leaf: tree.Tree<tree.Tag> = tree.Leaf\n    let t: tree.Tree<tree.Tag> = tree.Node(value: tag, children: [leaf, tree.Node(value: tag, children: [])])\n    let read: tree.Tree<tree.Tag> = try decode_json(text)\n    if read == leaf:\n      return ok(\"leaf\")\n    match read:\n      Leaf:\n        return ok(\"leaf\")\n      Node(n):\n        return ok(n.value.name + to_str(tree.size(t) + tree.size(read)))\n",
+    )
+    .unwrap();
+    let node_json = r#"{"Node":{"value":{"name":"b"},"children":["Leaf"]}}"#;
+    let wrong_json = r#"{"Node":{"value":1,"children":[]}}"#;
+    // Compiled.
+    let run = |arg: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_irq"))
+            .arg("run-project")
+            .arg(&dir)
+            .args(["app", "f", arg])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let node = run(node_json);
+    assert!(node.contains("\"value\":\"b3\""), "{node}");
+    assert!(
+        run("\"Leaf\"").contains("\"value\":\"leaf\""),
+        "{}",
+        run("\"Leaf\"")
+    );
+    let wrong = run(wrong_json);
+    assert!(wrong.contains("InvalidData"), "{wrong}");
+    // Interpreted, as irq-web runs a project.
+    let parse = |name: &str| {
+        irq_parser::parse(&std::fs::read_to_string(dir.join("src").join(name)).unwrap()).unwrap()
+    };
+    let (tree, app) = (parse("tree.irq"), parse("app.irq"));
+    let tree_iface = irq_ast::interface(&tree);
+    irq_check::check_with(&app, std::slice::from_ref(&tree_iface)).unwrap();
+    let modules = vec![
+        irq_hir::lower_with(&tree, &[]).unwrap(),
+        irq_hir::lower_with(&app, std::slice::from_ref(&tree_iface)).unwrap(),
+    ];
+    let call = |arg: &str| {
+        format!(
+            "{:?}",
+            irq_interp::call_in(
+                &modules,
+                1,
+                "f",
+                vec![irq_interp::Value::Str(arg.into())],
+                100_000
+            )
+        )
+    };
+    assert!(call(node_json).contains("\"b3\""), "{}", call(node_json));
+    assert!(
+        call("\"Leaf\"").contains("\"leaf\""),
+        "{}",
+        call("\"Leaf\"")
+    );
+    assert!(
+        call(wrong_json).contains("InvalidData"),
+        "{}",
+        call(wrong_json)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

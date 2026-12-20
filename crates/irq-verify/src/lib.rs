@@ -420,7 +420,7 @@ fn sort(ty: &Type) -> Result<&'static str, Unsupported> {
         | Type::EventStream => unsupported("uses `str`; only integer and bool code is verified"),
         Type::List(_) => unsupported("uses lists; only integer and bool code is verified"),
         Type::Struct(..) => unsupported("uses structs; only integer and bool code is verified"),
-        Type::Enum(_) => unsupported("uses enums; only integer and bool code is verified"),
+        Type::Enum(..) => unsupported("uses enums; only integer and bool code is verified"),
         Type::Newtype(..) => unsupported("uses a `type`; only integer and bool code is verified"),
         Type::Opt(_) => unsupported("uses `opt`; only integer and bool code is verified"),
         Type::Map(..) => unsupported("uses maps; only integer and bool code is verified"),
