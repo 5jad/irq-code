@@ -572,52 +572,7 @@ pub(crate) fn valid_field_name(s: &str) -> bool {
 }
 
 pub(crate) fn is_reserved(s: &str) -> bool {
-    matches!(
-        s,
-        "mod"
-            | "pub"
-            | "fn"
-            | "reads"
-            | "writes"
-            | "requires"
-            | "ensures"
-            | "body"
-            | "none"
-            | "let"
-            | "mut"
-            | "if"
-            | "else"
-            | "while"
-            | "return"
-            | "or"
-            | "and"
-            | "not"
-            | "true"
-            | "false"
-            | "i32"
-            | "u32"
-            | "i64"
-            | "u64"
-            | "bool"
-            | "str"
-            | "Result"
-            | "use"
-            | "const"
-            | "struct"
-            | "enum"
-            | "errdef"
-            | "test"
-            | "for"
-            | "break"
-            | "old"
-            | "null"
-            | "opt"
-            | "some"
-            | "match"
-            | "try"
-            | "ok"
-            | "err"
-    )
+    irq_ast::is_reserved(s)
 }
 
 pub(crate) fn error(line: usize, message: &str) -> ParseError {

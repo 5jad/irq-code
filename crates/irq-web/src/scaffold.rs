@@ -268,13 +268,6 @@ pub fn add_route(root: &Path, spec: &str, method: &str) -> Result<Vec<PathBuf>, 
     }
 }
 
-/// Words a generated field may not be named.
-const RESERVED: &[&str] = &[
-    "and", "as", "break", "continue", "else", "enum", "err", "false", "fn", "for", "if", "in",
-    "let", "match", "mut", "none", "not", "ok", "or", "pass", "pub", "return", "some", "struct",
-    "test", "true", "try", "type", "use", "while",
-];
-
 /// Parts of a column name that mark it as secret: never shown by the admin.
 const SECRET: &[&str] = &["password", "hash", "token", "secret", "salt", "key"];
 
@@ -332,7 +325,7 @@ pub fn add_admin(root: &Path) -> Result<(Vec<PathBuf>, Vec<String>), String> {
             .iter()
             .filter(|c| {
                 is_ident(&c.name)
-                    && !RESERVED.contains(&c.name.as_str())
+                    && !irq_ast::is_reserved(&c.name)
                     && !SECRET.iter().any(|s| c.name.contains(s))
             })
             .filter_map(|c| admin_type(c).map(|t| (c.name.clone(), t)))

@@ -91,7 +91,8 @@
 - [x] `encode_json` و`decode_json` (النوع من السياق، قراءة صارمة) (W0-L5، [`docs/spec.md` §16](docs/spec.md)).
 - [x] برامج سطر الأوامر: قدرات `Stdout`/`Stderr`/`Stdin`/`Env`/`Clock`، والآثار قوائم موارد، و`main`، و`irq build --bin` (W1، [`docs/spec.md` §17](docs/spec.md)).
 - [x] دوال عامة `fn first<T>(xs: list<T>) -> opt<T>`: الجسم يُفحص مرة، والاستدعاء يقرر `T` من المعاملات ثم من النوع المتوقع، وتعمل عبر الوحدات ([`docs/spec.md` §18](docs/spec.md)). الـbackend يولّد Rust generics، و`examples/generics.irq` ضمن الاختبار التفاضلي.
-- [ ] structs وenums عامة (`struct Pair<A, B>`)، وقيود على أنواع المعاملات (مثل "T رقم" حتى تشتغل `<` و`+`).
+- [x] structs عامة (`struct Page<T>`)، وقيود `Ordered` و`Number` ([`docs/spec.md` §18](docs/spec.md)).
+- [ ] enums عامة (`enum Tree<T>`).
 - [ ] `Result<T,E>` كنوع محلي، إذا أثبت الـbenchmark الحاجة إليه.
 
 ## المرحلة G — الوحدات والمشاريع
@@ -124,7 +125,7 @@
   - إن فشل الإثبات على مسار يمر باستدعاء مجرّد بعقده، فالنتيجة `unknown` («عقد المستدعى ضعيف») لا `refuted`.
   - الـshort-circuit لا يخفي حالة. وكل مثال مضاد يُعاد إنتاجه بتشغيل البرنامج فعلاً (اختبار `verify_counterexamples_reproduce_at_runtime`).
 - [x] `old(x)` غير مطلوب: المعاملات غير قابلة للتغيير، فـ`old(x)` هو `x`.
-- [ ] الحلقات: invariants مكتوبة (`invariant:`) وإثباتها. حالياً `unknown`.
+- [x] الحلقات: `while` و`for i in range` تنثبت بـinvariants يستنتجها `irq verify` بنفسه (Houdini)، بلا كتابة. والمثال المضاد اللي يمر بحلقة ينأكد بالتشغيل قبل `refuted`.
 - [ ] str/list/struct/الملفات/`match`/الاستدعاء بين الوحدات في الإثبات. حالياً `unknown`.
 - [ ] المقارنة مع Dafny/Verus على مهام مشتركة. تحتاج تثبيتهما وتشغيل المرحلة C.
 

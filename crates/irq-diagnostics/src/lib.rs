@@ -28,6 +28,76 @@ pub mod codes {
     pub const RUSTC_UNAVAILABLE: &str = "E0401";
     pub const ARTIFACT_COMMIT_ERROR: &str = "E0402";
     pub const INVALID_USAGE: &str = "E0403";
+    /// An irq-web app error (routes, settings, migrations); emitted by `irq-web`.
+    pub const WEB_ERROR: &str = "E0600";
+
+    /// Every code with its kind and meaning, in order. The language spec's appendix is
+    /// generated from this list.
+    pub const ALL: &[(&str, &str, &str)] = &[
+        (SOURCE_TOO_LARGE, "lexical", "file larger than 1 MiB"),
+        (
+            LEX_ERROR,
+            "lexical",
+            "bad character, tab, unterminated string, comment after code",
+        ),
+        (TOKEN_LIMIT, "lexical", "more than 100,000 tokens"),
+        (
+            PARSE_ERROR,
+            "parse",
+            "malformed statement or declaration, bad indentation",
+        ),
+        (
+            EXPRESSION_ERROR,
+            "parse",
+            "malformed expression, reserved word used as a name",
+        ),
+        (NESTING_LIMIT, "parse", "nesting too deep"),
+        (
+            TYPE_UNSUPPORTED,
+            "type",
+            "unsupported construct, private type exposed",
+        ),
+        (TYPE_DUPLICATE_BINDING, "type", "duplicate name"),
+        (TYPE_UNREACHABLE, "type", "unreachable code"),
+        (TYPE_MISMATCH, "type", "wrong return form or unused result"),
+        (
+            TYPE_EXPRESSION,
+            "type",
+            "type mismatch in an expression, unhandled fallible call",
+        ),
+        (
+            TYPE_UNKNOWN_NAME,
+            "type",
+            "unknown name, function or module",
+        ),
+        (
+            TYPE_IMMUTABLE,
+            "type",
+            "assignment to an immutable variable",
+        ),
+        (TYPE_RETURN_PATH, "type", "a path without `return`"),
+        (TYPE_DUPLICATE_FUNCTION, "type", "duplicate function"),
+        (TYPE_CONDITION, "type", "non-`bool` condition"),
+        (
+            CODEGEN_ERROR,
+            "codegen",
+            "unknown entry function, argument type not runnable",
+        ),
+        (RUSTC_ERROR, "backend", "`rustc` failed"),
+        (IO_ERROR, "io", "cannot read the input file"),
+        (RUSTC_UNAVAILABLE, "backend", "`rustc` not installed"),
+        (
+            ARTIFACT_COMMIT_ERROR,
+            "io",
+            "cannot write the built program",
+        ),
+        (INVALID_USAGE, "usage", "wrong command line"),
+        (
+            WEB_ERROR,
+            "web",
+            "irq-web app error: routes, settings, migrations",
+        ),
+    ];
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

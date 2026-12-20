@@ -5,6 +5,16 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **Breaking: more reserved words.** `as`, `continue`, `dec`, `f64`, `in`, `parallel`,
+  `pass` and `type` can no longer be names of variables, parameters, functions or types
+  (field names may still be anything). The list now lives in one place,
+  `irq_ast::RESERVED_WORDS`, used by the parser, `irq web new` and the spec.
+
+- **The spec is complete for 0.10.** [`docs/spec.md`](docs/spec.md) gained constants,
+  tests, `dec`, strings and times, and an appendix generated from the compiler's own
+  tables (reserved words, every built-in with its errors and effects, error names,
+  capabilities, resources, diagnostic codes); a test fails when the two differ.
+
 - **`irq verify` proves loops.** `while` loops and `for i in range(a, b)` loops (with
   `break` and `continue`) are verified with invariants it infers itself, so no annotations
   are needed: comparisons between the variables a loop changes, their values before it,

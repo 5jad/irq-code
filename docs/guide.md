@@ -168,10 +168,11 @@ use <other_module>             # zero or more, right after `mod`
 - **Names** are ASCII: a letter or `_`, then letters, digits or `_`. Names are case-sensitive.
   By convention functions and variables are `snake_case`; structs, enums, variants and error
   names are `PascalCase`.
-- **Reserved words** cannot be names: `mod pub fn use struct reads writes requires ensures
-  body none let mut if else while for break return match try ok err and or not true false
-  i32 i64 u32 u64 bool str Result const enum errdef test old null opt some`. Also avoid naming
-  things `continue`, `in`, `list`, `Dir`, `result`, `fs`, or a built-in function name.
+- **Reserved words** cannot be names: `and as body bool break const continue dec else enum
+  ensures err errdef f64 false fn for i32 i64 if in let match mod mut none not null ok old opt
+  or parallel pass pub reads requires Result return some str struct test true try type u32
+  u64 use while writes` (the list is `RESERVED_WORDS` in `crates/irq-ast`). Also avoid naming
+  things `list`, `map`, `Dir`, `result`, `fs`, or a built-in function name.
   **Field names** of structs and enum variants are the exception: any name, reserved words
   included, so JSON names fit (`body: str`, then `m.body` and `Message(body: ...)`).
 - **Required spaces:** after every comma, after `:` in parameters and fields, around `and` /
@@ -1974,7 +1975,9 @@ When a program does not compile, every command prints:
 | `E0300` | codegen | unknown entry function, argument type not runnable |
 | `E0301` / `E0401` | backend | `rustc` failed / not installed |
 | `E0400` | io | cannot read the input file |
+| `E0402` | io | cannot write the built program |
 | `E0403` | usage | wrong command line |
+| `E0600` | web | irq-web app error: routes, settings, migrations |
 | `IRQ-PROJECT-*` | project | manifest, path, duplicate module, limits |
 
 ---

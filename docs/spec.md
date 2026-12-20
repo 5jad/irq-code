@@ -1,4 +1,4 @@
-# مواصفة IRQ المرجعية (0.8، ومعها `enum` غير المُصدر بعد)
+# مواصفة IRQ المرجعية (0.10)
 
 **هذه الوثيقة هي المرجع الوحيد للغة كما هي منفذة الآن.** تجمع [`irq-0.1-language-spec.md`](irq-0.1-language-spec.md) وكل تعديلات [`irq-0.2-changes.md`](irq-0.2-changes.md)، وتلك الوثيقتان سجل تاريخي لأسباب القرارات. عند أي تعارض، هذه الوثيقة هي المرجع. والسلوك الدقيق يعرّفه المفسّر المرجعي `crates/irq-interp`، الذي يطابقه الـbackend باختبار تفاضلي.
 
@@ -12,6 +12,8 @@ use other            # صفر أو أكثر، مباشرة بعد mod
 [pub] enum E         # بأي ترتيب مع الدوال
   Variant            # بلا حقول
   Variant(f: T, ...) # بحقول مسماة
+[pub] const NAME: T = literal   # §21
+[pub] type Name = base           # §19
 [pub] fn f[<T, U>](p: T, ...) -> R [| err(E1, E2)]   # <T, U> اختياري (§18)
   reads: none|clock, env, fs, io   # اختياري، موارد مفصولة بـ", "
   writes: none|fs, io              # اختياري
@@ -19,9 +21,12 @@ use other            # صفر أو أكثر، مباشرة بعد mod
   ensures: <bool>    # اختياري، الافتراضي true؛ result = القيمة المرجعة
   body:
     <جمل>
+test "name"          # §22، بنفس الملف
+  body:
+    <جمل>
 ```
 
-- UTF-8، ونهايات الأسطر LF أو CRLF. الأسماء ASCII `[A-Za-z_][A-Za-z0-9_]*`، والكلمات المحجوزة لا تكون أسماء.
+- UTF-8، ونهايات الأسطر LF أو CRLF. الأسماء ASCII `[A-Za-z_][A-Za-z0-9_]*`، والكلمات المحجوزة (الملحق أ) لا تكون أسماء. حجم الملف 1 MiB و100,000 token كحد أعلى.
 - المسافات فقط في الإزاحة (tabs مرفوضة). الأقسام بمسافتين، وجسم الدالة بأربع، وكل كتلة متداخلة تزيد مسافتين.
 - التعليقات أسطر كاملة تبدأ بـ`#`. التعليق بعد الكود في نفس السطر مرفوض.
 - مسافة إلزامية بعد الفواصل، وحول `and`/`or`، وبعد `:` في المعاملات والحقول، وحول `->` و`|`. (`irq fmt` يكتب الشكل القانوني.)
@@ -91,7 +96,7 @@ use other            # صفر أو أكثر، مباشرة بعد mod
 
 - **خطأ معلن:** `-> T | err(A, B)`. كل `return` في هذه الدالة `ok(v)` أو `err(A)`. استدعاء دالة قابلة للفشل لا يُستخدم كقيمة إلا عبر `try` (يتطلب أن تعلن الدالة الحالية كل أخطاء المستدعى) أو `match`. في فرع `err(e)`، `return err(e)` يعيد رفع الخطأ. ويمكن أن يحمل الخطأ رسالة: `err(A, msg)` حيث `msg` من نوع `str`، وتقرؤها `error_message(e)` في فرع `err(e)` (`""` إن لم توجد). تبقى الرسالة مع `try` ومع إعادة الرفع، والمطابقة بالاسم فقط.
 - **trap:** `Overflow`، `DivisionByZero`، `ContractViolation`، `OutOfBounds`. يوقف البرنامج ولا يُلتقط. `ContractViolation` لا يُعلن كخطأ.
-- **أسماء أخطاء المكتبة:** `Overflow`، `DivisionByZero`، `OutOfBounds`، `InvalidNumber`، `NotFound`، `Denied`، `InvalidPath`، `InvalidData`، `IoError`.
+- **أسماء أخطاء المكتبة:** القائمة الكاملة بالملحق ج. والمبرمج يعرّف أخطاءه بأي اسم `PascalCase` بـ`err(Name)` بالتوقيع.
 
 ## 7. العقود
 
@@ -110,7 +115,7 @@ use other            # صفر أو أكثر، مباشرة بعد mod
 | `split(s, sep)` | `list<str>`، و`""` يعطي الحروف | |
 | `char_at(s, i)` / `code_at(s, i)` | `str` / `u32` | `OutOfBounds` |
 | `slice(s, a, b)` | الحروف `a..b` | `OutOfBounds` |
-| `to_str(int or bool or str)` | `str` | |
+| `to_str(x)` | `str` لعدد صحيح أو `bool` أو `str` أو `dec` أو `f64` | |
 | `parse_i64(s)` | `i64` | `InvalidNumber` |
 | `encode_json(v)` | `str` | |
 | `decode_json(s)` | النوع من السياق | `InvalidData` |
@@ -121,7 +126,14 @@ use other            # صفر أو أكثر، مباشرة بعد mod
 | `sort_by(xs, x => k)` | القائمة مرتبة بالمفتاح (صحيح، `dec`، `f64`، `str` أو `bool`)، والمتساوي يبقى بترتيبه | |
 | `sum(xs)` | مجموع قائمة صحيحة أو `dec` أو `f64` | trap `Overflow` |
 | `checked_*`، `to_*` | §5، §2 | |
+| `sort(xs)` / `reverse(xs)` | قائمة جديدة (`sort` لعناصر قابلة للترتيب) | |
+| `min(a, b)` / `max(a, b)` / `abs(n)` | نفس النوع (`abs` لـ`i32` `i64` `dec` `f64`) | `abs`: `Overflow` للأصغر فقط |
+| `error_message(e)` | `str` (§6) | |
+| نصوص | §24 | |
+| `dec` | §23 | |
+| الوقت | §25 | |
 | ملفات | §9 | |
+| كل الدوال المدمجة مع أخطائها وآثارها | الملحق ب | |
 
 \* داخل `for i in range(a, len(xs)):` (§3)، وداخل `while i < len(xs):` (أو `and` يحتويه)، `get(xs, i)` و`set(xs, i, v)` بلا فشل، ما لم يتغير `i` أو يُستبدل `xs` قبلها. `xs = push(xs, v)` و`xs = [try] set(xs, i, v)` تعدّل في المكان.
 
@@ -268,3 +280,218 @@ use other            # صفر أو أكثر، مباشرة بعد mod
 - **الحدود:** بالـJSON رقم (`1e400` مرفوض). بالنماذج والاستعلامات والمسارات نص يقراه `parse_f64`. بقاعدة البيانات `REAL` بـSQLite و`DOUBLE PRECISION` بـPostgreSQL، و`AVG` يرجع `f64`. ما يكون مفتاح map. `irq verify` ما يثبت شي عن `f64`.
 - **التنفيذ:** المفسّر والـbackend يشتركون بملف واحد (`f64_runtime.rs`). الدوال الرياضية من مكتبة النظام، فآخر رقم من `sin` أو `exp` ممكن يختلف بين أنظمة التشغيل، بس البرنامج المترجم والمفسّر على نفس الجهاز يتطابقون. يغطيه الاختبار التفاضلي عبر `examples/science.irq`.
 - **تغيير:** أسماء الدوال `floor` `ceil` `round` `trunc` `sqrt` `ln` `log10` `exp` `sin` `cos` `tan` `pow` `atan2` `to_f64` `parse_f64` `format_f64` صارت محجوزة للدوال المدمجة.
+
+## 21. الثوابت
+
+- **الإعلان:** `const NAME: T = value` أو `pub const ...` بالمستوى الأعلى. الاسم `UPPER_SNAKE_CASE`، والقيمة literal: عدد (ممكن سالب)، نص، `true`/`false`، `dec` أو `f64`، أو قائمة منها.
+- **الاستخدام:** بالاسم بنفس الوحدة، و`m.NAME` من وحدة تستخدم `m` (بس `pub const`).
+- **الأسماء:** ما يكون متغير أو معامل باسم ثابت.
+- **القيمة تُفحص على نوعها** مثل `let`: `const MAX: u32 = -1` خطأ ترجمة.
+
+## 22. الاختبارات
+
+- **الإعلان:** `test "اسم"` ثم `body:` بنفس ملف الكود. الاختبار يُفحص كدالة بلا معاملات ترجع `()`، وما يحتاج `return` بالآخر، وما بيه أقسام غير `body`.
+- **`assert(c)`** موجودة بالاختبارات بس. الـ`false` يفشّل الاختبار.
+- **`irq test f.irq`** يشغّل كل الاختبارات بالمفسّر ويطبع JSON: `passed` و`failed` و`reason` لكل فشل (`an assert was false`، `trapped: Name`، `returned err(Name)`)، ويخرج بـ1 إذا فشل أي اختبار.
+- **البناء:** `irq build` و`irq emit-rust` ما يضمّنون الاختبارات.
+- **irq-web:** الاختبار اللي أول سطر بيه `db: fresh` ياخذ `db: Db` جديدة ويا migrations التطبيق، ويشغّله `irq web test` بس.
+
+## 23. الأعداد العشرية الدقيقة `dec`
+
+- **القيم:** 6 منازل عشرية بالضبط، ومجالها ±10^20. `0.1 + 0.2 == 0.3`.
+- **الحساب:** `+` و`-` والمقارنة دقيقة. `*` و`/` تقرّب المنزلة السابعة half-to-even. الخروج عن المجال trap `Overflow`، والقسمة على صفر trap `DivisionByZero`. ما اكو `%`.
+- **ما يختلط:** ويا الأعداد الصحيحة ولا ويا `f64`: `price * to_dec(n)`. الـliteral العشري `dec` افتراضياً (§20)، والصحيح ما يصير `dec` (`0.0` مو `0`).
+- **الدوال:** `to_dec(n)` من أي عدد صحيح؛ `int_part(d) -> i64` نحو الصفر، تفشل بـ`Overflow`؛ `parse_dec(s)` تفشل بـ`InvalidNumber` (أرقام، وأكثر شي 6 منازل)؛ `round_dec(d, p)` و`format_dec(d, p)` بـ`p` literal من 0 إلى 6 (half-to-even، و`format_dec` يكتب `p` منازل بالضبط)؛ `to_str(d)` أقصر نص دقيق؛ و`abs` `min` `max` `sum` `sort`.
+- **الحدود:** بالـJSON رقم يُقرأ من نصه بالضبط. بقاعدة البيانات نص (`TEXT`).
+
+## 24. النصوص
+
+- `str` نص Unicode، و`len` والمواقع بالحروف (code points). `+` يدمج، و`==` والترتيب `<` بترتيب كود الحروف. الـliteral سطر واحد، والهروب `\n` `\t` `\"` `\\`.
+- **الدوال:** `len`، `char_at`، `code_at`، `slice` (§8)؛ `split(s, sep)`؛ `contains` و`starts_with` و`ends_with` ترجع `bool`؛ `index_of(s, part) -> opt<u64>`؛ `replace(s, from, to)` (الـ`from` الفارغ ما يغيّر شي)؛ `trim(s)`؛ `upper(s)` و`lower(s)` (Unicode)؛ `join(parts, sep)`؛ `parse_i64(s)` تفشل بـ`InvalidNumber`؛ `to_str(x)`.
+
+## 25. الوقت
+
+- الوقت `i64`: ميلي ثانية من 1970-01-01 UTC، مثل `now_ms(clock)`.
+- `format_time(ms, pattern) -> str` و`parse_time(text, pattern) -> i64` تفشل بـ`InvalidTime` إذا النص ما يطابق النمط بالضبط أو التاريخ مو حقيقي. بالنمط: `YYYY` `MM` `DD` `hh` (00-23) `mm` `ss` `SSS`، وأي حرف ثاني يمثّل نفسه.
+- `weekday(ms) -> u32`: 1 الاثنين إلى 7 الأحد. كله UTC، والتوقيت المحلي بالجمع (بغداد +3 ساعات).
+
+## ملحق: جداول من المترجم نفسه
+
+هذا الملحق يتولّد من جداول المترجم (`irq-ast` و`irq-diagnostics`)، واختبار `crates/irq-cli/tests/spec_appendix.rs` يفشل إذا اختلف عنها.
+
+<!-- generated by crates/irq-cli/tests/spec_appendix.rs: begin -->
+
+### أ. الكلمات المحجوزة
+
+`and` `as` `body` `bool` `break` `const` `continue` `dec` `else` `enum` `ensures` `err` `errdef` `f64` `false` `fn` `for` `i32` `i64` `if` `in` `let` `match` `mod` `mut` `none` `not` `null` `ok` `old` `opt` `or` `parallel` `pass` `pub` `reads` `requires` `Result` `return` `some` `str` `struct` `test` `true` `try` `type` `u32` `u64` `use` `while` `writes`
+
+ما تكون اسم متغير ولا معامل ولا دالة ولا نوع، بس تصلح اسم حقل struct أو variant.
+
+### ب. الدوال المدمجة وأخطاؤها وآثارها
+
+| الدالة | تفشل بـ | `reads` | `writes` |
+| --- | --- | --- | --- |
+| `abs` | `Overflow` |  |  |
+| `any` |  |  |  |
+| `assert` |  |  |  |
+| `atan2` |  |  |  |
+| `ceil` |  |  |  |
+| `char_at` | `OutOfBounds` |  |  |
+| `checked_add` | `Overflow` |  |  |
+| `checked_div` | `DivisionByZero` `Overflow` |  |  |
+| `checked_mul` | `Overflow` |  |  |
+| `checked_rem` | `DivisionByZero` `Overflow` |  |  |
+| `checked_sub` | `Overflow` |  |  |
+| `code_at` | `OutOfBounds` |  |  |
+| `contains` |  |  |  |
+| `cos` |  |  |  |
+| `decode_json` | `InvalidData` |  |  |
+| `delete_upload` | `NotFound` |  | `uploads` |
+| `download` | `NotFound` | `uploads` |  |
+| `element` |  |  |  |
+| `encode_json` |  |  |  |
+| `end_session` | `DbError` |  | `db` |
+| `ends_with` |  |  |  |
+| `env_var` |  | `env` |  |
+| `error_message` |  |  |  |
+| `every` |  |  |  |
+| `execute` | `DbError` |  | `db` |
+| `exp` |  |  |  |
+| `filter` |  |  |  |
+| `first_where` |  |  |  |
+| `floor` |  |  |  |
+| `format_dec` |  |  |  |
+| `format_f64` |  |  |  |
+| `format_time` |  |  |  |
+| `fragment` |  |  |  |
+| `get` | `OutOfBounds` |  |  |
+| `has` |  |  |  |
+| `has_role` |  |  |  |
+| `hash_password` |  |  |  |
+| `http_get` | `HttpError` | `net` |  |
+| `http_post` | `HttpError` |  | `net` |
+| `index_of` |  |  |  |
+| `insert` | `DbError` |  | `db` |
+| `int_part` | `Overflow` |  |  |
+| `issue_token` | `DbError` |  | `db` |
+| `join` |  |  |  |
+| `keys` |  |  |  |
+| `len` |  |  |  |
+| `list_dir` | `NotFound` `Denied` `InvalidPath` | `fs` |  |
+| `listen` |  | `events` |  |
+| `ln` | `InvalidNumber` |  |  |
+| `log10` | `InvalidNumber` |  |  |
+| `lookup` |  |  |  |
+| `lower` |  |  |  |
+| `map` |  |  |  |
+| `max` |  |  |  |
+| `min` |  |  |  |
+| `now_ms` |  | `clock` |  |
+| `page` |  |  |  |
+| `parse_dec` | `InvalidNumber` |  |  |
+| `parse_f64` | `InvalidNumber` |  |  |
+| `parse_i64` | `InvalidNumber` |  |  |
+| `parse_time` | `InvalidTime` |  |  |
+| `path_exists` | `Denied` `InvalidPath` | `fs` |  |
+| `pow` | `InvalidNumber` |  |  |
+| `print` | `IoError` |  | `io` |
+| `publish` |  |  | `events` |
+| `push` |  |  |  |
+| `put` |  |  |  |
+| `query` | `DbError` | `db` |  |
+| `query_one` | `NotFound` `DbError` | `db` |  |
+| `query_opt` | `DbError` | `db` |  |
+| `query_page` | `DbError` | `db` |  |
+| `range` |  |  |  |
+| `read_all` | `IoError` `InvalidData` | `io` |  |
+| `read_line` | `IoError` `InvalidData` | `io` |  |
+| `read_secret` |  | `secrets` |  |
+| `read_text` | `NotFound` `Denied` `InvalidPath` `InvalidData` | `fs` |  |
+| `redeem_token` | `InvalidToken` `DbError` |  | `db` |
+| `redirect` |  |  |  |
+| `remove` |  |  |  |
+| `replace` |  |  |  |
+| `reverse` |  |  |  |
+| `round` |  |  |  |
+| `round_dec` |  |  |  |
+| `save_upload` |  |  | `uploads` |
+| `script` |  |  |  |
+| `send_mail` | `InvalidMail` |  | `mail` |
+| `set` | `OutOfBounds` |  |  |
+| `sign_in` |  |  |  |
+| `sign_out` |  |  |  |
+| `sin` |  |  |  |
+| `slice` | `OutOfBounds` |  |  |
+| `sort` |  |  |  |
+| `sort_by` |  |  |  |
+| `split` |  |  |  |
+| `sqrt` | `InvalidNumber` |  |  |
+| `start_session` | `DbError` |  | `db` |
+| `starts_with` |  |  |  |
+| `stylesheet` |  |  |  |
+| `subdir` | `NotFound` `Denied` `InvalidPath` | `fs` |  |
+| `sum` |  |  |  |
+| `tan` |  |  |  |
+| `text` |  |  |  |
+| `thumbnail` | `NotFound` `InvalidImage` |  | `uploads` |
+| `to_dec` |  |  |  |
+| `to_f64` |  |  |  |
+| `to_i32` | `Overflow (إذا يخسر)` |  |  |
+| `to_i64` | `Overflow (إذا يخسر)` |  |  |
+| `to_str` |  |  |  |
+| `to_u32` | `Overflow (إذا يخسر)` |  |  |
+| `to_u64` | `Overflow (إذا يخسر)` |  |  |
+| `trim` |  |  |  |
+| `trunc` |  |  |  |
+| `trusted_html` |  |  |  |
+| `upload_name` |  |  |  |
+| `upload_size` |  |  |  |
+| `upload_type` |  |  |  |
+| `upper` |  |  |  |
+| `user_id` |  |  |  |
+| `values` |  |  |  |
+| `verify_password` |  |  |  |
+| `weekday` |  |  |  |
+| `write_text` | `NotFound` `Denied` `InvalidPath` `IoError` |  | `fs` |
+
+### ج. أسماء الأخطاء والـtraps
+
+- **أخطاء الدوال المدمجة:** `Overflow` `DivisionByZero` `OutOfBounds` `InvalidNumber` `NotFound` `Denied` `InvalidPath` `InvalidData` `IoError` `DbError` `HttpError` `InvalidMail` `InvalidToken` `InvalidImage` `InvalidTime`.
+- **خطأ بناء النوع الجديد ويا `check`:** `InvalidValue`.
+- **traps:** `Overflow` `DivisionByZero` `OutOfBounds` `ContractViolation` (الثلاثة الأولى أخطاء أيضاً عند `checked_*` و`get` وغيرها).
+
+### د. القدرات والموارد
+
+- **القدرات:** `Dir` `Stdout` `Stderr` `Stdin` `Env` `Clock` `Db` `CurrentUser` `Secrets` `Http` `Uploads` `Mail` `Events`.
+- **`reads:`** `clock` `db` `env` `events` `fs` `io` `net` `secrets` `uploads` (أو `none`).
+- **`writes:`** `db` `events` `fs` `io` `mail` `net` `uploads` (أو `none`).
+
+### هـ. أكواد التشخيص
+
+| الكود | النوع | السبب المعتاد |
+| --- | --- | --- |
+| `E0001` | lexical | file larger than 1 MiB |
+| `E0002` | lexical | bad character, tab, unterminated string, comment after code |
+| `E0003` | lexical | more than 100,000 tokens |
+| `E0100` | parse | malformed statement or declaration, bad indentation |
+| `E0101` | parse | malformed expression, reserved word used as a name |
+| `E0102` | parse | nesting too deep |
+| `E0200` | type | unsupported construct, private type exposed |
+| `E0201` | type | duplicate name |
+| `E0202` | type | unreachable code |
+| `E0203` | type | wrong return form or unused result |
+| `E0204` | type | type mismatch in an expression, unhandled fallible call |
+| `E0205` | type | unknown name, function or module |
+| `E0206` | type | assignment to an immutable variable |
+| `E0207` | type | a path without `return` |
+| `E0208` | type | duplicate function |
+| `E0209` | type | non-`bool` condition |
+| `E0300` | codegen | unknown entry function, argument type not runnable |
+| `E0301` | backend | `rustc` failed |
+| `E0400` | io | cannot read the input file |
+| `E0401` | backend | `rustc` not installed |
+| `E0402` | io | cannot write the built program |
+| `E0403` | usage | wrong command line |
+| `E0600` | web | irq-web app error: routes, settings, migrations |
+
+<!-- generated: end -->

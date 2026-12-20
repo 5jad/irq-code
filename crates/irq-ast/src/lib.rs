@@ -1360,5 +1360,22 @@ pub fn builtin_errors(name: &str) -> Option<&'static [&'static str]> {
         .map(|(_, errors)| *errors)
 }
 
+/// Words that cannot name a function, parameter, local, struct, enum, variant,
+/// type, module or constant. (Struct and enum fields may use them, so that JSON
+/// names such as `type` fit.) Fixed for 1.x: a word added later would break
+/// programs that use it as a name.
+pub const RESERVED_WORDS: &[&str] = &[
+    "and", "as", "body", "bool", "break", "const", "continue", "dec", "else", "enum", "ensures",
+    "err", "errdef", "f64", "false", "fn", "for", "i32", "i64", "if", "in", "let", "match", "mod",
+    "mut", "none", "not", "null", "ok", "old", "opt", "or", "parallel", "pass", "pub", "reads",
+    "requires", "Result", "return", "some", "str", "struct", "test", "true", "try", "type", "u32",
+    "u64", "use", "while", "writes",
+];
+
+/// Whether `word` is reserved ([`RESERVED_WORDS`]).
+pub fn is_reserved(word: &str) -> bool {
+    RESERVED_WORDS.contains(&word)
+}
+
 /// Trap names are produced by the runtime and cannot be declared or caught.
 pub const TRAPS: &[&str] = &["ContractViolation"];

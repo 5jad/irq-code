@@ -74,11 +74,11 @@
     "keyword": {
       "patterns": [
         {
-          "match": "\\b(if|else|while|for|in|match|return|break|continue|pass|try)\\b",
+          "match": "\\b(if|else|while|for|in|match|return|break|continue|pass|try|parallel|as)\\b",
           "name": "keyword.control.irq"
         },
         {
-          "match": "\\b(let|mut|pub|mod|const|errdef)\\b",
+          "match": "\\b(let|mut|pub|mod|const|errdef|type)\\b",
           "name": "storage.modifier.irq"
         },
         {
@@ -98,7 +98,7 @@
     "type": {
       "patterns": [
         {
-          "match": "\\b(i32|i64|u32|u64|bool|str|dec|list|opt|map)\\b",
+          "match": "\\b(i32|i64|u32|u64|bool|str|dec|f64|list|opt|map)\\b",
           "name": "support.type.primitive.irq"
         },
         {
