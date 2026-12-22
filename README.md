@@ -181,6 +181,7 @@ pub fn demo() -> u64 | err(Overflow)
 | `irq fmt file.irq` | Canonical formatting (keeps comments) |
 | `irq fix [--write] file.irq` | Apply the machine fixes from the diagnostics (print, or save with `--write`) |
 | `irq lsp` | Language server: diagnostics, formatting, go to definition, hover |
+| `irq mcp` | MCP server for AI agents: check code, show which capabilities it needs, run it only with the ones granted, in a sandbox ([`docs/mcp.md`](docs/mcp.md)) |
 | `irq prompt` | Print the compact guide to put in a model's prompt |
 | `irq build --bin file.irq name` | Build `pub fn main` into a native command-line program |
 | `irq web new/add/check/map/explain/dev/build/serve` | HTTP APIs from a folder of features ([`docs/web.md`](docs/web.md)) |

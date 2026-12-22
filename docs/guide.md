@@ -1920,6 +1920,7 @@ What it means precisely:
 | `irq build <file.irq> <out.rlib>` | compile to a Rust library |
 | `irq build --bin <file.irq> <out>` | compile `pub fn main` into a native command-line program |
 | `irq lsp` | Language Server on stdin/stdout (diagnostics, formatting, go to definition, hover) |
+| `irq mcp` | MCP server for AI agents: check, show what code may do, run it with granted capabilities in a sandbox ([mcp.md](mcp.md)) |
 | `irq prompt` | print the compact language guide for AI models |
 
 ### Passing arguments to `run` / `interpret`

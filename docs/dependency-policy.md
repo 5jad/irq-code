@@ -18,3 +18,9 @@
 - `serde_json` تبعية تطوير للاختبارات فقط.
 - أدوات خارجية تُستدعى كعمليات منفصلة ولا تُربط: `rustc` (backend)، و`z3` (`irq verify`، اختيارية: غيابها يعطي `unknown`)، و`lark` في Python (اختبار الـgrammar فقط).
 - الكود المولّد يستخدم `std` فقط. لذلك ما زال TOCTOU في IO فجوة معلنة (`docs/threat-model.md`).
+
+## تحديث 2026-12-22
+
+- `stacker` (MIT/Apache-2.0، من مشروع rust-lang، وتسحب `psm` و`cc`) في `irq-interp` خارج wasm: يكبّر الـstack عند الحاجة في كل استدعاء IRQ، فالـrecursion العميقة تنتهي بـtrap `StepLimit` بدل stack overflow يوقف العملية كلها (خادم أو اختبار). البديل (حد عمق صغير) كان يكسر برامج صحيحة.
+- `rlimit` (MIT) في `irq` على Unix فقط: `irq mcp` يحدد ذاكرة ووقت CPU العملية الفرعية اللي تشغّل كود الوكيل، حتى لا تقدر قنبلة ذاكرة توقف الخادم. بدونها نحتاج `unsafe` لـ`setrlimit`.
+- `#![forbid(unsafe_code)]` باقٍ في كل crates `irq-*`؛ الـunsafe داخل هاتين المكتبتين فقط.

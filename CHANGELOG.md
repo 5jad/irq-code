@@ -5,6 +5,13 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **`irq mcp`: an MCP server for AI agents.** Tools to read the language guide, check a
+  module, show what each function may do (its capabilities, effects, errors and
+  contracts, read from the signature), run its tests, verify its contracts, and run a
+  function in a sandbox **only with the capabilities the user granted**. Each call runs
+  in a child process with an empty environment, the caller's stdin, a step budget, a
+  timeout and (on Unix) memory and CPU caps ([`docs/mcp.md`](docs/mcp.md)).
+
 - **Deep recursion traps instead of crashing.** The interpreter grows its native stack
   as IRQ calls nest, so recursion that hits the call limit ends in a clean
   `step_limit` trap on any thread (a test runner, a server worker) instead of a stack

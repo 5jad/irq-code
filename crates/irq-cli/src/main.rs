@@ -8,11 +8,30 @@ use std::{
 
 mod habits;
 mod lsp;
+mod mcp;
 
 use irq_diagnostics::{ByteSpan, Diagnostic, Label, SourceMap, codes, render_json};
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = env::args().collect();
+    // `irq mcp` runs each tool call as `irq __sandbox <memory> <cpu> <command...>`.
+    if args.get(1).is_some_and(|c| c == "__sandbox") {
+        match mcp::enter_sandbox(&args) {
+            Some(rest) => args = rest,
+            None => return ExitCode::from(2),
+        }
+    }
+    match args.get(1).map(String::as_str) {
+        Some("mcp") if args.len() == 2 => {
+            let stdin = std::io::stdin();
+            return ExitCode::from(mcp::serve(&mut stdin.lock(), &mut std::io::stdout()) as u8);
+        }
+        Some("__mcp-manifest") if args.len() == 3 => return mcp::manifest(Path::new(&args[2])),
+        Some("__mcp-run") if args.len() >= 5 => {
+            return mcp::run_child(Path::new(&args[2]), &args[3], &args[4], &args[5..]);
+        }
+        _ => {}
+    }
     // `irq build --bin <file.irq> <output>` builds a command-line program.
     let program =
         args.get(1).is_some_and(|c| c == "build") && args.get(2).is_some_and(|a| a == "--bin");
@@ -718,6 +737,8 @@ Web apps:
 Other:
   prompt                        print the language guide written for language models
   lsp                           start the language server on stdin/stdout
+  mcp                           start an MCP server for AI agents on stdin/stdout:
+                                check, manifest (what code may do), sandboxed run
   --version                     print the version
   --help                        print this help
 

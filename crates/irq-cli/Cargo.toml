@@ -23,6 +23,10 @@ irq-verify = { path = "../irq-verify" }
 irq-interp = { path = "../irq-interp" }
 irq-web = { path = "../irq-web" }
 
+# `irq mcp` caps the memory and CPU time of the process that runs a tool call.
+[target.'cfg(unix)'.dependencies]
+rlimit = "=0.10.2"
+
 [dev-dependencies]
 serde_json.workspace = true
 postgres.workspace = true

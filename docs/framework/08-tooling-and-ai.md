@@ -114,4 +114,4 @@ $ irq web explain POST /orders
 
 ## أسئلة مفتوحة
 
-- ❓ هل نوفر خادم MCP رسمي يعرض `map` و`explain` و`check` كأدوات لوكلاء AI؟ الاقتراح: نعم بعد الإصدار الأول.
+- ✅ خادم MCP رسمي: `irq mcp` ([`docs/mcp.md`](../mcp.md)) يعرض `check` و`manifest` (الصلاحيات من التوقيع) و`run` داخل sandbox بالصلاحيات الممنوحة فقط. أدوات `map` و`explain` لتطبيقات irq-web لاحقاً.
