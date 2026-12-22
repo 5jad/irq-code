@@ -15,7 +15,9 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 - **Deep recursion traps instead of crashing.** The interpreter grows its native stack
   as IRQ calls nest, so recursion that hits the call limit ends in a clean
   `step_limit` trap on any thread (a test runner, a server worker) instead of a stack
-  overflow that aborted the whole process.
+  overflow that aborted the whole process. Likewise text: building it costs one step
+  per 16 bytes and no single text may pass 256 MiB, so `s = s + s` in a loop ends in
+  `step_limit` instead of an allocation failure.
 
 - **Generic enums.** `enum Tree<T>` and `pub enum Either<A, B>` take type parameters like
   structs, and are named with their types (`Tree<i64>`). A variant finds `T` from its

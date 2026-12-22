@@ -405,6 +405,20 @@ pub fn set_tree_only(tree: bool) {
 
 const MAX_DEPTH: usize = 2_000;
 
+/// Text built per step of budget (see `Machine::charge`).
+const BYTES_PER_STEP: usize = 16;
+
+/// The longest text the interpreter builds; longer ends in `StepLimit`.
+pub(crate) const MAX_TEXT: usize = 256 * 1024 * 1024;
+
+/// Fails when joining texts of these lengths would pass `MAX_TEXT`.
+pub(crate) fn text_fits(left: usize, right: usize) -> Result<(), Trap> {
+    if left.saturating_add(right) > MAX_TEXT {
+        return Err(Trap::StepLimit);
+    }
+    Ok(())
+}
+
 /// Runs `f` with at least 256 KiB of stack left, moving to a fresh 2 MiB
 /// segment when the current one runs low. Every IRQ call goes through this, so
 /// recursion as deep as `MAX_DEPTH` traps cleanly on any thread (a 2 MiB test
@@ -566,6 +580,19 @@ impl<'m, 'h> Machine<'m, 'h> {
             return Err(Trap::StepLimit);
         }
         self.steps_left -= 1;
+        Ok(())
+    }
+
+    /// Charges the step budget for building `bytes` of text: one step per
+    /// `BYTES_PER_STEP`. Text that doubles in a loop then runs out of steps
+    /// long before it runs out of memory, on hosts with no memory cap.
+    pub(crate) fn charge(&mut self, bytes: usize) -> Result<(), Trap> {
+        let cost = (bytes / BYTES_PER_STEP) as u64;
+        if cost > self.steps_left {
+            self.steps_left = 0;
+            return Err(Trap::StepLimit);
+        }
+        self.steps_left -= cost;
         Ok(())
     }
 
@@ -1201,7 +1228,11 @@ impl<'m, 'h> Machine<'m, 'h> {
             BinaryOp::LessEqual => Value::Bool(order(&l, &r).is_le()),
             BinaryOp::Greater => Value::Bool(order(&l, &r).is_gt()),
             BinaryOp::GreaterEqual => Value::Bool(order(&l, &r).is_ge()),
-            BinaryOp::Add if ty == Type::Str => Value::Str(format!("{}{}", string(&l), string(&r))),
+            BinaryOp::Add if ty == Type::Str => {
+                text_fits(string(&l).len(), string(&r).len())?;
+                self.charge(string(&r).len())?;
+                Value::Str(format!("{}{}", string(&l), string(&r)))
+            }
             _ if ty == Type::Dec => {
                 let (Value::Dec(a), Value::Dec(b)) = (&l, &r) else {
                     unreachable!("checked: dec arithmetic on dec values")
@@ -1577,7 +1608,21 @@ impl<'m, 'h> Machine<'m, 'h> {
 
     /// A built-in applied to its argument values (`ty` is the concrete result
     /// type). Closure built-ins are not here: they run their closure themselves.
+    /// Text a built-in returns is charged to the step budget.
     fn intrinsic_values(
+        &mut self,
+        name: &str,
+        values: Vec<Value>,
+        ty: &Type,
+    ) -> Result<Result<Value, Failure>, Exit> {
+        let result = self.intrinsic_raw(name, values, ty)?;
+        if let Ok(Value::Str(text)) = &result {
+            self.charge(text.len())?;
+        }
+        Ok(result)
+    }
+
+    fn intrinsic_raw(
         &mut self,
         name: &str,
         values: Vec<Value>,
@@ -1832,6 +1877,13 @@ impl<'m, 'h> Machine<'m, 'h> {
             }
             "replace" => {
                 let (s, from, to) = (string(&values[0]), string(&values[1]), string(&values[2]));
+                if !from.is_empty() && to.len() > from.len() {
+                    let grows = s
+                        .matches(from)
+                        .count()
+                        .saturating_mul(to.len() - from.len());
+                    text_fits(s.len(), grows)?;
+                }
                 Value::Str(if from.is_empty() {
                     s.to_owned()
                 } else {

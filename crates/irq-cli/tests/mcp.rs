@@ -249,8 +249,8 @@ fn runs_only_with_granted_capabilities_in_a_sandbox() {
     assert_eq!(answers[4].0["stdout"], "/sandbox");
     assert_eq!(answers[5].0["stdout"], "piped text");
     // Runaway programs end their own process, not the server.
-    #[cfg(target_os = "linux")]
-    assert_eq!(answers[6].0["status"], "resource_limit");
+    // Text that doubles runs out of steps long before memory, on every host.
+    assert_eq!(answers[6].0["trap"], "StepLimit", "{}", answers[6].0);
     assert_eq!(answers[7].0["status"], "timeout");
     assert_eq!(answers[8].0["trap"], "StepLimit");
     assert_eq!(answers[9].0["status"], "usage_error");

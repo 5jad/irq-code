@@ -82,7 +82,8 @@ Every tool call runs in its own child `irq` process:
 - an **empty environment** (plus the call's `env` when `Env` or `Secrets` is granted);
 - **stdin** is the call's `stdin` text, never the server's (which carries the protocol);
 - a **step budget** (`steps`, default 10 000 000) and the interpreter's call-depth limit,
-  which end in a `StepLimit` trap;
+  which end in a `StepLimit` trap. Building text costs one step per 16 bytes and no text
+  may pass 256 MiB, so text that doubles in a loop stops at a few hundred MiB on any host;
 - a **wall-clock timeout** (`timeout_ms`, default 10 s, at most 60 s): `timeout`;
 - a **CPU-time limit** on Unix, and on Linux **1 GiB of address space**: a program that
   allocates without bound ends with `resource_limit`.

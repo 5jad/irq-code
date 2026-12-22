@@ -1414,9 +1414,11 @@ impl<'m> Machine<'m, '_> {
                 }
                 Op::Concat => {
                     let r = pop(&mut self.stack);
+                    self.charge(string(&r).len())?;
                     let Some(Value::Str(l)) = self.stack.last_mut() else {
                         unreachable!("checked str")
                     };
+                    crate::text_fits(l.len(), string(&r).len())?;
                     l.push_str(string(&r));
                 }
                 Op::NegInt(kind) => {
@@ -1571,9 +1573,12 @@ impl<'m> Machine<'m, '_> {
                 }
                 Op::AppendInPlace(slot, count) => {
                     let parts = pop_n(&mut self.stack, *count as usize);
+                    let added: usize = parts.iter().map(|p| string(p).len()).sum();
+                    self.charge(added)?;
                     let Value::Str(target) = &mut self.stack[base + *slot as usize] else {
                         unreachable!("checked str")
                     };
+                    crate::text_fits(target.len(), added)?;
                     for part in &parts {
                         target.push_str(string(part));
                     }

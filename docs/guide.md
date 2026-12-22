@@ -1045,7 +1045,8 @@ functions too.
 
 `Overflow`, `DivisionByZero`, `OutOfBounds` (only from a proven-in-bounds access that the
 compiler generated, see [§12](#12-lists-and-maps)), `ContractViolation`, and, in the interpreter,
-`StepLimit` (the program ran too long). `ContractViolation` cannot be declared as an error.
+`StepLimit` (the program ran too long, recursed past 2000 calls, or built text past its
+budget of 16 bytes a step or 256 MiB). `ContractViolation` cannot be declared as an error.
 
 ---
 
