@@ -129,6 +129,10 @@ pub(crate) fn open_database(loaded: &Loaded, target: &DbTarget) -> Result<(), Ve
         wasm: web.wasm,
     });
     crate::db_runtime::__rt_http_set_allow(&loaded.app.http);
+    // `irq web dev` and `irq web test` run sandboxed code with this same program.
+    if let Ok(exe) = std::env::current_exe() {
+        crate::db_runtime::__rt_sandbox_set_binary(&exe.to_string_lossy());
+    }
     crate::db_runtime::__rt_http_set_limits(web.http_timeout_seconds, web.http_max_reply_bytes);
     let files = crate::statics::read_all(&loaded.app)
         .map_err(|m| vec![WebDiagnostic::web(Some(PathBuf::from("static")), None, m)])?;
@@ -294,6 +298,30 @@ impl irq_interp::DbHost for Sqlite {
             "http_post_with" => {
                 crate::db_runtime::__rt_http("POST", &text(0), Some(&text(1)), &text(2))
                     .map(DbValue::Text)
+            }
+            "sandbox_check" => Ok(DbValue::Text(crate::db_runtime::__rt_sandbox(
+                "check",
+                &text(0),
+                "",
+                &[],
+            ))),
+            "sandbox_verify" => Ok(DbValue::Text(crate::db_runtime::__rt_sandbox(
+                "verify",
+                &text(0),
+                "",
+                &[],
+            ))),
+            "sandbox_run" => {
+                let packed = text(2);
+                let mut parts = packed.split('\0');
+                let count: usize = parts.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+                let args: Vec<String> = parts.take(count).map(str::to_owned).collect();
+                Ok(DbValue::Text(crate::db_runtime::__rt_sandbox(
+                    "run",
+                    &text(0),
+                    &text(1),
+                    &args,
+                )))
             }
             "http_post_stream" => {
                 let paths = text(4);

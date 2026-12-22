@@ -417,6 +417,9 @@ test "name"          # §22، بنفس الملف
 | `reverse` |  |  |  |
 | `round` |  |  |  |
 | `round_dec` |  |  |  |
+| `sandbox_check` |  |  |  |
+| `sandbox_run` |  |  |  |
+| `sandbox_verify` |  |  |  |
 | `save_upload` |  |  | `uploads` |
 | `script` |  |  |  |
 | `send_mail` | `InvalidMail` |  | `mail` |
@@ -465,7 +468,7 @@ test "name"          # §22، بنفس الملف
 
 ### د. القدرات والموارد
 
-- **القدرات:** `Dir` `Stdout` `Stderr` `Stdin` `Env` `Clock` `Db` `CurrentUser` `Secrets` `Http` `Uploads` `Mail` `Events`.
+- **القدرات:** `Dir` `Stdout` `Stderr` `Stdin` `Env` `Clock` `Db` `CurrentUser` `Secrets` `Http` `Uploads` `Mail` `Events` `Sandbox`.
 - **`reads:`** `clock` `db` `env` `events` `fs` `io` `net` `secrets` `uploads` (أو `none`).
 - **`writes:`** `db` `events` `fs` `io` `mail` `net` `uploads` (أو `none`).
 

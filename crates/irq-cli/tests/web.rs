@@ -1856,6 +1856,103 @@ fn http_post_stream_sends_chunks_to_listeners_as_they_arrive() {
     let _ = std::fs::remove_dir_all(&app);
 }
 
+#[test]
+fn sandbox_runs_code_from_a_request_in_its_own_process() {
+    let app = temp_dir("sandbox");
+    let write = |path: &str, text: &str| {
+        let full = app.join(path);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(full, text).unwrap();
+    };
+    write("irq.toml", "[package]\nname = \"lab\"\n");
+    write(
+        "app/lab/routes/index.irq",
+        "pub struct Payload\n  source: str\n  function: str\n  args: list<str>\n\npub fn post(payload: Payload, sandbox: Sandbox) -> str\n  auth: none\n  body:\n    return sandbox_run(sandbox, payload.source, payload.function, payload.args)\n",
+    );
+    write(
+        "app/lab/routes/check.irq",
+        "pub struct Payload\n  source: str\n\npub fn post(payload: Payload, sandbox: Sandbox) -> str\n  auth: none\n  body:\n    return sandbox_check(sandbox, payload.source)\n",
+    );
+    let app_s = app.to_str().unwrap();
+    let (ok, checked) = json_of(&["web", "check", app_s]);
+    assert!(ok, "{checked}");
+    let binary = app.join(format!("lab{}", std::env::consts::EXE_SUFFIX));
+    let built = irq()
+        .args(["web", "build", app_s])
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stdout)
+    );
+    let mut command = Command::new(&binary);
+    command
+        .args(["--port", "0"])
+        .env("IRQ_BIN", env!("CARGO_BIN_EXE_irq"))
+        .env("MODEL_KEY", "sk-secret");
+    let mut dev_command = irq();
+    dev_command
+        .args(["web", "dev", app_s, "--port", "0"])
+        .env("MODEL_KEY", "sk-secret");
+    let (built, dev) = (launch(command), launch(dev_command));
+
+    let program = "mod zakat\n\npub fn due(wealth: dec, nisab: dec) -> dec\n  requires: nisab >= 0.0\n  ensures: result >= 0.0\n  body:\n    if wealth < nisab:\n      return 0.0\n    return round_dec(wealth * 0.025, 2)\n\npub fn peek(env: Env) -> str\n  reads: env\n  body:\n    match env_var(env, \"MODEL_KEY\"):\n      some(k):\n        return k\n      none:\n        return \"unset\"\n\npub fn grow(n: i64) -> u64\n  body:\n    let mut s: str = \"x\"\n    for i in range(0, n):\n      s = s + s\n    return len(s)\n";
+    let post = |port: u16, path: &str, body: serde_json::Value| -> Value {
+        let body = body.to_string();
+        let request = format!(
+            "POST {path} HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let (status, _, reply) = raw(port, request.as_bytes());
+        assert_eq!(status, 200, "{reply}");
+        let inner: String = serde_json::from_str(&reply).expect("a JSON string");
+        serde_json::from_str(&inner).expect("the sandbox answers JSON")
+    };
+    for port in [built.port, dev.port] {
+        let run = |function: &str, args: &[&str]| {
+            post(
+                port,
+                "/lab",
+                serde_json::json!({"source": program, "function": function, "args": args}),
+            )
+        };
+        let due = run("due", &["12000000", "8500000"]);
+        assert_eq!(due["status"], "ok", "{due}");
+        assert_eq!(due["value"], serde_json::json!(300000));
+        // The server's environment does not reach the program.
+        assert_eq!(run("peek", &[])["value"], "unset");
+        // Runaway text ends in a trap in the child, not in the server.
+        assert_eq!(run("grow", &["64"])["trap"], "StepLimit");
+        let bad = post(
+            port,
+            "/lab/check",
+            serde_json::json!({"source": "mod x\n\npub fn f() -> i64\n  body:\n    return \"a\"\n"}),
+        );
+        assert_eq!(bad["status"], "error");
+        assert_eq!(bad["diagnostics"][0]["labels"][0]["file"], "main.irq");
+        let good = post(port, "/lab/check", serde_json::json!({"source": program}));
+        assert_eq!(good["status"], "ok", "{good}");
+    }
+    drop((built, dev));
+
+    // Without the irq program the answer says so instead of failing the route.
+    let mut command = Command::new(&binary);
+    command
+        .args(["--port", "0"])
+        .env("IRQ_BIN", app.join("no-such-irq"));
+    let built = launch(command);
+    let answer = post(
+        built.port,
+        "/lab/check",
+        serde_json::json!({"source": program}),
+    );
+    assert_eq!(answer["status"], "unavailable", "{answer}");
+    drop(built);
+    let _ = std::fs::remove_dir_all(&app);
+}
+
 mod lsp {
     use super::*;
     use serde_json::json;
@@ -3035,7 +3132,7 @@ fn files_are_payload_fields_and_downloads_are_answers_only() {
             "app/items/routes/index.irq",
             "pub fn get(db: Db, uploads: Uploads) -> i64\n  auth: none\n  reads: db\n  body:\n    return 1\n",
         )],
-        "secrets, http, uploads, mail, db",
+        "secrets, http, uploads, mail, events, sandbox, db",
     );
     // A text field cannot become a file.
     assert_rejects(

@@ -245,6 +245,7 @@ const DB_RUNTIME: &str = r#"
 #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct IrqHttp;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct IrqMail;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct IrqEvents;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct IrqSandbox;
 
 /// Queues a message for this request (see http_runtime.rs).
 #[allow(dead_code)]
@@ -1046,7 +1047,7 @@ type DbIds = Option<BTreeSet<String>>;
 fn uses_db(modules: &[&Module]) -> DbIds {
     let native = |f: &irq_hir::Function| {
         let mut found = f.parameters.iter().any(
-            |(_, t)| matches!(t, Type::Cap(c) if c == "Db" || c == "CurrentUser" || c == "Http" || c == "Mail" || c == "Events"),
+            |(_, t)| matches!(t, Type::Cap(c) if c == "Db" || c == "CurrentUser" || c == "Http" || c == "Mail" || c == "Events" || c == "Sandbox"),
         );
         irq_hir::visit_expressions(f, &mut |e| {
             if let ExpressionKind::Intrinsic { name, .. } = &e.kind
@@ -2630,6 +2631,20 @@ fn emit_intrinsic(name: &str, args: &[Expression], ty: &Type) -> Result<String, 
         ),
         "http_post_with" => format!(
             "__rt_http_post_with({}, {}, {})",
+            emit_borrow(&args[1])?,
+            emit_borrow(&args[2])?,
+            emit_borrow(&args[3])?
+        ),
+        "sandbox_check" => format!(
+            "__rt_sandbox(\"check\", {}, \"\", &[])",
+            emit_borrow(&args[1])?
+        ),
+        "sandbox_verify" => format!(
+            "__rt_sandbox(\"verify\", {}, \"\", &[])",
+            emit_borrow(&args[1])?
+        ),
+        "sandbox_run" => format!(
+            "__rt_sandbox(\"run\", {}, {}, {})",
             emit_borrow(&args[1])?,
             emit_borrow(&args[2])?,
             emit_borrow(&args[3])?

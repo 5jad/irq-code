@@ -1813,7 +1813,7 @@ fn build_feature(
             let mut inputs = Vec::new();
             let order = [
                 "path", "query", "payload", "user", "lang", "clock", "env", "secrets", "http",
-                "uploads", "mail", "events", "db",
+                "uploads", "mail", "events", "sandbox", "db",
             ];
             let mut last = 0;
             for p in &f.parameters {
@@ -1868,6 +1868,7 @@ fn build_feature(
                     "uploads" => ("Uploads", Input::Capability("Uploads".into())),
                     "mail" => ("Mail", Input::Capability("Mail".into())),
                     "events" => ("Events", Input::Capability("Events".into())),
+                    "sandbox" => ("Sandbox", Input::Capability("Sandbox".into())),
                     "user" => ("CurrentUser", Input::Capability("CurrentUser".into())),
                     "lang" => ("i18n.Lang", Input::Lang),
                     other => {
@@ -1875,7 +1876,7 @@ fn build_feature(
                             Some(relative.clone()),
                             Some(f.line),
                             format!(
-                                "`{}` parameter `{other}`: a route takes `path: Path`, `query: Query`, `payload: Payload`, `user: CurrentUser`, `lang: i18n.Lang`, `clock: Clock`, `env: Env`, `secrets: Secrets`, `http: Http`, `uploads: Uploads`, `mail: Mail`, `events: Events` and `db: Db`, in that order",
+                                "`{}` parameter `{other}`: a route takes `path: Path`, `query: Query`, `payload: Payload`, `user: CurrentUser`, `lang: i18n.Lang`, `clock: Clock`, `env: Env`, `secrets: Secrets`, `http: Http`, `uploads: Uploads`, `mail: Mail`, `events: Events`, `sandbox: Sandbox` and `db: Db`, in that order",
                                 f.name
                             ),
                         ));
@@ -1888,7 +1889,7 @@ fn build_feature(
                         Some(relative.clone()),
                         Some(f.line),
                         format!(
-                            "`{}`: parameters go in the order path, query, payload, user, lang, clock, env, secrets, http, uploads, mail, db",
+                            "`{}`: parameters go in the order path, query, payload, user, lang, clock, env, secrets, http, uploads, mail, events, sandbox, db",
                             f.name
                         ),
                     ));

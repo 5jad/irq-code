@@ -73,7 +73,7 @@ The agent is expected to show the user the manifest and ask. What each grant giv
 | `Stdin` | reads the `stdin` text of the call |
 | `Env`, `Secrets` | see only the `env` variables of the call, never the server's |
 | `Clock` | the real clock |
-| `Db`, `Http`, `Mail`, `Uploads`, `Events`, `CurrentUser`, `Dir` | not provided: `unavailable` |
+| `Db`, `Http`, `Mail`, `Uploads`, `Events`, `Sandbox`, `CurrentUser`, `Dir` | not provided: `unavailable` |
 
 ## The sandbox
 

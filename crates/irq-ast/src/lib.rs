@@ -866,6 +866,9 @@ pub const INTRINSICS: &[(&str, &[&str])] = &[
     ("download", &["NotFound"]),
     ("delete_upload", &["NotFound"]),
     ("thumbnail", &["NotFound", "InvalidImage"]),
+    ("sandbox_check", &[]),
+    ("sandbox_run", &[]),
+    ("sandbox_verify", &[]),
     ("send_mail", &["InvalidMail"]),
     ("publish", &[]),
     ("listen", &[]),
@@ -1065,6 +1068,9 @@ pub const NATIVE_INTRINSICS: &[&str] = &[
     "publish",
     "listen",
     "thumbnail",
+    "sandbox_check",
+    "sandbox_run",
+    "sandbox_verify",
 ];
 
 /// Database built-ins: `(db, "literal SQL", [params])`.
@@ -1114,6 +1120,7 @@ pub const CAPABILITIES: &[&str] = &[
     "Uploads",
     "Mail",
     "Events",
+    "Sandbox",
 ];
 
 pub fn is_capability(ty: &str) -> bool {

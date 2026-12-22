@@ -147,7 +147,9 @@ from `read_secret`): `http_get_with(http, url, headers)` / `http_post_with(http,
 `headers: map<str, str>`. Streaming a model's reply to the browser:
 `try http_post_stream(http, url, json, headers, events, topic, paths)` (`writes: events, net`)
 publishes each piece found at the JSON pointers in `paths: list<str>` to `topic` at once and
-returns the whole text.
+returns the whole text. Running IRQ source the app received (from a model, say):
+`sandbox_check(sandbox, source)`, `sandbox_run(sandbox, source, function, args)` and
+`sandbox_verify(sandbox, source)` (`sandbox: Sandbox`, no effect) return JSON text, never fail.
 
 ## Web pages (HTML)
 `Html` is a type; a `str` is never `Html`. Build it with `text(s)` (escapes),

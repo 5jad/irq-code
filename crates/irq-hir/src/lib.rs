@@ -147,7 +147,7 @@ impl Type {
                 Ok(Self::Param(name.to_owned()))
             }
             "Stdout" | "Stderr" | "Stdin" | "Env" | "Clock" | "Db" | "CurrentUser" | "Secrets"
-            | "Http" | "Uploads" | "Mail" | "Events" => Ok(Self::Cap(name.to_owned())),
+            | "Http" | "Uploads" | "Mail" | "Events" | "Sandbox" => Ok(Self::Cap(name.to_owned())),
             other if irq_ast::map_types(other).is_some() => {
                 let (key, value) = irq_ast::map_types(other).unwrap_or_default();
                 Ok(Self::Map(
@@ -1502,7 +1502,10 @@ fn lower_expr(
                     ("http_get_with", 2) | ("http_post_with" | "http_post_stream", 3) => {
                         Some(Type::Map(Box::new(Type::Str), Box::new(Type::Str)))
                     }
-                    ("http_post_stream", 6) => Some(Type::List(Box::new(Type::Str))),
+                    ("http_post_stream", 6) | ("sandbox_run", 3) => {
+                        Some(Type::List(Box::new(Type::Str)))
+                    }
+                    ("sandbox_check" | "sandbox_run" | "sandbox_verify", _) => Some(Type::Str),
                     ("print" | "env_var" | "has_role" | "verify_password" | "read_secret", 1)
                     | (
                         "http_get" | "http_post" | "http_get_with" | "http_post_with"
@@ -1555,7 +1558,8 @@ fn lower_expr(
                 "assert" | "end_session" => Type::Unit,
                 "has_role" | "verify_password" => Type::Bool,
                 "hash_password" | "start_session" | "http_get" | "http_post" | "http_get_with"
-                | "http_post_with" | "http_post_stream" => Type::Str,
+                | "http_post_with" | "http_post_stream" | "sandbox_check" | "sandbox_run"
+                | "sandbox_verify" => Type::Str,
                 "text" | "element" | "fragment" | "page" | "trusted_html" | "stylesheet"
                 | "script" => Type::Html,
                 "upload_name" | "upload_type" | "save_upload" | "thumbnail" => Type::Str,
@@ -1920,7 +1924,8 @@ fn expression_type(
                 "assert" | "end_session" => Type::Unit,
                 "has_role" | "verify_password" => Type::Bool,
                 "hash_password" | "start_session" | "http_get" | "http_post" | "http_get_with"
-                | "http_post_with" | "http_post_stream" => Type::Str,
+                | "http_post_with" | "http_post_stream" | "sandbox_check" | "sandbox_run"
+                | "sandbox_verify" => Type::Str,
                 "text" | "element" | "fragment" | "page" | "trusted_html" | "stylesheet"
                 | "script" => Type::Html,
                 "upload_name" | "upload_type" | "save_upload" | "thumbnail" => Type::Str,

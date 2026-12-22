@@ -174,6 +174,7 @@ pub fn audit(app: &WebApp, modules: &[Module]) -> Audit {
         let mut sends_mail = false;
         let mut reads_secret: Vec<String> = Vec::new();
         let mut calls_out: Vec<String> = Vec::new();
+        let mut runs_code = false;
         let mut statements = Vec::new();
         for qualified in &reached {
             let Some((f, file)) = function(app, modules, qualified) else {
@@ -186,6 +187,9 @@ pub fn audit(app: &WebApp, modules: &[Module]) -> Audit {
                     }
                     if name == "send_mail" {
                         sends_mail = true;
+                    }
+                    if name.starts_with("sandbox_") {
+                        runs_code = true;
                     }
                     if matches!(
                         name.as_str(),
@@ -282,9 +286,20 @@ pub fn audit(app: &WebApp, modules: &[Module]) -> Audit {
                 file: route.file.clone(),
                 line: Some(route.line),
                 message: format!(
-                    "calls {}: check what it sends there, and that a slow reply cannot hold the request (the timeout is 10 s)",
-                    calls_out.join(", ")
+                    "calls {}: check what it sends there, and that a slow reply cannot hold the request (the timeout is {} s)",
+                    calls_out.join(", "),
+                    app.web.http_timeout_seconds
                 ),
+            });
+        }
+        if runs_code {
+            findings.push(Finding {
+                level: "review",
+                kind: "runs_code",
+                route: Some(label.clone()),
+                file: route.file.clone(),
+                line: Some(route.line),
+                message: "runs IRQ source it is given in a sandboxed process (no environment, no files, no network, capped time and memory); check who may call it and how often".into(),
             });
         }
         if !reads_secret.is_empty() {

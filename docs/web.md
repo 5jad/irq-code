@@ -170,7 +170,7 @@ A route's parameters must use these names and types, in this order:
 | `query: Query` | `?a=1&b=x`; fields are `str`, `bool`, integers or `opt` of one (missing = `none`) | `400` with `"field"`; unknown and repeated keys are rejected |
 | `payload: Payload` | the JSON body, decoded strictly ([guide §13](guide.md#13-strings-and-json)) | `415` without `Content-Type: application/json`; `400` with the `"field"` where decoding stopped, such as `items[1].quantity` |
 | `user: CurrentUser` | the session of the request (`auth: user` or `role(...)` only) | `401`/`403` before anything else ([below](#who-may-call-a-route)) |
-| `clock: Clock`, `env: Env`, `secrets: Secrets`, `http: Http`, `uploads: Uploads`, `mail: Mail`, `events: Events`, `db: Db` | granted by the server | — |
+| `clock: Clock`, `env: Env`, `secrets: Secrets`, `http: Http`, `uploads: Uploads`, `mail: Mail`, `events: Events`, `sandbox: Sandbox`, `db: Db` | granted by the server | — |
 
 (`body` is reserved by the language for the `body:` section, hence `payload`.)
 
@@ -1099,6 +1099,37 @@ pub fn post(payload: Payload, secrets: Secrets, http: Http, events: Events) -> s
   and `timeout_seconds`, so raise them for long answers.
 - The common shapes: `/choices/0/delta/content` (OpenAI-style chat completions, DeepSeek),
   `/delta/text` (Anthropic messages), `/candidates/0/content/parts/0/text` (Gemini).
+
+## Running code it is given: `Sandbox`
+
+An app can check and run IRQ source it receives, such as a program a language model
+wrote to compute an answer, without trusting it:
+
+```text
+pub fn post(payload: Payload, sandbox: Sandbox) -> str
+  auth: user
+  body:
+    let checked: str = sandbox_check(sandbox, payload.source)
+    return sandbox_run(sandbox, payload.source, "due", ["12000000", "8500000"])
+```
+
+| Built-in | Answer (JSON text, read it with `decode_json`) |
+| --- | --- |
+| `sandbox_check(sandbox, source)` | what `irq check` prints: `{"status":"ok",...}` or `{"status":"error","diagnostics":[...]}` with fixes |
+| `sandbox_run(sandbox, source, function, args)` | `{"status":"ok","value":...,"stdout":...,"stderr":...}`, `err`, `trap` or `usage_error`; `args: list<str>` as on the command line |
+| `sandbox_verify(sandbox, source)` | what `irq verify` prints: each contract proved, refuted with a counterexample, or unknown |
+
+- **The code runs in a process of its own**, the `irq` program (`IRQ_BIN`, or `irq` on
+  `PATH`; `irq web dev` and `irq web test` use themselves): an empty environment, no
+  input, 10 seconds (30 for `verify`), a CPU cap on Unix and 1 GiB of memory on Linux,
+  10 000 000 interpreter steps. It cannot read the server's secrets, files, database or
+  network, whatever the source says.
+- **The answer is always JSON; the built-ins never fail.** Instead of a result it can say
+  `{"status":"timeout"}`, `"resource_limit"`, `"busy"` (more than 4 programs at once),
+  `"unavailable"` (no `irq` program) or `"error"` (source over 256 KiB).
+- Diagnostics name the file `main.irq`.
+- `irq web audit` lists each route that runs code (`runs_code`). Give such a route
+  `auth: user` and a rate limit of your own: every call starts a process.
 - **The log** names the host and the kind of failure, never the URL, because a URL can
   carry a secret in its query.
 - `irq web audit` lists every route that calls out, with the hosts it calls.

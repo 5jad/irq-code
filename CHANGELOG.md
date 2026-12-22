@@ -16,6 +16,10 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
   JSON pointers such as `/choices/0/delta/content`, to the browser at once through an
   event stream, then returns the whole text
   ([web.md](docs/web.md#streaming-a-reply-http_post_stream)).
+  A route that takes `sandbox: Sandbox` can check, run and verify IRQ source it is given
+  (`sandbox_check`, `sandbox_run`, `sandbox_verify`), each in a process of its own with
+  an empty environment and capped time and memory, the isolation of `irq mcp`
+  ([web.md](docs/web.md#running-code-it-is-given-sandbox)).
 
 - **`irq mcp`: an MCP server for AI agents.** Tools to read the language guide, check a
   module, show what each function may do (its capabilities, effects, errors and

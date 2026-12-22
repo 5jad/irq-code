@@ -1074,6 +1074,176 @@ pub(crate) fn __rt_http_stream(
     Ok(whole)
 }
 
+// ---------------------------------------------------------------- sandbox
+//
+// `sandbox_check`, `sandbox_run` and `sandbox_verify` hand IRQ source (written
+// by a language model, say) to the `irq` program, in a process of its own: an
+// empty environment, no input, capped memory (Linux) and CPU time (Unix), a
+// wall-clock limit, at most `__RT_SANDBOX_AT_ONCE` at a time. The answer is
+// that program's JSON, or `{"status": ...}` saying why there is none.
+
+static __RT_SANDBOX_BIN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static __RT_SANDBOX_RUNNING: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+static __RT_SANDBOX_NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+const __RT_SANDBOX_AT_ONCE: usize = 4;
+const __RT_SANDBOX_SOURCE: usize = 256 * 1024;
+const __RT_SANDBOX_OUTPUT: usize = 256 * 1024;
+
+pub(crate) fn __rt_sandbox_set_binary(path: &str) {
+    *__RT_SANDBOX_BIN.lock().unwrap_or_else(|e| e.into_inner()) = Some(path.to_string());
+}
+
+fn __rt_sandbox_status(status: &str, message: &str) -> String {
+    let mut out = String::from("{\"status\":\"");
+    out.push_str(status);
+    out.push_str("\",\"message\":\"");
+    for c in message.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out.push_str("\"}");
+    out
+}
+
+struct __RtSandboxSlot;
+
+impl Drop for __RtSandboxSlot {
+    fn drop(&mut self) {
+        __RT_SANDBOX_RUNNING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Runs `irq <command>` on `source`: `check`, `verify`, or `run` (the
+/// interpreter, calling `function` with `args`, printed output captured).
+pub(crate) fn __rt_sandbox(command: &str, source: &str, function: &str, args: &[String]) -> String {
+    use std::io::Read;
+    if source.len() > __RT_SANDBOX_SOURCE {
+        return __rt_sandbox_status("error", "the source is larger than 256 KiB");
+    }
+    if __RT_SANDBOX_RUNNING.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        >= __RT_SANDBOX_AT_ONCE
+    {
+        __RT_SANDBOX_RUNNING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        return __rt_sandbox_status("busy", "too many programs are running; try again");
+    }
+    let _slot = __RtSandboxSlot;
+    let binary = __RT_SANDBOX_BIN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .or_else(|| std::env::var("IRQ_BIN").ok())
+        .unwrap_or_else(|| "irq".to_string());
+    let n = __RT_SANDBOX_NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("irq-sandbox-{}-{}", std::process::id(), n));
+    let file = dir.join("main.irq");
+    if std::fs::create_dir_all(&dir).is_err() || std::fs::write(&file, source).is_err() {
+        return __rt_sandbox_status(
+            "unavailable",
+            "cannot write the program to a temporary file",
+        );
+    }
+    let path = file.to_string_lossy().to_string();
+    let verify = command == "verify";
+    let seconds: u64 = if verify { 30 } else { 10 };
+    let mut argv: Vec<String> = vec![
+        "__sandbox".to_string(),
+        "1024".to_string(),
+        (seconds + 1).to_string(),
+    ];
+    match command {
+        "run" => {
+            argv.extend([
+                "__mcp-run".to_string(),
+                path.clone(),
+                function.to_string(),
+                "10000000".to_string(),
+            ]);
+            argv.extend(args.iter().cloned());
+        }
+        "verify" => argv.extend(["verify".to_string(), path.clone()]),
+        _ => argv.extend(["check".to_string(), path.clone()]),
+    }
+    let mut child = std::process::Command::new(&binary);
+    child
+        .args(&argv)
+        .env_clear()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    // The solver is a program of its own; Windows processes need these to start.
+    let mut keep: Vec<&str> = vec!["SystemRoot", "SYSTEMROOT", "TEMP", "TMP"];
+    if verify {
+        keep.extend(["PATH", "IRQ_Z3"]);
+    }
+    for name in keep {
+        if let Ok(value) = std::env::var(name) {
+            child.env(name, value);
+        }
+    }
+    let answer = match child.spawn() {
+        Err(_) => __rt_sandbox_status(
+            "unavailable",
+            "the irq program was not found: install it, or set IRQ_BIN to its path",
+        ),
+        Ok(mut child) => {
+            let reader = child.stdout.take().map(|mut out| {
+                std::thread::spawn(move || {
+                    let mut kept = Vec::new();
+                    let mut buffer = [0u8; 8192];
+                    while let Ok(n) = out.read(&mut buffer) {
+                        if n == 0 {
+                            break;
+                        }
+                        let room = __RT_SANDBOX_OUTPUT.saturating_sub(kept.len());
+                        kept.extend_from_slice(&buffer[..n.min(room)]);
+                    }
+                    kept
+                })
+            });
+            let started = std::time::Instant::now();
+            let timed_out = loop {
+                match child.try_wait() {
+                    Ok(Some(_)) => break false,
+                    Ok(None) if started.elapsed() >= std::time::Duration::from_secs(seconds) => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break true;
+                    }
+                    Ok(None) => std::thread::sleep(std::time::Duration::from_millis(2)),
+                    Err(_) => break false,
+                }
+            };
+            let out = reader.and_then(|r| r.join().ok()).unwrap_or_default();
+            let text = String::from_utf8_lossy(&out).trim().to_string();
+            if timed_out {
+                __rt_sandbox_status("timeout", "the program was stopped at its time limit")
+            } else if text.starts_with('{') && text.ends_with('}') {
+                let mut escaped = String::new();
+                for c in path.chars() {
+                    match c {
+                        '\\' => escaped.push_str("\\\\"),
+                        '"' => escaped.push_str("\\\""),
+                        c => escaped.push(c),
+                    }
+                }
+                text.replace(&escaped, "main.irq")
+            } else {
+                __rt_sandbox_status(
+                    "resource_limit",
+                    "the program was stopped: it used more memory or CPU time than allowed",
+                )
+            }
+        }
+    };
+    let _ = std::fs::remove_dir_all(&dir);
+    answer
+}
+
 /// The string at a JSON pointer (`/a/0/b`) in a JSON document, if there is one.
 pub(crate) fn __rt_json_pointer(json: &str, pointer: &str) -> Option<String> {
     let mut parser = __RtJsonWalk {

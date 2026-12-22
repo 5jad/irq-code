@@ -2473,6 +2473,8 @@ fn intrinsic(
         "http_post" | "http_get_with" => 3,
         "http_post_with" => 4,
         "http_post_stream" => 7,
+        "sandbox_check" | "sandbox_verify" => 2,
+        "sandbox_run" => 4,
         "trim" | "upper" | "lower" | "sort" | "reverse" | "abs" | "weekday" | "to_dec"
         | "int_part" | "parse_dec" | "error_message" => 1,
         "round_dec" | "format_dec" => 2,
@@ -2790,6 +2792,15 @@ fn intrinsic(
                 return Err(format!("`<{tag}>` has no children: pass `[]`"));
             }
             "Html".to_owned()
+        }
+        "sandbox_check" | "sandbox_verify" | "sandbox_run" => {
+            expect(0, "Sandbox")?;
+            expect(1, "str")?;
+            if name == "sandbox_run" {
+                expect(2, "str")?;
+                expect(3, "list<str>")?;
+            }
+            "str".to_owned()
         }
         "http_post_stream" => {
             expect(0, "Http")?;

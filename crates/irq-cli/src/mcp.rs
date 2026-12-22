@@ -41,6 +41,7 @@ pub(crate) const CAPABILITIES: &[&str] = &[
     "Uploads",
     "Mail",
     "Events",
+    "Sandbox",
     "Dir",
 ];
 

@@ -1360,6 +1360,19 @@ impl<'m, 'h> Machine<'m, 'h> {
                 DbValue::Text(text(&values[2])),
                 DbValue::Text(header_text(&values[3])),
             ],
+            "sandbox_check" | "sandbox_verify" => vec![DbValue::Text(text(&values[1]))],
+            // source, function, then the arguments as `count\0a\0b`.
+            "sandbox_run" => vec![
+                DbValue::Text(text(&values[1])),
+                DbValue::Text(text(&values[2])),
+                DbValue::Text(match &values[3] {
+                    Value::List(items) => std::iter::once(items.len().to_string())
+                        .chain(items.iter().map(text))
+                        .collect::<Vec<_>>()
+                        .join("\0"),
+                    _ => "0".to_owned(),
+                }),
+            ],
             // url, json, headers, topic, the text paths one per line.
             "http_post_stream" => vec![
                 DbValue::Text(text(&values[1])),
