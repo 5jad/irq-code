@@ -369,7 +369,9 @@ test "name"          # §22، بنفس الملف
 | `has_role` |  |  |  |
 | `hash_password` |  |  |  |
 | `http_get` | `HttpError` | `net` |  |
+| `http_get_with` | `HttpError` | `net` |  |
 | `http_post` | `HttpError` |  | `net` |
+| `http_post_with` | `HttpError` |  | `net` |
 | `index_of` |  |  |  |
 | `insert` | `DbError` |  | `db` |
 | `int_part` | `Overflow` |  |  |

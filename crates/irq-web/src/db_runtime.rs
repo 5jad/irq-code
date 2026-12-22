@@ -789,17 +789,78 @@ pub(crate) fn __rt_authorize(
 
 // ---------------------------------------------------------------- outgoing HTTP
 //
-// `http_get` and `http_post` reach only the hosts irq.toml lists in
-// `[http] allow`, exactly. This is what keeps a URL built from user input from
-// reaching an internal address (SSRF). HTTPS only; plain HTTP is accepted for
-// localhost, for local tests. Redirects are not followed (a redirect could leave
-// the allowed hosts), replies are limited to 1 MiB, and a request times out
-// after 10 seconds. Any status other than 2xx is an error.
+// `http_get` and `http_post` (and their `_with` forms, which add headers)
+// reach only the hosts irq.toml lists in `[http] allow`, exactly. This is what
+// keeps a URL built from user input from reaching an internal address (SSRF).
+// HTTPS only; plain HTTP is accepted for localhost, for local tests. Redirects
+// are not followed (a redirect could leave the allowed hosts), replies are
+// limited to `[http] max_reply_kib` (1 MiB), and a request times out after
+// `[http] timeout_seconds` (10). Any status other than 2xx is an error.
 
 static __RT_HTTP_ALLOW: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+static __RT_HTTP_TIMEOUT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(10);
+static __RT_HTTP_MAX_REPLY: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(1024 * 1024);
 
 pub(crate) fn __rt_http_set_allow(hosts: &[String]) {
     *__RT_HTTP_ALLOW.lock().unwrap_or_else(|e| e.into_inner()) = hosts.to_vec();
+}
+
+pub(crate) fn __rt_http_set_limits(timeout_seconds: u64, max_reply_bytes: u64) {
+    __RT_HTTP_TIMEOUT.store(timeout_seconds, std::sync::atomic::Ordering::Relaxed);
+    __RT_HTTP_MAX_REPLY.store(max_reply_bytes, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Headers a program may not set: the client sets these itself, and a wrong
+/// one would let a request smuggle another.
+const __RT_HTTP_RESERVED: &[&str] = &[
+    "host",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+    "upgrade",
+    "te",
+    "trailer",
+    "keep-alive",
+    "proxy-connection",
+];
+
+/// The headers of an `_with` call, sent as `name\nvalue\n...`: each name a
+/// token, no line breaks anywhere, none of the reserved ones.
+pub(crate) fn __rt_http_headers(encoded: &str) -> Result<Vec<(String, String)>, String> {
+    if encoded.is_empty() {
+        return Ok(Vec::new());
+    }
+    let parts: Vec<&str> = encoded.split('\n').collect();
+    if parts.len() % 2 != 0 {
+        return Err("malformed headers".to_string());
+    }
+    let mut headers = Vec::new();
+    for pair in parts.chunks(2) {
+        let (name, value) = (pair[0], pair[1]);
+        let token = !name.is_empty()
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b));
+        if !token {
+            return Err(format!("header name {name:?} is not a token"));
+        }
+        if __RT_HTTP_RESERVED.contains(&name.to_ascii_lowercase().as_str()) {
+            return Err(format!(
+                "header {name} is set by the client, not the program"
+            ));
+        }
+        if value
+            .bytes()
+            .any(|b| b == b'\r' || b == 0 || (b < 0x20 && b != b'\t') || b == 0x7f)
+        {
+            return Err(format!(
+                "header {name} has a control character in its value"
+            ));
+        }
+        headers.push((name.to_string(), value.to_string()));
+    }
+    Ok(headers)
 }
 
 /// The authority (`host` or `host:port`, lower case) of an allowed-scheme URL.
@@ -829,8 +890,16 @@ pub(crate) fn __rt_url_authority(url: &str) -> Result<String, String> {
 }
 
 /// One request to an allowed host; the reply's body, or why it failed.
-pub(crate) fn __rt_http(method: &str, url: &str, body: Option<&str>) -> Result<String, String> {
+pub(crate) fn __rt_http(
+    method: &str,
+    url: &str,
+    body: Option<&str>,
+    headers: &str,
+) -> Result<String, String> {
     let authority = __rt_url_authority(url)?;
+    let headers = __rt_http_headers(headers).map_err(|e| format!("{method} {authority}: {e}"))?;
+    let timeout = __RT_HTTP_TIMEOUT.load(std::sync::atomic::Ordering::Relaxed);
+    let max_reply = __RT_HTTP_MAX_REPLY.load(std::sync::atomic::Ordering::Relaxed);
     let allowed = __RT_HTTP_ALLOW
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -842,18 +911,33 @@ pub(crate) fn __rt_http(method: &str, url: &str, body: Option<&str>) -> Result<S
         ));
     }
     let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(std::time::Duration::from_secs(10)))
+        .timeout_global(Some(std::time::Duration::from_secs(timeout)))
         .max_redirects(0)
         .max_redirects_will_error(false)
         .http_status_as_error(false)
         .build()
         .new_agent();
     let reply = match body {
-        None => agent.get(url).call(),
-        Some(json) => agent
-            .post(url)
-            .header("Content-Type", "application/json")
-            .send(json),
+        None => {
+            let mut request = agent.get(url);
+            for (name, value) in &headers {
+                request = request.header(name.as_str(), value.as_str());
+            }
+            request.call()
+        }
+        Some(json) => {
+            let mut request = agent.post(url);
+            if !headers
+                .iter()
+                .any(|(n, _)| n.eq_ignore_ascii_case("content-type"))
+            {
+                request = request.header("Content-Type", "application/json");
+            }
+            for (name, value) in &headers {
+                request = request.header(name.as_str(), value.as_str());
+            }
+            request.send(json)
+        }
     };
     // The log gets the host and a kind of failure, never the URL (it may carry
     // a secret in its query).
@@ -862,7 +946,7 @@ pub(crate) fn __rt_http(method: &str, url: &str, body: Option<&str>) -> Result<S
             ureq::Error::Timeout(_) => "timed out",
             ureq::Error::HostNotFound => "host not found",
             ureq::Error::ConnectionFailed => "connection failed",
-            ureq::Error::BodyExceedsLimit(_) => "reply larger than 1 MiB",
+            ureq::Error::BodyExceedsLimit(_) => "reply larger than [http] max_reply_kib",
             ureq::Error::Io(_) => "network error",
             _ => "request failed",
         };
@@ -876,7 +960,7 @@ pub(crate) fn __rt_http(method: &str, url: &str, body: Option<&str>) -> Result<S
     reply
         .body_mut()
         .with_config()
-        .limit(1024 * 1024)
+        .limit(max_reply)
         .read_to_string()
         .map_err(|e| failed(&e))
 }

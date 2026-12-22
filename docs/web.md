@@ -1024,7 +1024,47 @@ pub fn post(payload: Payload, http: Http) -> str | err(HttpError)
   for local tests. Redirects are not followed, because a redirect could leave the
   allowed hosts.
 - **Limits:** a request has 10 seconds, and a reply is at most 1 MiB. Any status other
-  than 2xx, any timeout and any refused host is `HttpError`.
+  than 2xx, any timeout and any refused host is `HttpError`. A service that answers
+  slowly or at length (a language model, a report) can raise both, up to 300 seconds and
+  16 MiB; `irq web audit` lists raised limits:
+
+  ```toml
+  [http]
+  allow = ["api.model.example"]
+  timeout_seconds = 120   # 1 .. 300; default 10
+  max_reply_kib = 4096    # 1 .. 16384; default 1024
+  ```
+
+### Headers: `http_get_with` and `http_post_with`
+
+Most APIs want a key in a header. The `_with` forms take the headers as a
+`map<str, str>`, and the key comes from `Secrets`, never from the source:
+
+```text
+pub fn post(payload: Payload, secrets: Secrets, http: Http) -> str | err(HttpError, NoKey)
+  auth: user
+  reads: secrets
+  writes: net
+  body:
+    let key: str = match read_secret(secrets, "MODEL_KEY"):
+      some(k): k
+      none: ""
+    if key == "":
+      return err(NoKey)
+    let headers: map<str, str> = {"Authorization": "Bearer " + key}
+    let reply: str = try http_post_with(http, "https://api.model.example/v1/chat", encode_json(payload), headers)
+    return ok(reply)
+```
+
+- `http_get_with(http, url, headers)` declares `reads: net`, and
+  `http_post_with(http, url, json, headers)` declares `writes: net`. Everything above
+  (allowed hosts, HTTPS, no redirects, limits) applies.
+- `http_post_with` sends `Content-Type: application/json` unless the headers set one.
+- **No header injection.** A name must be an HTTP token, and a value with a line break or
+  another control character fails the call with `HttpError` before anything is sent, so
+  text from a request cannot add a header of its own.
+- The client sets `Host`, `Content-Length`, `Transfer-Encoding`, `Connection` and the
+  other connection headers itself; setting one is `HttpError`.
 - **The log** names the host and the kind of failure, never the URL, because a URL can
   carry a secret in its query.
 - `irq web audit` lists every route that calls out, with the hosts it calls.

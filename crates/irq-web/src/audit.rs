@@ -187,7 +187,10 @@ pub fn audit(app: &WebApp, modules: &[Module]) -> Audit {
                     if name == "send_mail" {
                         sends_mail = true;
                     }
-                    if name == "http_get" || name == "http_post" {
+                    if matches!(
+                        name.as_str(),
+                        "http_get" | "http_post" | "http_get_with" | "http_post_with"
+                    ) {
                         let host = match crate::literal_authority(&args[1]) {
                             Some(Ok(host)) => host,
                             _ => "a host chosen at run time (still only from [http] allow)".into(),
@@ -344,6 +347,16 @@ pub fn audit(app: &WebApp, modules: &[Module]) -> Audit {
             "public_writes_per_minute",
             app.web.public_writes_per_minute as u64,
             defaults.public_writes_per_minute as u64,
+        ),
+        (
+            "[http] timeout_seconds",
+            app.web.http_timeout_seconds,
+            defaults.http_timeout_seconds,
+        ),
+        (
+            "[http] max_reply_kib",
+            app.web.http_max_reply_bytes / 1024,
+            defaults.http_max_reply_bytes / 1024,
         ),
     ] {
         if value > default {

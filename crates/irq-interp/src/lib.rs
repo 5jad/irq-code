@@ -236,6 +236,27 @@ std::thread_local! {
     static CAPTURE: std::cell::RefCell<Option<Vec<(bool, String)>>> = const { std::cell::RefCell::new(None) };
 }
 
+/// The headers of `http_get_with`/`http_post_with` as the host reads them:
+/// `name\nvalue\n...`. A line break inside a name or value would add a header
+/// of its own, so it yields a name the host rejects instead.
+pub fn header_text(map: &Value) -> String {
+    let Value::Map(entries) = map else {
+        return String::new();
+    };
+    let mut parts = Vec::new();
+    for (name, value) in entries {
+        let (Value::Str(name), Value::Str(value)) = (name, value) else {
+            continue;
+        };
+        if name.contains('\n') || value.contains('\n') {
+            return "\u{0}\nline break in a header".to_owned();
+        }
+        parts.push(name.as_str());
+        parts.push(value.as_str());
+    }
+    parts.join("\n")
+}
+
 /// Calls a function like [`call`], keeping what it prints instead of writing it
 /// to stdout and stderr (for hosts without them, such as the Wasm playground).
 pub fn call_captured(
@@ -1330,6 +1351,15 @@ impl<'m, 'h> Machine<'m, 'h> {
                     .unwrap_or_default(),
             )],
             "http_get" => vec![DbValue::Text(text(&values[1]))],
+            "http_get_with" => vec![
+                DbValue::Text(text(&values[1])),
+                DbValue::Text(header_text(&values[2])),
+            ],
+            "http_post_with" => vec![
+                DbValue::Text(text(&values[1])),
+                DbValue::Text(text(&values[2])),
+                DbValue::Text(header_text(&values[3])),
+            ],
             "upload_name" | "upload_type" | "upload_size" => vec![DbValue::Text(text(&values[0]))],
             "save_upload" | "download" | "delete_upload" => {
                 vec![DbValue::Text(text(&values[1]))]
@@ -1357,7 +1387,7 @@ impl<'m, 'h> Machine<'m, 'h> {
         };
         let error = match name {
             "start_session" | "end_session" | "issue_token" => Some("DbError"),
-            "http_get" | "http_post" => Some("HttpError"),
+            "http_get" | "http_post" | "http_get_with" | "http_post_with" => Some("HttpError"),
             "download" | "delete_upload" => Some("NotFound"),
             "send_mail" => Some("InvalidMail"),
             _ => None,

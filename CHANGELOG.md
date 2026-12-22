@@ -5,6 +5,13 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **irq-web: headers and longer calls for other services.** `http_get_with(http, url,
+  headers)` and `http_post_with(http, url, json, headers)` send a `map<str, str>` of
+  headers (an API key from `Secrets`), refusing line breaks and connection headers so a
+  request cannot inject one. `[http] timeout_seconds` (up to 300) and `max_reply_kib`
+  (up to 16 MiB) let an app wait for a slow service such as a language model
+  ([web.md](docs/web.md#headers-http_get_with-and-http_post_with)).
+
 - **`irq mcp`: an MCP server for AI agents.** Tools to read the language guide, check a
   module, show what each function may do (its capabilities, effects, errors and
   contracts, read from the signature), run its tests, verify its contracts, and run a

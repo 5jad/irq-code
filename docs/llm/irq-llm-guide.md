@@ -142,7 +142,9 @@ Secrets: list names in irq.toml `[secrets] names = ["API_KEY"]`; read with
 `read_secret(secrets, "API_KEY") -> opt<str>` (`secrets: Secrets`, `reads: secrets`, literal name).
 Other services: list hosts in irq.toml `[http] allow = ["api.example.com"]`; take `http: Http`;
 `try http_get(http, "https://api.example.com/x")` (`reads: net`) or `try http_post(http, url, json)`
-(`writes: net`) give the body `str`; any failure or non-2xx is `HttpError`.
+(`writes: net`) give the body `str`; any failure or non-2xx is `HttpError`. With headers (an API key
+from `read_secret`): `http_get_with(http, url, headers)` / `http_post_with(http, url, json, headers)`,
+`headers: map<str, str>`.
 
 ## Web pages (HTML)
 `Html` is a type; a `str` is never `Html`. Build it with `text(s)` (escapes),

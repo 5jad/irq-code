@@ -497,7 +497,7 @@ pub fn emit_server(app: &WebApp, modules: &[irq_hir::Module]) -> Result<String, 
             .collect();
         writeln!(
             out,
-            "const __DEFAULT_DB: &str = {:?};\nconst __PG_URL_SECRET: Option<&str> = {:?};\nconst __MIGRATIONS: &[(&str, &str)] = &[{}];\nconst __HTTP_ALLOW: &[&str] = &[{}];",
+            "const __DEFAULT_DB: &str = {:?};\nconst __PG_URL_SECRET: Option<&str> = {:?};\nconst __MIGRATIONS: &[(&str, &str)] = &[{}];\nconst __HTTP_ALLOW: &[&str] = &[{}];\nconst __HTTP_LIMITS: (u64, u64) = ({}, {});",
             app.database,
             app.postgres,
             migrations.join(", "),
@@ -505,7 +505,9 @@ pub fn emit_server(app: &WebApp, modules: &[irq_hir::Module]) -> Result<String, 
                 .iter()
                 .map(|h| format!("{h:?}"))
                 .collect::<Vec<_>>()
-                .join(", ")
+                .join(", "),
+            app.web.http_timeout_seconds,
+            app.web.http_max_reply_bytes
         )
         .unwrap();
         out.push_str(DB_MAIN);
@@ -560,6 +562,7 @@ fn main() {
         }
     }
     __rt_http_set_allow(&__HTTP_ALLOW.iter().map(|h| h.to_string()).collect::<Vec<_>>());
+    __rt_http_set_limits(__HTTP_LIMITS.0, __HTTP_LIMITS.1);
     __rt_mail();
     __rt_jobs();
     let router: std::sync::Arc<__RtRouter> = std::sync::Arc::new(__route);

@@ -282,11 +282,32 @@ fn __rt_session_end(user: &IrqCurrentUser) -> Result<(), IrqError> {
 }
 #[allow(dead_code)]
 fn __rt_http_get(url: &str) -> Result<String, IrqError> {
-    __rt_http("GET", url, None).map_err(|e| { __rt_db_log(&e); IrqError::HttpError })
+    __rt_http("GET", url, None, "").map_err(|e| { __rt_db_log(&e); IrqError::HttpError })
 }
 #[allow(dead_code)]
 fn __rt_http_post(url: &str, body: &str) -> Result<String, IrqError> {
-    __rt_http("POST", url, Some(body)).map_err(|e| { __rt_db_log(&e); IrqError::HttpError })
+    __rt_http("POST", url, Some(body), "").map_err(|e| { __rt_db_log(&e); IrqError::HttpError })
+}
+/// `name\nvalue\n...`; a line break inside one becomes a name the host rejects.
+#[allow(dead_code)]
+fn __rt_http_header_text(headers: &std::collections::BTreeMap<String, String>) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for (name, value) in headers {
+        if name.contains('\n') || value.contains('\n') {
+            return "\u{0}\nline break in a header".to_string();
+        }
+        parts.push(name);
+        parts.push(value);
+    }
+    parts.join("\n")
+}
+#[allow(dead_code)]
+fn __rt_http_get_with(url: &str, headers: &std::collections::BTreeMap<String, String>) -> Result<String, IrqError> {
+    __rt_http("GET", url, None, &__rt_http_header_text(headers)).map_err(|e| { __rt_db_log(&e); IrqError::HttpError })
+}
+#[allow(dead_code)]
+fn __rt_http_post_with(url: &str, body: &str, headers: &std::collections::BTreeMap<String, String>) -> Result<String, IrqError> {
+    __rt_http("POST", url, Some(body), &__rt_http_header_text(headers)).map_err(|e| { __rt_db_log(&e); IrqError::HttpError })
 }
 fn __rt_db_log(e: &str) {
     let mut line = String::from("{\"level\":\"warn\",\"db_error\":");
@@ -2595,6 +2616,17 @@ fn emit_intrinsic(name: &str, args: &[Expression], ty: &Type) -> Result<String, 
             "__rt_http_post({}, {})",
             emit_borrow(&args[1])?,
             emit_borrow(&args[2])?
+        ),
+        "http_get_with" => format!(
+            "__rt_http_get_with({}, {})",
+            emit_borrow(&args[1])?,
+            emit_borrow(&args[2])?
+        ),
+        "http_post_with" => format!(
+            "__rt_http_post_with({}, {}, {})",
+            emit_borrow(&args[1])?,
+            emit_borrow(&args[2])?,
+            emit_borrow(&args[3])?
         ),
         // Tests are never built; the checker keeps `assert` out of functions.
         "assert" => format!("assert!({})", index(0)?),

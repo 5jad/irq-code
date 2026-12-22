@@ -1519,6 +1519,162 @@ fn http_reaches_only_listed_hosts() {
     let _ = std::fs::remove_dir_all(&app);
 }
 
+/// An upstream that answers with the headers it received (`/slow` waits 3 s).
+fn header_upstream() -> u16 {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let head = loop {
+                    let n = stream.read(&mut chunk).unwrap_or(0);
+                    if n == 0 {
+                        break String::new();
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    let text = String::from_utf8_lossy(&buf).into_owned();
+                    if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                        let length: usize = head
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse().unwrap_or(0))
+                            })
+                            .unwrap_or(0);
+                        if body.len() >= length {
+                            break head.to_owned();
+                        }
+                    }
+                };
+                if head.starts_with("POST /slow") || head.starts_with("GET /slow") {
+                    std::thread::sleep(std::time::Duration::from_secs(3));
+                }
+                let find = |name: &str| {
+                    head.lines()
+                        .find_map(|l| {
+                            let (n, v) = l.split_once(':')?;
+                            n.eq_ignore_ascii_case(name).then(|| v.trim().to_owned())
+                        })
+                        .unwrap_or_default()
+                };
+                let reply = format!(
+                    "{} {}|{}",
+                    head.split(' ').next().unwrap_or(""),
+                    find("authorization"),
+                    find("content-type")
+                );
+                let _ = stream.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                        reply.len()
+                    )
+                    .as_bytes(),
+                );
+            });
+        }
+    });
+    port
+}
+
+#[test]
+fn http_with_headers_sends_a_secret_and_honours_the_timeout() {
+    let port = header_upstream();
+    let app = temp_dir("http-headers");
+    let write = |path: &str, text: &str| {
+        let full = app.join(path);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(full, text).unwrap();
+    };
+    write(
+        "irq.toml",
+        &format!(
+            "[package]\nname = \"model\"\n\n[secrets]\nnames = [\"MODEL_KEY\"]\n\n[http]\nallow = [\"127.0.0.1:{port}\"]\ntimeout_seconds = 1\nmax_reply_kib = 64\n"
+        ),
+    );
+    write(
+        "app/ask/errors.irq",
+        "pub fn status(error: Error) -> u32\n  body:\n    match error:\n      HttpError:\n        return 502\n      NoKey:\n        return 503\n",
+    );
+    let base = format!("http://127.0.0.1:{port}");
+    write(
+        "app/ask/routes/index.irq",
+        &format!(
+            "pub struct Query\n  path: str\n  extra: str\n\npub fn get(query: Query, secrets: Secrets, http: Http) -> str | err(HttpError, NoKey)\n  auth: none\n  reads: net, secrets\n  body:\n    let key: str = match read_secret(secrets, \"MODEL_KEY\"):\n      some(k): k\n      none: \"\"\n    if key == \"\":\n      return err(NoKey)\n    let reply: str = try http_get_with(http, \"{base}/\" + query.path, {{\"Authorization\": \"Bearer \" + key + query.extra}})\n    return ok(reply)\n\npub struct Payload\n  text: str\n\npub fn post(payload: Payload, secrets: Secrets, http: Http) -> str | err(HttpError, NoKey)\n  auth: none\n  reads: secrets\n  writes: net\n  body:\n    let key: str = match read_secret(secrets, \"MODEL_KEY\"):\n      some(k): k\n      none: \"\"\n    let reply: str = try http_post_with(http, \"{base}/v1\", encode_json(payload.text), {{\"Authorization\": \"Bearer \" + key, \"X-Model\": \"irq\"}})\n    return ok(reply)\n"
+        ),
+    );
+    let app_s = app.to_str().unwrap();
+    let (ok, checked) = json_of(&["web", "check", app_s]);
+    assert!(ok, "{checked}");
+    let (_, audit) = json_of(&["web", "audit", app_s]);
+    let audit = audit.to_string();
+    assert!(audit.contains("calls_network"), "{audit}");
+    assert!(!audit.contains("timeout_seconds"), "{audit}");
+
+    let binary = app.join(format!("model{}", std::env::consts::EXE_SUFFIX));
+    let built = irq()
+        .args(["web", "build", app_s])
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stdout)
+    );
+    let mut command = Command::new(&binary);
+    command.args(["--port", "0"]).env("MODEL_KEY", "sk-test");
+    let mut dev_command = irq();
+    dev_command
+        .args(["web", "dev", app_s, "--port", "0"])
+        .env("MODEL_KEY", "sk-test");
+    let (built, dev) = (launch(command), launch(dev_command));
+    let post = br#"{"text":"hi"}"#;
+    let requests: Vec<Vec<u8>> = vec![
+        b"GET /ask?path=x&extra= HTTP/1.1\r\n\r\n".to_vec(),
+        [format!("POST /ask HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n", post.len()).as_bytes(), post].concat(),
+        // A line break in a header value would add a header of its own.
+        b"GET /ask?path=x&extra=%0D%0AX-Evil%3A%201 HTTP/1.1\r\n\r\n".to_vec(),
+        b"GET /ask?path=x&extra=%0AX-Evil%0A1 HTTP/1.1\r\n\r\n".to_vec(),
+        // `timeout_seconds = 1` stops a reply that takes 3 seconds.
+        b"GET /ask?path=slow&extra= HTTP/1.1\r\n\r\n".to_vec(),
+    ];
+    let expected = [
+        (200, r#""GET Bearer sk-test|""#),
+        (200, r#""POST Bearer sk-test|application/json""#),
+        (502, r#"{"error":"HttpError"}"#),
+        (502, r#"{"error":"HttpError"}"#),
+        (502, r#"{"error":"HttpError"}"#),
+    ];
+    for (request, (status, body)) in requests.iter().zip(expected) {
+        let answer = raw(built.port, request);
+        assert_eq!(
+            (answer.0, answer.2.as_str()),
+            (status, body),
+            "{}",
+            String::from_utf8_lossy(request)
+        );
+        let dev_answer = raw(dev.port, request);
+        assert_eq!((dev_answer.0, dev_answer.2), (answer.0, answer.2));
+    }
+    drop((built, dev));
+
+    // Limits outside their range are refused.
+    write(
+        "irq.toml",
+        &format!(
+            "[package]\nname = \"model\"\n\n[secrets]\nnames = [\"MODEL_KEY\"]\n\n[http]\nallow = [\"127.0.0.1:{port}\"]\ntimeout_seconds = 301\n"
+        ),
+    );
+    let (ok, report) = json_of(&["web", "check", app_s]);
+    assert!(!ok);
+    assert!(report.to_string().contains("timeout_seconds"), "{report}");
+    let _ = std::fs::remove_dir_all(&app);
+}
+
 mod lsp {
     use super::*;
     use serde_json::json;

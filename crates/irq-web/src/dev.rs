@@ -129,6 +129,7 @@ pub(crate) fn open_database(loaded: &Loaded, target: &DbTarget) -> Result<(), Ve
         wasm: web.wasm,
     });
     crate::db_runtime::__rt_http_set_allow(&loaded.app.http);
+    crate::db_runtime::__rt_http_set_limits(web.http_timeout_seconds, web.http_max_reply_bytes);
     let files = crate::statics::read_all(&loaded.app)
         .map_err(|m| vec![WebDiagnostic::web(Some(PathBuf::from("static")), None, m)])?;
     crate::http_runtime::__rt_set_static(files);
@@ -282,9 +283,17 @@ impl irq_interp::DbHost for Sqlite {
             "redeem_token" => {
                 return crate::db_runtime::__rt_redeem_token(&text(0), &text(1)).map(DbValue::Int);
             }
-            "http_get" => crate::db_runtime::__rt_http("GET", &text(0), None).map(DbValue::Text),
-            "http_post" => {
-                crate::db_runtime::__rt_http("POST", &text(0), Some(&text(1))).map(DbValue::Text)
+            "http_get" => {
+                crate::db_runtime::__rt_http("GET", &text(0), None, "").map(DbValue::Text)
+            }
+            "http_post" => crate::db_runtime::__rt_http("POST", &text(0), Some(&text(1)), "")
+                .map(DbValue::Text),
+            "http_get_with" => {
+                crate::db_runtime::__rt_http("GET", &text(0), None, &text(1)).map(DbValue::Text)
+            }
+            "http_post_with" => {
+                crate::db_runtime::__rt_http("POST", &text(0), Some(&text(1)), &text(2))
+                    .map(DbValue::Text)
             }
             "upload_name" => Ok(DbValue::Text(crate::http_runtime::__rt_upload_name(&text(
                 0,

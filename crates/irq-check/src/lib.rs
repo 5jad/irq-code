@@ -2470,7 +2470,8 @@ fn intrinsic(
         "send_mail" => 4,
         "publish" => 3,
         "listen" => 2,
-        "http_post" => 3,
+        "http_post" | "http_get_with" => 3,
+        "http_post_with" => 4,
         "trim" | "upper" | "lower" | "sort" | "reverse" | "abs" | "weekday" | "to_dec"
         | "int_part" | "parse_dec" | "error_message" => 1,
         "round_dec" | "format_dec" => 2,
@@ -2789,11 +2790,17 @@ fn intrinsic(
             }
             "Html".to_owned()
         }
-        "http_get" | "http_post" => {
+        "http_get" | "http_post" | "http_get_with" | "http_post_with" => {
             expect(0, "Http")?;
             expect(1, "str")?;
-            if name == "http_post" {
+            if matches!(name, "http_post" | "http_post_with") {
                 expect(2, "str")?;
+            }
+            if name == "http_get_with" {
+                expect(2, "map<str, str>")?;
+            }
+            if name == "http_post_with" {
+                expect(3, "map<str, str>")?;
             }
             "str".to_owned()
         }

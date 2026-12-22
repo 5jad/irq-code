@@ -297,6 +297,10 @@ pub struct WebSettings {
     pub behind_proxy: bool,
     /// Pages may run WebAssembly from `static/` (CSP `'wasm-unsafe-eval'`).
     pub wasm: bool,
+    /// `[http] timeout_seconds`: how long an outgoing request may take.
+    pub http_timeout_seconds: u64,
+    /// `[http] max_reply_kib`, in bytes: the largest reply an outgoing request reads.
+    pub http_max_reply_bytes: u64,
 }
 
 impl Default for WebSettings {
@@ -309,6 +313,8 @@ impl Default for WebSettings {
             public_writes_per_minute: 20,
             behind_proxy: false,
             wasm: false,
+            http_timeout_seconds: 10,
+            http_max_reply_bytes: 1024 * 1024,
         }
     }
 }
@@ -619,6 +625,15 @@ fn parse_manifest(text: &str) -> Result<Manifest, String> {
                 web.max_body_bytes = number(value, key, 1, 64 * 1024 * 1024)
                     .map_err(|m| format!("irq.toml line {at}: {m}"))?
                     as usize;
+            }
+            ("http", "timeout_seconds") => {
+                web.http_timeout_seconds =
+                    number(value, key, 1, 300).map_err(|m| format!("irq.toml line {at}: {m}"))?;
+            }
+            ("http", "max_reply_kib") => {
+                web.http_max_reply_bytes = number(value, key, 1, 16 * 1024)
+                    .map_err(|m| format!("irq.toml line {at}: {m}"))?
+                    * 1024;
             }
             ("web", "timeout_ms") => {
                 web.timeout_ms = number(value, key, 100, 300_000)
@@ -1357,7 +1372,10 @@ fn check_hosts(app: &WebApp, modules: &[irq_hir::Module]) -> Vec<WebDiagnostic> 
                 let irq_hir::ExpressionKind::Intrinsic { name, args, .. } = &e.kind else {
                     return;
                 };
-                if name != "http_get" && name != "http_post" {
+                if !matches!(
+                    name.as_str(),
+                    "http_get" | "http_post" | "http_get_with" | "http_post_with"
+                ) {
                     return;
                 }
                 let line =
@@ -2384,6 +2402,7 @@ mod tests {
                 public_writes_per_minute: 20,
                 behind_proxy: false,
                 wasm: false,
+                ..WebSettings::default()
             }
         );
         let web = parse_manifest(
