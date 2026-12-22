@@ -1812,7 +1812,7 @@ fn http_post_stream_sends_chunks_to_listeners_as_they_arrive() {
             }
             assert!(seen.contains("text/event-stream"), "{seen}");
             let started = std::time::Instant::now();
-            let body = format!(r#"{{"prompt":"hi"}}"#);
+            let body = r#"{"prompt":"hi"}"#;
             let request = format!(
                 "POST {path} HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
                 body.len()
