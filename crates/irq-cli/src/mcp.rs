@@ -11,8 +11,8 @@
 //!
 //! Every tool call runs in a child `irq` process: its environment is empty
 //! (only the variables the caller passes for a granted `Env`/`Secrets`), its
-//! standard input is the text the caller passes for `Stdin`, and on Unix its
-//! address space and CPU time are capped. A wall-clock timeout kills it. A
+//! standard input is the text the caller passes for `Stdin`, its CPU time is
+//! capped on Unix and its address space on Linux. A wall-clock timeout kills it. A
 //! program that crashes, loops or allocates without bound ends that child,
 //! never the server.
 //!
@@ -640,13 +640,15 @@ fn sandboxed(args: &[&str], stdin: &str, env: &[(String, String)], timeout: Dura
 pub fn enter_sandbox(args: &[String]) -> Option<Vec<String>> {
     let memory: u64 = args.get(2)?.parse().ok()?;
     let cpu: u64 = args.get(3)?.parse().ok()?;
-    #[cfg(unix)]
+    // macOS does not let a process cap its address space, so the memory cap
+    // is Linux only; the CPU cap holds on every Unix.
+    #[cfg(target_os = "linux")]
     {
         let bytes = memory.saturating_mul(1024 * 1024);
         rlimit::setrlimit(rlimit::Resource::AS, bytes, bytes).ok()?;
-        rlimit::setrlimit(rlimit::Resource::CPU, cpu, cpu).ok()?;
     }
-    #[cfg(not(unix))]
+    #[cfg(unix)]
+    rlimit::setrlimit(rlimit::Resource::CPU, cpu, cpu).ok()?;
     let _ = (memory, cpu);
     let mut rest = vec![args[0].clone()];
     rest.extend(args[4..].iter().cloned());

@@ -10,7 +10,7 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
   contracts, read from the signature), run its tests, verify its contracts, and run a
   function in a sandbox **only with the capabilities the user granted**. Each call runs
   in a child process with an empty environment, the caller's stdin, a step budget, a
-  timeout and (on Unix) memory and CPU caps ([`docs/mcp.md`](docs/mcp.md)).
+  timeout, a CPU cap (Unix) and a memory cap (Linux) ([`docs/mcp.md`](docs/mcp.md)).
 
 - **Deep recursion traps instead of crashing.** The interpreter grows its native stack
   as IRQ calls nest, so recursion that hits the call limit ends in a clean

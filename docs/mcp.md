@@ -84,8 +84,8 @@ Every tool call runs in its own child `irq` process:
 - a **step budget** (`steps`, default 10 000 000) and the interpreter's call-depth limit,
   which end in a `StepLimit` trap;
 - a **wall-clock timeout** (`timeout_ms`, default 10 s, at most 60 s): `timeout`;
-- on Unix, **1 GiB of address space** and a CPU-time limit: a program that allocates
-  without bound ends with `resource_limit`.
+- a **CPU-time limit** on Unix, and on Linux **1 GiB of address space**: a program that
+  allocates without bound ends with `resource_limit`.
 
 A crash, an endless loop or a memory bomb ends that child, never the server. The source
 is written to a temporary directory that is removed after the call; diagnostics call it
@@ -96,4 +96,5 @@ is written to a temporary directory that is removed after the call; diagnostics 
 - Single modules only; `use` of other modules is not resolved.
 - The interpreter has no file, network or database IO, so `irq_run` cannot run code that
   needs them. Run those through `irq run` or an irq-web app, where the host grants them.
-- On Windows there is no memory or CPU cap; the step budget and timeout still apply.
+- macOS has no memory cap (it does not let a process limit its address space) and
+  Windows has neither cap; the step budget and timeout still apply.
