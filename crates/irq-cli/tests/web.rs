@@ -1739,8 +1739,57 @@ fn model_upstream() -> u16 {
     port
 }
 
+/// Runs `body` with a time limit: a hang fails the test, naming the last step
+/// `body` reported, instead of stalling the whole run.
+fn within(seconds: u64, body: impl FnOnce(&dyn Fn(&str)) + Send + 'static) {
+    let step = std::sync::Arc::new(std::sync::Mutex::new(String::from("start")));
+    let seen = step.clone();
+    let (done, finished) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let report = move |s: &str| *seen.lock().unwrap() = s.to_owned();
+        body(&report);
+        let _ = done.send(());
+    });
+    match finished.recv_timeout(std::time::Duration::from_secs(seconds)) {
+        Ok(()) => worker.join().unwrap(),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            if let Err(panic) = worker.join() {
+                std::panic::resume_unwind(panic);
+            }
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            panic!("timed out after {seconds} s at: {}", step.lock().unwrap())
+        }
+    }
+}
+
+/// Like `raw`, giving up after `seconds` instead of waiting forever.
+fn raw_within(port: u16, request: &[u8], seconds: u64) -> (u16, String, String) {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(seconds)))
+        .unwrap();
+    stream.write_all(&closing(request)).unwrap();
+    let mut response = Vec::new();
+    stream
+        .read_to_end(&mut response)
+        .expect("an answer in time");
+    let response = String::from_utf8_lossy(&response).into_owned();
+    let (head, body) = response.split_once("\r\n\r\n").unwrap_or((&response, ""));
+    let status = head
+        .split(' ')
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    (status, head.to_owned(), body.to_owned())
+}
+
 #[test]
 fn http_post_stream_sends_chunks_to_listeners_as_they_arrive() {
+    within(180, http_post_stream_body);
+}
+
+fn http_post_stream_body(step: &dyn Fn(&str)) {
     let port = model_upstream();
     let app = temp_dir("http-stream");
     let write = |path: &str, text: &str| {
@@ -1773,8 +1822,10 @@ fn http_post_stream_sends_chunks_to_listeners_as_they_arrive() {
         );
     }
     let app_s = app.to_str().unwrap();
+    step("web check");
     let (ok, checked) = json_of(&["web", "check", app_s]);
     assert!(ok, "{checked}");
+    step("web build");
     let binary = app.join(format!("chat{}", std::env::consts::EXE_SUFFIX));
     let built = irq()
         .args(["web", "build", app_s])
@@ -1786,9 +1837,10 @@ fn http_post_stream_sends_chunks_to_listeners_as_they_arrive() {
         "{}",
         String::from_utf8_lossy(&built.stdout)
     );
+    step("start servers");
     let built = start(&binary);
     let dev = start_dev(&app);
-    for port in [built.port, dev.port] {
+    for (server, port) in [("built", built.port), ("dev", dev.port)] {
         for (path, expected_frames, expected_body) in [
             (
                 "/chat",
@@ -1797,6 +1849,7 @@ fn http_post_stream_sends_chunks_to_listeners_as_they_arrive() {
             ),
             ("/chat/plain", vec!["data: whole ا"], "\"whole ا\""),
         ] {
+            step(&format!("{server} {path}: open the event stream"));
             let mut listener = TcpStream::connect(("127.0.0.1", port)).unwrap();
             listener
                 .write_all(b"GET /chat/events HTTP/1.1\r\nHost: x\r\n\r\n")
@@ -1817,8 +1870,9 @@ fn http_post_stream_sends_chunks_to_listeners_as_they_arrive() {
                 "POST {path} HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
                 body.len()
             );
+            step(&format!("{server} {path}: post and read the pieces"));
             let poster = std::thread::spawn(move || {
-                let answer = raw(port, request.as_bytes());
+                let answer = raw_within(port, request.as_bytes(), 30);
                 (answer, std::time::Instant::now())
             });
             let mut frames: Vec<(String, std::time::Instant)> = Vec::new();
@@ -1834,6 +1888,7 @@ fn http_post_stream_sends_chunks_to_listeners_as_they_arrive() {
                     }
                 }
             }
+            step(&format!("{server} {path}: wait for the answer"));
             let ((status, _, reply), finished) = poster.join().unwrap();
             assert_eq!((status, reply.as_str()), (200, expected_body), "{path}");
             let texts: Vec<&str> = frames.iter().map(|(f, _)| f.as_str()).collect();
@@ -1858,6 +1913,10 @@ fn http_post_stream_sends_chunks_to_listeners_as_they_arrive() {
 
 #[test]
 fn sandbox_runs_code_from_a_request_in_its_own_process() {
+    within(240, |_| sandbox_body());
+}
+
+fn sandbox_body() {
     let app = temp_dir("sandbox");
     let write = |path: &str, text: &str| {
         let full = app.join(path);
