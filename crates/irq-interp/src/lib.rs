@@ -405,6 +405,22 @@ pub fn set_tree_only(tree: bool) {
 
 const MAX_DEPTH: usize = 2_000;
 
+/// Runs `f` with at least 256 KiB of stack left, moving to a fresh 2 MiB
+/// segment when the current one runs low. Every IRQ call goes through this, so
+/// recursion as deep as `MAX_DEPTH` traps cleanly on any thread (a 2 MiB test
+/// thread, a server worker) instead of overflowing the native stack.
+#[inline]
+pub(crate) fn with_stack<R>(f: impl FnOnce() -> R) -> R {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        stacker::maybe_grow(256 * 1024, 2 * 1024 * 1024, f)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        f()
+    }
+}
+
 /// Splits a possibly qualified name (`products.Product`) into the module that
 /// declares it and its local name; unqualified names belong to `current`.
 pub(crate) fn resolve<'m, 'n>(
@@ -564,6 +580,10 @@ impl<'m, 'h> Machine<'m, 'h> {
     /// Runs a function with contract checks; `Ok(Err(tag))` is a declared error.
     /// A qualified name (`products.find_product`) runs in that module.
     fn call(&mut self, name: &str, args: Vec<Value>) -> Result<Result<Value, Failure>, Trap> {
+        with_stack(|| self.call_here(name, args))
+    }
+
+    fn call_here(&mut self, name: &str, args: Vec<Value>) -> Result<Result<Value, Failure>, Trap> {
         let (module, local) = resolve(self.modules, self.module, name)
             .ok_or_else(|| Trap::Unsupported(format!("call to `{name}`: module not loaded")))?;
         if !std::ptr::eq(module, self.module) {

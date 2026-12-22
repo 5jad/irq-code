@@ -5,6 +5,11 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **Deep recursion traps instead of crashing.** The interpreter grows its native stack
+  as IRQ calls nest, so recursion that hits the call limit ends in a clean
+  `step_limit` trap on any thread (a test runner, a server worker) instead of a stack
+  overflow that aborted the whole process.
+
 - **Generic enums.** `enum Tree<T>` and `pub enum Either<A, B>` take type parameters like
   structs, and are named with their types (`Tree<i64>`). A variant finds `T` from its
   fields or from the expected type (`let t: Tree<i64> = Leaf`, a return type, a list,

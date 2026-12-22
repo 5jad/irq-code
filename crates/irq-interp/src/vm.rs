@@ -1489,7 +1489,7 @@ impl<'m> Machine<'m, '_> {
                         let module = &self.modules[mi as usize];
                         let caller = std::mem::replace(&mut self.module, module);
                         self.depth += 1;
-                        let result = self.run(&chunk.code, callee_base);
+                        let result = crate::with_stack(|| self.run(&chunk.code, callee_base));
                         self.depth -= 1;
                         self.module = caller;
                         let Exit2::Return(outcome) = result? else {

@@ -9,6 +9,11 @@ license.workspace = true
 irq-ast = { path = "../irq-ast" }
 irq-hir = { path = "../irq-hir" }
 
+# Grows the stack on demand, so deep IRQ recursion traps at the depth limit
+# instead of overflowing whatever thread runs the interpreter.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+stacker = "=0.1.21"
+
 [dev-dependencies]
 irq-parser = { path = "../irq-parser" }
 irq-check = { path = "../irq-check" }
