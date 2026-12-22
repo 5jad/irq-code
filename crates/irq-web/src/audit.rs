@@ -189,7 +189,11 @@ pub fn audit(app: &WebApp, modules: &[Module]) -> Audit {
                     }
                     if matches!(
                         name.as_str(),
-                        "http_get" | "http_post" | "http_get_with" | "http_post_with"
+                        "http_get"
+                            | "http_post"
+                            | "http_get_with"
+                            | "http_post_with"
+                            | "http_post_stream"
                     ) {
                         let host = match crate::literal_authority(&args[1]) {
                             Some(Ok(host)) => host,

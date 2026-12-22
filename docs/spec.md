@@ -371,6 +371,7 @@ test "name"          # §22، بنفس الملف
 | `http_get` | `HttpError` | `net` |  |
 | `http_get_with` | `HttpError` | `net` |  |
 | `http_post` | `HttpError` |  | `net` |
+| `http_post_stream` | `HttpError` |  | `events` `net` |
 | `http_post_with` | `HttpError` |  | `net` |
 | `index_of` |  |  |  |
 | `insert` | `DbError` |  | `db` |

@@ -965,6 +965,311 @@ pub(crate) fn __rt_http(
         .map_err(|e| failed(&e))
 }
 
+/// `http_post_stream`: posts `body` and reads the reply as it arrives. A reply
+/// of server-sent events (`data: {...}` lines, as model APIs stream) yields one
+/// chunk per event: the first of `paths` (JSON pointers such as
+/// `/choices/0/delta/content`) that names a string in it. Any other reply is
+/// one JSON document, read the same way. Each chunk goes to `publish` at once
+/// (the events runtime, which sends it to the topic's streams); the chunks
+/// together are returned.
+pub(crate) fn __rt_http_stream(
+    url: &str,
+    body: &str,
+    headers: &str,
+    paths: &[&str],
+    publish: &dyn Fn(&str),
+) -> Result<String, String> {
+    use std::io::BufRead;
+    let authority = __rt_url_authority(url)?;
+    let headers = __rt_http_headers(headers).map_err(|e| format!("POST {authority}: {e}"))?;
+    let timeout = __RT_HTTP_TIMEOUT.load(std::sync::atomic::Ordering::Relaxed);
+    let max_reply = __RT_HTTP_MAX_REPLY.load(std::sync::atomic::Ordering::Relaxed);
+    let allowed = __RT_HTTP_ALLOW
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|a| *a == authority);
+    if !allowed {
+        return Err(format!(
+            "{authority} is not in irq.toml [http] allow; requests go only to listed hosts"
+        ));
+    }
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(timeout)))
+        .max_redirects(0)
+        .max_redirects_will_error(false)
+        .http_status_as_error(false)
+        .build()
+        .new_agent();
+    let mut request = agent.post(url);
+    if !headers
+        .iter()
+        .any(|(n, _)| n.eq_ignore_ascii_case("content-type"))
+    {
+        request = request.header("Content-Type", "application/json");
+    }
+    for (name, value) in &headers {
+        request = request.header(name.as_str(), value.as_str());
+    }
+    let failed = |kind: &str| format!("POST {authority}: {kind}");
+    let reply = request.send(body).map_err(|e| {
+        failed(match e {
+            ureq::Error::Timeout(_) => "timed out",
+            ureq::Error::HostNotFound => "host not found",
+            ureq::Error::ConnectionFailed => "connection failed",
+            _ => "request failed",
+        })
+    })?;
+    let status = reply.status().as_u16();
+    if !(200..300).contains(&status) {
+        return Err(failed(&format!("status {status}")));
+    }
+    let reader = reply
+        .into_body()
+        .into_with_config()
+        .limit(max_reply)
+        .reader();
+    let mut lines = std::io::BufReader::new(reader);
+    let mut whole = String::new();
+    let mut plain = String::new();
+    let mut events = false;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match lines.read_line(&mut line) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(_) => return Err(failed("reply cut off, too large or too slow")),
+        }
+        let Some(data) = line.trim_end().strip_prefix("data:") else {
+            if !events {
+                plain.push_str(&line);
+            }
+            continue;
+        };
+        events = true;
+        let data = data.trim();
+        if data == "[DONE]" {
+            break;
+        }
+        // Plain Rust for both editions: no `let` chains in this file.
+        let chunk = paths
+            .iter()
+            .find_map(|p| __rt_json_pointer(data, p))
+            .unwrap_or_default();
+        if !chunk.is_empty() {
+            publish(&chunk);
+            whole.push_str(&chunk);
+        }
+    }
+    if !events {
+        if let Some(text) = paths
+            .iter()
+            .find_map(|p| __rt_json_pointer(plain.trim(), p))
+        {
+            publish(&text);
+            whole = text;
+        }
+    }
+    Ok(whole)
+}
+
+/// The string at a JSON pointer (`/a/0/b`) in a JSON document, if there is one.
+pub(crate) fn __rt_json_pointer(json: &str, pointer: &str) -> Option<String> {
+    let mut parser = __RtJsonWalk {
+        bytes: json.as_bytes(),
+        at: 0,
+    };
+    let steps: Vec<String> = pointer
+        .strip_prefix('/')?
+        .split('/')
+        .map(|s| s.replace("~1", "/").replace("~0", "~"))
+        .collect();
+    parser.find(&steps, 0)
+}
+
+struct __RtJsonWalk<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl __RtJsonWalk<'_> {
+    fn space(&mut self) {
+        while self
+            .bytes
+            .get(self.at)
+            .is_some_and(|b| b.is_ascii_whitespace())
+        {
+            self.at += 1;
+        }
+    }
+
+    /// Walks the value here along `steps`; the string at their end.
+    fn find(&mut self, steps: &[String], depth: usize) -> Option<String> {
+        if depth > 64 {
+            return None;
+        }
+        self.space();
+        let Some((step, rest)) = steps.split_first() else {
+            return self.string();
+        };
+        match self.bytes.get(self.at)? {
+            b'{' => {
+                self.at += 1;
+                loop {
+                    self.space();
+                    if self.bytes.get(self.at) == Some(&b'}') {
+                        return None;
+                    }
+                    let key = self.string()?;
+                    self.space();
+                    if self.bytes.get(self.at) != Some(&b':') {
+                        return None;
+                    }
+                    self.at += 1;
+                    if key == *step {
+                        return self.find(rest, depth + 1);
+                    }
+                    self.skip(depth + 1)?;
+                    self.space();
+                    match self.bytes.get(self.at)? {
+                        b',' => self.at += 1,
+                        _ => return None,
+                    }
+                }
+            }
+            b'[' => {
+                let index: usize = step.parse().ok()?;
+                self.at += 1;
+                for _ in 0..index {
+                    self.space();
+                    self.skip(depth + 1)?;
+                    self.space();
+                    if self.bytes.get(self.at) != Some(&b',') {
+                        return None;
+                    }
+                    self.at += 1;
+                }
+                self.space();
+                if self.bytes.get(self.at) == Some(&b']') {
+                    return None;
+                }
+                self.find(rest, depth + 1)
+            }
+            _ => None,
+        }
+    }
+
+    /// Skips one value.
+    fn skip(&mut self, depth: usize) -> Option<()> {
+        if depth > 64 {
+            return None;
+        }
+        self.space();
+        match self.bytes.get(self.at)? {
+            b'"' => self.string().map(|_| ()),
+            open @ (b'{' | b'[') => {
+                let close = if *open == b'{' { b'}' } else { b']' };
+                self.at += 1;
+                loop {
+                    self.space();
+                    if self.bytes.get(self.at) == Some(&close) {
+                        self.at += 1;
+                        return Some(());
+                    }
+                    if close == b'}' {
+                        self.string()?;
+                        self.space();
+                        if self.bytes.get(self.at) != Some(&b':') {
+                            return None;
+                        }
+                        self.at += 1;
+                    }
+                    self.skip(depth + 1)?;
+                    self.space();
+                    match self.bytes.get(self.at)? {
+                        b',' => self.at += 1,
+                        b if *b == close => {}
+                        _ => return None,
+                    }
+                }
+            }
+            _ => {
+                let start = self.at;
+                while self
+                    .bytes
+                    .get(self.at)
+                    .is_some_and(|b| !matches!(b, b',' | b'}' | b']') && !b.is_ascii_whitespace())
+                {
+                    self.at += 1;
+                }
+                (self.at > start).then_some(())
+            }
+        }
+    }
+
+    /// A JSON string here, decoded.
+    fn string(&mut self) -> Option<String> {
+        if self.bytes.get(self.at) != Some(&b'"') {
+            return None;
+        }
+        self.at += 1;
+        let mut out = String::new();
+        loop {
+            let start = self.at;
+            while self
+                .bytes
+                .get(self.at)
+                .is_some_and(|b| *b != b'"' && *b != b'\\')
+            {
+                self.at += 1;
+            }
+            out.push_str(std::str::from_utf8(&self.bytes[start..self.at]).ok()?);
+            match self.bytes.get(self.at)? {
+                b'"' => {
+                    self.at += 1;
+                    return Some(out);
+                }
+                _ => {
+                    self.at += 1;
+                    let escape = *self.bytes.get(self.at)?;
+                    self.at += 1;
+                    match escape {
+                        b'"' => out.push('"'),
+                        b'\\' => out.push('\\'),
+                        b'/' => out.push('/'),
+                        b'b' => out.push('\u{8}'),
+                        b'f' => out.push('\u{c}'),
+                        b'n' => out.push('\n'),
+                        b'r' => out.push('\r'),
+                        b't' => out.push('\t'),
+                        b'u' => {
+                            let mut unit = self.hex4()?;
+                            if (0xD800..0xDC00).contains(&unit)
+                                && self.bytes.get(self.at..self.at + 2) == Some(b"\\u")
+                            {
+                                self.at += 2;
+                                let low = self.hex4()?;
+                                unit = 0x10000
+                                    + ((unit - 0xD800) << 10)
+                                    + (low.checked_sub(0xDC00)?);
+                            }
+                            out.push(char::from_u32(unit).unwrap_or('\u{fffd}'));
+                        }
+                        _ => return None,
+                    }
+                }
+            }
+        }
+    }
+
+    fn hex4(&mut self) -> Option<u32> {
+        let digits = std::str::from_utf8(self.bytes.get(self.at..self.at + 4)?).ok()?;
+        self.at += 4;
+        u32::from_str_radix(digits, 16).ok()
+    }
+}
+
 /// A new, empty schema for one test file, and the URL whose connections use
 /// it (`irq web test`).
 #[cfg(feature = "postgres")]

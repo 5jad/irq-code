@@ -1675,6 +1675,187 @@ fn http_with_headers_sends_a_secret_and_honours_the_timeout() {
     let _ = std::fs::remove_dir_all(&app);
 }
 
+/// A fake language model: `/v1/chat` streams server-sent events slowly, in
+/// two providers' shapes; `/v1/plain` answers one JSON document.
+fn model_upstream() -> u16 {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let head = loop {
+                    let n = stream.read(&mut chunk).unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    let text = String::from_utf8_lossy(&buf).into_owned();
+                    if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                        let length: usize = head
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse().unwrap_or(0))
+                            })
+                            .unwrap_or(0);
+                        if body.len() >= length {
+                            break head.to_owned();
+                        }
+                    }
+                };
+                if head.starts_with("POST /v1/plain") {
+                    let reply = r#"{"content":[{"type":"text","text":"whole \u0627"}]}"#;
+                    let _ = stream.write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                            reply.len()
+                        )
+                        .as_bytes(),
+                    );
+                    return;
+                }
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                );
+                for event in [
+                    r#"data: {"choices":[{"index":0,"delta":{"content":"سلام"}}]}"#,
+                    r#"data: {"choices":[{"index":0,"delta":{"content":" عليكم"}}]}"#,
+                    r#"data: {"choices":[{"index":0,"delta":{}}]}"#,
+                    "event: content_block_delta",
+                    r#"data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"\n!"}}"#,
+                    "data: [DONE]",
+                ] {
+                    let _ = stream.write_all(format!("{event}\n\n").as_bytes());
+                    let _ = stream.flush();
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                }
+            });
+        }
+    });
+    port
+}
+
+#[test]
+fn http_post_stream_sends_chunks_to_listeners_as_they_arrive() {
+    let port = model_upstream();
+    let app = temp_dir("http-stream");
+    let write = |path: &str, text: &str| {
+        let full = app.join(path);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(full, text).unwrap();
+    };
+    write(
+        "irq.toml",
+        &format!(
+            "[package]\nname = \"chat\"\n\n[http]\nallow = [\"127.0.0.1:{port}\"]\ntimeout_seconds = 20\n"
+        ),
+    );
+    write(
+        "app/chat/errors.irq",
+        "pub fn status(error: Error) -> u32\n  body:\n    match error:\n      HttpError:\n        return 502\n",
+    );
+    write(
+        "app/chat/routes/events.irq",
+        "pub fn get(events: Events) -> EventStream\n  auth: none\n  reads: events\n  body:\n    return listen(events, \"chat\")\n",
+    );
+    let paths = r#"["/choices/0/delta/content", "/delta/text", "/content/0/text"]"#;
+    let base = format!("http://127.0.0.1:{port}");
+    for (file, upstream) in [("index", "chat"), ("plain", "plain")] {
+        write(
+            &format!("app/chat/routes/{file}.irq"),
+            &format!(
+                "pub struct Payload\n  prompt: str\n\npub fn post(payload: Payload, http: Http, events: Events) -> str | err(HttpError)\n  auth: none\n  writes: events, net\n  body:\n    let paths: list<str> = {paths}\n    let text: str = try http_post_stream(http, \"{base}/v1/{upstream}\", encode_json(payload.prompt), {{\"Authorization\": \"Bearer k\"}}, events, \"chat\", paths)\n    return ok(text)\n"
+            ),
+        );
+    }
+    let app_s = app.to_str().unwrap();
+    let (ok, checked) = json_of(&["web", "check", app_s]);
+    assert!(ok, "{checked}");
+    let binary = app.join(format!("chat{}", std::env::consts::EXE_SUFFIX));
+    let built = irq()
+        .args(["web", "build", app_s])
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stdout)
+    );
+    let built = start(&binary);
+    let dev = start_dev(&app);
+    for port in [built.port, dev.port] {
+        for (path, expected_frames, expected_body) in [
+            (
+                "/chat",
+                vec!["data: سلام", "data:  عليكم", "data: \ndata: !"],
+                "\"سلام عليكم\\n!\"",
+            ),
+            ("/chat/plain", vec!["data: whole ا"], "\"whole ا\""),
+        ] {
+            let mut listener = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            listener
+                .write_all(b"GET /chat/events HTTP/1.1\r\nHost: x\r\n\r\n")
+                .unwrap();
+            listener
+                .set_read_timeout(Some(std::time::Duration::from_secs(15)))
+                .unwrap();
+            let mut seen = String::new();
+            let mut byte = [0u8; 1];
+            while !seen.ends_with("\r\n\r\n") {
+                listener.read_exact(&mut byte).unwrap();
+                seen.push(byte[0] as char);
+            }
+            assert!(seen.contains("text/event-stream"), "{seen}");
+            let started = std::time::Instant::now();
+            let body = format!(r#"{{"prompt":"hi"}}"#);
+            let request = format!(
+                "POST {path} HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            let poster = std::thread::spawn(move || {
+                let answer = raw(port, request.as_bytes());
+                (answer, std::time::Instant::now())
+            });
+            let mut frames: Vec<(String, std::time::Instant)> = Vec::new();
+            let mut pending = Vec::new();
+            while frames.len() < expected_frames.len() {
+                listener.read_exact(&mut byte).unwrap();
+                pending.push(byte[0]);
+                if pending.ends_with(b"\n\n") {
+                    let frame = String::from_utf8(std::mem::take(&mut pending)).unwrap();
+                    let frame = frame.trim_end_matches('\n').to_owned();
+                    if !frame.starts_with(':') && !frame.starts_with("retry:") {
+                        frames.push((frame, std::time::Instant::now()));
+                    }
+                }
+            }
+            let ((status, _, reply), finished) = poster.join().unwrap();
+            assert_eq!((status, reply.as_str()), (200, expected_body), "{path}");
+            let texts: Vec<&str> = frames.iter().map(|(f, _)| f.as_str()).collect();
+            assert_eq!(texts, expected_frames, "{path}");
+            if path == "/chat" {
+                // The first chunk reached the browser while the model was still writing.
+                assert!(
+                    frames[0].1 < finished,
+                    "first chunk only after the request ended"
+                );
+                assert!(
+                    finished.duration_since(frames[0].1) >= std::time::Duration::from_millis(500),
+                    "chunks were not streamed: {:?}",
+                    finished.duration_since(started)
+                );
+            }
+        }
+    }
+    drop((built, dev));
+    let _ = std::fs::remove_dir_all(&app);
+}
+
 mod lsp {
     use super::*;
     use serde_json::json;

@@ -1065,6 +1065,40 @@ pub fn post(payload: Payload, secrets: Secrets, http: Http) -> str | err(HttpErr
   text from a request cannot add a header of its own.
 - The client sets `Host`, `Content-Length`, `Transfer-Encoding`, `Connection` and the
   other connection headers itself; setting one is `HttpError`.
+
+### Streaming a reply: `http_post_stream`
+
+A language model writes its answer a few words at a time. `http_post_stream` passes
+each piece to the browser as it arrives, through an [event stream](#live-updates-server-sent-events),
+and returns the whole text when the reply ends:
+
+```text
+# POST /chat
+pub fn post(payload: Payload, secrets: Secrets, http: Http, events: Events) -> str | err(HttpError)
+  auth: user
+  reads: secrets
+  writes: events, net
+  body:
+    let headers: map<str, str> = {"Authorization": "Bearer " + key_of(secrets)}
+    let paths: list<str> = ["/choices/0/delta/content", "/delta/text"]
+    let answer: str = try http_post_stream(http, "https://api.model.example/v1/chat", encode_json(payload), headers, events, "chat-" + payload.room, paths)
+    return ok(answer)
+```
+
+- `http_post_stream(http, url, json, headers, events, topic, paths)` declares
+  `writes: events, net` and has the rules of `http_post_with`.
+- **Server-sent events in, server-sent events out.** A reply of `data: {...}` lines is read
+  as it arrives. Each event gives the first of `paths` (JSON pointers, `/a/0/b`) that
+  names a string in it, and that piece goes to the streams of `topic` at once. Events
+  without text, and `data: [DONE]`, are skipped. A reply that is not an event stream is one
+  JSON document, read the same way and sent as one piece.
+- **Unlike `publish`, the pieces go out immediately, even if the request fails later.**
+  They are display text, not a change: store the answer (the returned text) when the call
+  succeeds, as usual.
+- The returned text is the pieces joined. The whole reply counts against `max_reply_kib`
+  and `timeout_seconds`, so raise them for long answers.
+- The common shapes: `/choices/0/delta/content` (OpenAI-style chat completions, DeepSeek),
+  `/delta/text` (Anthropic messages), `/candidates/0/content/parts/0/text` (Gemini).
 - **The log** names the host and the kind of failure, never the URL, because a URL can
   carry a secret in its query.
 - `irq web audit` lists every route that calls out, with the hosts it calls.

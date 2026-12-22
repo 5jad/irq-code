@@ -144,7 +144,10 @@ Other services: list hosts in irq.toml `[http] allow = ["api.example.com"]`; tak
 `try http_get(http, "https://api.example.com/x")` (`reads: net`) or `try http_post(http, url, json)`
 (`writes: net`) give the body `str`; any failure or non-2xx is `HttpError`. With headers (an API key
 from `read_secret`): `http_get_with(http, url, headers)` / `http_post_with(http, url, json, headers)`,
-`headers: map<str, str>`.
+`headers: map<str, str>`. Streaming a model's reply to the browser:
+`try http_post_stream(http, url, json, headers, events, topic, paths)` (`writes: events, net`)
+publishes each piece found at the JSON pointers in `paths: list<str>` to `topic` at once and
+returns the whole text.
 
 ## Web pages (HTML)
 `Html` is a type; a `str` is never `Html`. Build it with `text(s)` (escapes),

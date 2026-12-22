@@ -295,6 +295,19 @@ impl irq_interp::DbHost for Sqlite {
                 crate::db_runtime::__rt_http("POST", &text(0), Some(&text(1)), &text(2))
                     .map(DbValue::Text)
             }
+            "http_post_stream" => {
+                let paths = text(4);
+                let paths: Vec<&str> = paths.split('\n').filter(|p| !p.is_empty()).collect();
+                let topic = text(3);
+                crate::db_runtime::__rt_http_stream(
+                    &text(0),
+                    &text(1),
+                    &text(2),
+                    &paths,
+                    &|chunk| crate::http_runtime::__rt_publish_now(&topic, chunk),
+                )
+                .map(DbValue::Text)
+            }
             "upload_name" => Ok(DbValue::Text(crate::http_runtime::__rt_upload_name(&text(
                 0,
             )))),

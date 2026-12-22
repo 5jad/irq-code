@@ -11,6 +11,11 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
   request cannot inject one. `[http] timeout_seconds` (up to 300) and `max_reply_kib`
   (up to 16 MiB) let an app wait for a slow service such as a language model
   ([web.md](docs/web.md#headers-http_get_with-and-http_post_with)).
+  `http_post_stream(http, url, json, headers, events, topic, paths)` reads a streamed
+  reply (server-sent events, as language models send) and passes each piece, found at
+  JSON pointers such as `/choices/0/delta/content`, to the browser at once through an
+  event stream, then returns the whole text
+  ([web.md](docs/web.md#streaming-a-reply-http_post_stream)).
 
 - **`irq mcp`: an MCP server for AI agents.** Tools to read the language guide, check a
   module, show what each function may do (its capabilities, effects, errors and

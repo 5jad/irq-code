@@ -1360,6 +1360,17 @@ impl<'m, 'h> Machine<'m, 'h> {
                 DbValue::Text(text(&values[2])),
                 DbValue::Text(header_text(&values[3])),
             ],
+            // url, json, headers, topic, the text paths one per line.
+            "http_post_stream" => vec![
+                DbValue::Text(text(&values[1])),
+                DbValue::Text(text(&values[2])),
+                DbValue::Text(header_text(&values[3])),
+                DbValue::Text(text(&values[5])),
+                DbValue::Text(match &values[6] {
+                    Value::List(paths) => paths.iter().map(text).collect::<Vec<_>>().join("\n"),
+                    _ => String::new(),
+                }),
+            ],
             "upload_name" | "upload_type" | "upload_size" => vec![DbValue::Text(text(&values[0]))],
             "save_upload" | "download" | "delete_upload" => {
                 vec![DbValue::Text(text(&values[1]))]
@@ -1387,7 +1398,9 @@ impl<'m, 'h> Machine<'m, 'h> {
         };
         let error = match name {
             "start_session" | "end_session" | "issue_token" => Some("DbError"),
-            "http_get" | "http_post" | "http_get_with" | "http_post_with" => Some("HttpError"),
+            "http_get" | "http_post" | "http_get_with" | "http_post_with" | "http_post_stream" => {
+                Some("HttpError")
+            }
             "download" | "delete_upload" => Some("NotFound"),
             "send_mail" => Some("InvalidMail"),
             _ => None,

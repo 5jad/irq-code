@@ -2472,6 +2472,7 @@ fn intrinsic(
         "listen" => 2,
         "http_post" | "http_get_with" => 3,
         "http_post_with" => 4,
+        "http_post_stream" => 7,
         "trim" | "upper" | "lower" | "sort" | "reverse" | "abs" | "weekday" | "to_dec"
         | "int_part" | "parse_dec" | "error_message" => 1,
         "round_dec" | "format_dec" => 2,
@@ -2789,6 +2790,16 @@ fn intrinsic(
                 return Err(format!("`<{tag}>` has no children: pass `[]`"));
             }
             "Html".to_owned()
+        }
+        "http_post_stream" => {
+            expect(0, "Http")?;
+            expect(1, "str")?;
+            expect(2, "str")?;
+            expect(3, "map<str, str>")?;
+            expect(4, "Events")?;
+            expect(5, "str")?;
+            expect(6, "list<str>")?;
+            "str".to_owned()
         }
         "http_get" | "http_post" | "http_get_with" | "http_post_with" => {
             expect(0, "Http")?;

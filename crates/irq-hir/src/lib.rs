@@ -1499,10 +1499,16 @@ fn lower_expr(
                 let arg_hint = match (callee.as_str(), index) {
                     ("push", 1) | ("set", 2) => elem.clone(),
                     ("put" | "remove" | "lookup" | "has", 1) => map_key.clone(),
-                    ("print" | "env_var" | "has_role" | "verify_password" | "read_secret", 1)
-                    | ("http_get" | "http_post" | "http_get_with" | "http_post_with", _) => {
-                        Some(Type::Str)
+                    ("http_get_with", 2) | ("http_post_with" | "http_post_stream", 3) => {
+                        Some(Type::Map(Box::new(Type::Str), Box::new(Type::Str)))
                     }
+                    ("http_post_stream", 6) => Some(Type::List(Box::new(Type::Str))),
+                    ("print" | "env_var" | "has_role" | "verify_password" | "read_secret", 1)
+                    | (
+                        "http_get" | "http_post" | "http_get_with" | "http_post_with"
+                        | "http_post_stream",
+                        _,
+                    ) => Some(Type::Str),
                     ("start_session", 1) => Some(Type::I64),
                     ("element", 1) => Some(Type::Map(Box::new(Type::Str), Box::new(Type::Str))),
                     ("sign_in", 1) => Some(Type::Str),
@@ -1549,7 +1555,7 @@ fn lower_expr(
                 "assert" | "end_session" => Type::Unit,
                 "has_role" | "verify_password" => Type::Bool,
                 "hash_password" | "start_session" | "http_get" | "http_post" | "http_get_with"
-                | "http_post_with" => Type::Str,
+                | "http_post_with" | "http_post_stream" => Type::Str,
                 "text" | "element" | "fragment" | "page" | "trusted_html" | "stylesheet"
                 | "script" => Type::Html,
                 "upload_name" | "upload_type" | "save_upload" | "thumbnail" => Type::Str,
@@ -1914,7 +1920,7 @@ fn expression_type(
                 "assert" | "end_session" => Type::Unit,
                 "has_role" | "verify_password" => Type::Bool,
                 "hash_password" | "start_session" | "http_get" | "http_post" | "http_get_with"
-                | "http_post_with" => Type::Str,
+                | "http_post_with" | "http_post_stream" => Type::Str,
                 "text" | "element" | "fragment" | "page" | "trusted_html" | "stylesheet"
                 | "script" => Type::Html,
                 "upload_name" | "upload_type" | "save_upload" | "thumbnail" => Type::Str,

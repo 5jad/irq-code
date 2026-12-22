@@ -305,6 +305,12 @@ fn __rt_http_header_text(headers: &std::collections::BTreeMap<String, String>) -
 fn __rt_http_get_with(url: &str, headers: &std::collections::BTreeMap<String, String>) -> Result<String, IrqError> {
     __rt_http("GET", url, None, &__rt_http_header_text(headers)).map_err(|e| { __rt_db_log(&e); IrqError::HttpError })
 }
+/// Streams a reply: each text chunk goes to `topic` at once; the whole text is returned.
+#[allow(dead_code)]
+fn __rt_http_post_stream_irq(url: &str, body: &str, headers: &std::collections::BTreeMap<String, String>, topic: &str, paths: &[String]) -> Result<String, IrqError> {
+    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+    __rt_http_stream(url, body, &__rt_http_header_text(headers), &paths, &|chunk| __rt_publish_now(topic, chunk)).map_err(|e| { __rt_db_log(&e); IrqError::HttpError })
+}
 #[allow(dead_code)]
 fn __rt_http_post_with(url: &str, body: &str, headers: &std::collections::BTreeMap<String, String>) -> Result<String, IrqError> {
     __rt_http("POST", url, Some(body), &__rt_http_header_text(headers)).map_err(|e| { __rt_db_log(&e); IrqError::HttpError })
@@ -2627,6 +2633,14 @@ fn emit_intrinsic(name: &str, args: &[Expression], ty: &Type) -> Result<String, 
             emit_borrow(&args[1])?,
             emit_borrow(&args[2])?,
             emit_borrow(&args[3])?
+        ),
+        "http_post_stream" => format!(
+            "__rt_http_post_stream_irq({}, {}, {}, {}, {})",
+            emit_borrow(&args[1])?,
+            emit_borrow(&args[2])?,
+            emit_borrow(&args[3])?,
+            emit_borrow(&args[5])?,
+            emit_borrow(&args[6])?
         ),
         // Tests are never built; the checker keeps `assert` out of functions.
         "assert" => format!("assert!({})", index(0)?),

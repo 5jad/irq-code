@@ -1374,7 +1374,11 @@ fn check_hosts(app: &WebApp, modules: &[irq_hir::Module]) -> Vec<WebDiagnostic> 
                 };
                 if !matches!(
                     name.as_str(),
-                    "http_get" | "http_post" | "http_get_with" | "http_post_with"
+                    "http_get"
+                        | "http_post"
+                        | "http_get_with"
+                        | "http_post_with"
+                        | "http_post_stream"
                 ) {
                     return;
                 }
@@ -2570,5 +2574,48 @@ mod image_tests {
         let crc = crc32(&huge[12..29]);
         huge[29..33].copy_from_slice(&crc.to_be_bytes());
         assert!(__rt_image_resize(&huge, "png", 2).is_none());
+    }
+}
+
+#[cfg(test)]
+mod json_pointer_tests {
+    use crate::db_runtime::__rt_json_pointer as at;
+
+    #[test]
+    fn reads_the_string_a_pointer_names() {
+        let doc = r#"{"a": [1, {"x": [true, null]}, {"b": "hi \"you\" \u0627\ud83d\ude00"}], "c~/d": "k"}"#;
+        assert_eq!(at(doc, "/a/2/b").as_deref(), Some("hi \"you\" ا😀"));
+        assert_eq!(at(doc, "/c~0~1d").as_deref(), Some("k"));
+        assert_eq!(
+            at(
+                r#"{"choices":[{"delta":{"content":""}}]}"#,
+                "/choices/0/delta/content"
+            )
+            .as_deref(),
+            Some("")
+        );
+    }
+
+    #[test]
+    fn anything_else_is_none() {
+        let doc = r#"{"a": [1, 2], "n": 5, "o": {}}"#;
+        for pointer in [
+            "/a/5", "/a/0", "/n", "/o", "/o/x", "/missing", "", "a", "/a/x",
+        ] {
+            assert_eq!(at(doc, pointer), None, "{pointer}");
+        }
+        for broken in [
+            "",
+            "{",
+            r#"{"a": "#,
+            r#"{"a": "x"#,
+            "[[[[",
+            r#"{"a" 1}"#,
+            "nul",
+        ] {
+            assert_eq!(at(broken, "/a"), None, "{broken}");
+        }
+        let deep = format!("{}\"x\"{}", "[".repeat(200), "]".repeat(200));
+        assert_eq!(at(&deep, &"/0".repeat(200)), None);
     }
 }

@@ -2083,17 +2083,35 @@ fn __rt_events_finish(success: bool) {
     }
     let mut listeners = __RT_LISTENERS.lock().unwrap_or_else(|e| e.into_inner());
     for (topic, data) in events {
-        // One SSE frame: each line of the data is a `data:` line.
-        let mut frame = String::with_capacity(data.len() + 16);
-        for line in data.split('\n') {
-            frame.push_str("data: ");
-            frame.push_str(line.trim_end_matches('\r'));
-            frame.push('\n');
-        }
-        frame.push('\n');
-        let frame = std::sync::Arc::new(frame);
+        let frame = std::sync::Arc::new(__rt_event_frame(&data));
         listeners.retain(|(_, t, sender)| *t != topic || sender.try_send(frame.clone()).is_ok());
     }
+}
+
+/// One SSE frame: each line of the data is a `data:` line.
+fn __rt_event_frame(data: &str) -> String {
+    let mut frame = String::with_capacity(data.len() + 16);
+    for line in data.split('\n') {
+        frame.push_str("data: ");
+        frame.push_str(line.trim_end_matches('\r'));
+        frame.push('\n');
+    }
+    frame.push('\n');
+    frame
+}
+
+/// Sends `data` to the streams of `topic` now, not when the request ends: the
+/// chunks of a streamed reply, which are display text and change no state.
+#[allow(dead_code)]
+pub(crate) fn __rt_publish_now(topic: &str, data: &str) {
+    if topic.is_empty() || topic.len() > __RT_EVENT_TOPIC || data.len() > __RT_EVENT_DATA {
+        return;
+    }
+    let frame = std::sync::Arc::new(__rt_event_frame(data));
+    __RT_LISTENERS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|(_, t, sender)| t != topic || sender.try_send(frame.clone()).is_ok());
 }
 
 /// A route's `EventStream`: the answer keeps the connection open and sends

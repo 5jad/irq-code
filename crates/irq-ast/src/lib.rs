@@ -851,6 +851,7 @@ pub const INTRINSICS: &[(&str, &[&str])] = &[
     ("http_post", &["HttpError"]),
     ("http_get_with", &["HttpError"]),
     ("http_post_with", &["HttpError"]),
+    ("http_post_stream", &["HttpError"]),
     ("text", &[]),
     ("element", &[]),
     ("fragment", &[]),
@@ -1059,6 +1060,7 @@ pub const NATIVE_INTRINSICS: &[&str] = &[
     "http_post",
     "http_get_with",
     "http_post_with",
+    "http_post_stream",
     "send_mail",
     "publish",
     "listen",
@@ -1162,6 +1164,7 @@ pub fn intrinsic_effects(name: &str) -> (&'static [&'static str], &'static [&'st
         "read_secret" => (&["secrets"], &[]),
         "http_get" | "http_get_with" => (&["net"], &[]),
         "http_post" | "http_post_with" => (&[], &["net"]),
+        "http_post_stream" => (&[], &["events", "net"]),
         "now_ms" => (&["clock"], &[]),
         "query" | "query_one" | "query_opt" | "query_page" => (&["db"], &[]),
         "execute" | "insert" | "start_session" | "end_session" | "issue_token" | "redeem_token" => {
