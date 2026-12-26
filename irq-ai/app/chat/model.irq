@@ -291,7 +291,7 @@ pub fn chat_page(lang: i18n.Lang) -> Html
     let mut other: str = "ar"
     if i18n.code(lang) == "ar":
       other = "en"
-    let brand: Html = element("a", {"href": "/?lang=" + i18n.code(lang), "class": "brand", "dir": "ltr"}, [element("span", {"class": "mark", "aria-hidden": "true"}, [text("◆")]), element("strong", {}, [text("IRQ")]), text(" AI")])
+    let brand: Html = element("a", {"href": "/?lang=" + i18n.code(lang), "class": "brand", "dir": "ltr"}, [element("span", {"class": "mark", "aria-hidden": "true"}, []), element("strong", {}, [text("IRQ")]), text(" AI")])
     let start: Html = element("button", {"type": "button", "class": "button primary wide", "id": "new-chat"}, [text("+ " + label(lang, i18n.NewChat))])
     let list: Html = element("nav", {"class": "conversations", "id": "conversations", "aria-label": label(lang, i18n.Conversations)}, [])
     let principles: Html = element("a", {"href": "/principles?lang=" + i18n.code(lang)}, [text(label(lang, i18n.Principles))])
@@ -301,7 +301,7 @@ pub fn chat_page(lang: i18n.Lang) -> Html
     let foot: Html = element("div", {"class": "side-foot"}, [principles, switch, theme, out])
     let side: Html = element("aside", {"class": "side", "id": "side"}, [brand, start, list, foot])
     let toggle: Html = element("button", {"type": "button", "class": "icon-button menu", "id": "menu", "aria-label": label(lang, i18n.Conversations)}, [text("☰")])
-    let empty: Html = element("div", {"class": "empty", "id": "empty"}, [element("div", {"class": "mark big", "aria-hidden": "true"}, [text("◆")]), element("h1", {}, [text(label(lang, i18n.EmptyTitle))]), element("div", {"class": "suggestions"}, [suggestion(lang, i18n.Try1), suggestion(lang, i18n.Try2), suggestion(lang, i18n.Try3)])])
+    let empty: Html = element("div", {"class": "empty", "id": "empty"}, [element("div", {"class": "mark big", "aria-hidden": "true"}, []), element("h1", {}, [text(label(lang, i18n.EmptyTitle))]), element("div", {"class": "suggestions"}, [suggestion(lang, i18n.Try1), suggestion(lang, i18n.Try2), suggestion(lang, i18n.Try3)])])
     let messages: Html = element("div", {"class": "messages", "id": "messages", "aria-live": "polite"}, [])
     let box: Html = element("textarea", {"id": "text", "name": "text", "rows": "1", "maxlength": "4000", "required": "", "placeholder": label(lang, i18n.Placeholder), "aria-label": label(lang, i18n.Placeholder)}, [])
     let send: Html = element("button", {"type": "submit", "class": "send", "id": "send", "aria-label": label(lang, i18n.Send), "title": label(lang, i18n.Send)}, [text("↑")])

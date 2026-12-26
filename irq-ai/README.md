@@ -65,3 +65,11 @@ As [the site](../site/README.md): one binary behind Caddy (`behind_proxy = true`
 8095), with the key in the systemd unit's environment (`Environment=IRQ_AI_KEY=...` in a
 drop-in only root can read) and `irq` and `z3` installed for the receipts. See
 [`docs/deploy.md`](../docs/deploy.md).
+
+## Design
+
+Lapis blue and gold, the colours of Babylon's glazed bricks; Noto Kufi Arabic for
+headings (Kufic is named after Kufa) and Noto Naskh Arabic for reading, served from
+`static/fonts/` (SIL Open Font License, `static/fonts/OFL.txt`), since pages load fonts
+from the site only. The chat's side is night lapis in both themes; the receipt is a small
+certificate with a gold seal.

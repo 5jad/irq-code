@@ -16,6 +16,13 @@
 
   const state = { current: null, stream: null, pending: null, busy: false };
 
+  function avatar() {
+    const node = el("div", "avatar");
+    node.appendChild(el("span", "mark"));
+    node.setAttribute("aria-hidden", "true");
+    return node;
+  }
+
   function el(tag, className, text) {
     const node = document.createElement(tag);
     if (className) node.className = className;
@@ -132,9 +139,10 @@
     }
     const card = el("section", "receipt");
     const head = el("div", "receipt-head");
-    head.appendChild(el("span", "", "◆ " + words.receipt));
+    head.appendChild(el("span", "", words.receipt));
     let seal = "✓";
     let sealClass = "seal";
+    // ✓ checked, ran and proved; ~ ran but not every contract proved; ✗ failed.
     if (r.check !== "ok" || r.run !== "ok" || r.verify === "refuted") {
       seal = "✗";
       sealClass += " failed";
@@ -183,7 +191,7 @@
       node.appendChild(el("div", "content", message.content));
       return node;
     }
-    node.appendChild(el("div", "avatar", "◆"));
+    node.appendChild(avatar());
     const body = el("div", "body");
     const content = el("div", "content");
     render(content, message.content);
@@ -334,7 +342,7 @@
       showEmpty(false);
       messages.appendChild(messageNode({ role: "user", content: text }));
       const shell = el("article", "message assistant");
-      shell.appendChild(el("div", "avatar", "◆"));
+      shell.appendChild(avatar());
       const body = el("div", "body");
       const content = el("div", "content");
       content.appendChild(el("span", "thinking", words.thinking));
@@ -357,7 +365,7 @@
     } catch (error) {
       state.pending = null;
       const failed = el("article", "message assistant");
-      failed.appendChild(el("div", "avatar", "◆"));
+      failed.appendChild(avatar());
       failed.appendChild(el("div", "content error", error.message || words.error));
       messages.appendChild(failed);
     } finally {

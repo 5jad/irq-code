@@ -3,19 +3,32 @@ use i18n
 pub struct Query
   failed: opt<str>
 
-# GET /: what IRQ AI is, and the way in.
+# GET /: what IRQ AI does, shown with a real receipt, and the way in.
 pub fn get(query: Query, lang: i18n.Lang) -> Html
   auth: none
   body:
-    let mut forms: list<Html> = []
+    let actions: Html = element("p", {"class": "actions"}, [element("a", {"class": "button primary", "href": "#join"}, [text(i18n.t(lang, i18n.Start))]), element("a", {"class": "button quiet", "href": href(lang, "/principles")}, [text(i18n.t(lang, i18n.SeeMethod))])])
+    let words: Html = element("div", {"class": "hero-words"}, [element("h1", {}, [text(i18n.t(lang, i18n.Tagline))]), element("p", {"class": "lead"}, [text(i18n.t(lang, i18n.Lead))]), actions])
+    let hero: Html = element("section", {"class": "hero"}, [words, sample(lang)])
+    let steps: Html = element("ol", {"class": "steps"}, [step("1", i18n.t(lang, i18n.Step1Title), i18n.t(lang, i18n.Step1)), step("2", i18n.t(lang, i18n.Step2Title), i18n.t(lang, i18n.Step2)), step("3", i18n.t(lang, i18n.Step3Title), i18n.t(lang, i18n.Step3))])
+    let how: Html = element("section", {"class": "how"}, [element("h2", {}, [text(i18n.t(lang, i18n.HowTitle))]), steps])
+    let mut join: list<Html> = [element("h2", {}, [text(i18n.t(lang, i18n.JoinTitle))]), element("p", {"class": "join-lead"}, [text(i18n.t(lang, i18n.JoinLead))])]
+    let mut signin_open: bool = false
     match failure(lang, query.failed):
       some(message):
-        forms = push(forms, element("p", {"role": "alert", "class": "notice"}, [text(message)]))
+        join = push(join, element("p", {"role": "alert", "class": "notice"}, [text(message)]))
+        match query.failed:
+          some(why):
+            signin_open = why == "signin" or why == "taken"
+          none:
+            pass
       none:
         pass
-    forms = push(forms, account_form(lang, "/accounts/signup", i18n.SignUpTitle, i18n.SignUp, "new-password", true))
-    forms = push(forms, account_form(lang, "/accounts/signin", i18n.SignInTitle, i18n.SignIn, "current-password", false))
-    let words: Html = element("div", {"class": "hero-words"}, [element("h1", {}, [text(i18n.t(lang, i18n.Tagline))]), element("p", {"class": "lead"}, [text(i18n.t(lang, i18n.Lead))])])
-    let hero: Html = element("section", {"class": "hero"}, [words, element("div", {"class": "forms"}, forms)])
-    let cards: Html = element("section", {"class": "cards"}, [card(i18n.t(lang, i18n.Card1Title), i18n.t(lang, i18n.Card1)), card(i18n.t(lang, i18n.Card2Title), i18n.t(lang, i18n.Card2)), card(i18n.t(lang, i18n.Card3Title), i18n.t(lang, i18n.Card3))])
-    return frame(lang, i18n.t(lang, i18n.Title), "/", [hero, cards])
+    join = push(join, account_form(lang, "/accounts/signup", i18n.SignUp, "new-password", true))
+    let signin: list<Html> = [element("summary", {}, [text(i18n.t(lang, i18n.HaveAccount))]), account_form(lang, "/accounts/signin", i18n.SignIn, "current-password", false)]
+    if signin_open:
+      join = push(join, element("details", {"class": "signin", "open": ""}, signin))
+    else:
+      join = push(join, element("details", {"class": "signin"}, signin))
+    let card: Html = element("section", {"class": "join", "id": "join"}, join)
+    return frame(lang, i18n.t(lang, i18n.Title), "/", [hero, how, card])
