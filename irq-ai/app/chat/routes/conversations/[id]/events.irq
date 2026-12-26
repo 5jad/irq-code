@@ -1,0 +1,11 @@
+pub struct Path
+  id: i64
+
+# GET /chat/conversations/:id/events: the words of answers as they are
+# written. Only the conversation's owner may listen.
+pub fn get(path: Path, user: CurrentUser, events: Events, db: Db) -> EventStream | err(NotFound, DbError)
+  auth: user
+  reads: events, db
+  body:
+    let found: Conversation = try conversation(db, user_id(user), path.id)
+    return ok(listen(events, topic(found.id)))

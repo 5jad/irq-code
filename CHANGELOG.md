@@ -5,6 +5,15 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **IRQ AI, a chat site that proves its answers** ([`irq-ai/`](irq-ai/README.md)). An
+  Arabic-first chat written in IRQ with irq-web: accounts, stored conversations, answers
+  streamed word by word, light and dark themes. When an answer computes something, the
+  model writes an IRQ program; the site checks it (one repair round from the checker's
+  diagnostics), runs it in the sandbox and proves its contracts, and shows a proof receipt
+  under the answer. Its method page follows verification (Quran 49:6), no word without
+  knowledge (17:36) and the isnad; it computes religious dues by the rule given and
+  issues no rulings. Without a model key it answers in a demo mode.
+
 - **irq-web: headers and longer calls for other services.** `http_get_with(http, url,
   headers)` and `http_post_with(http, url, json, headers)` send a `map<str, str>` of
   headers (an API key from `Secrets`), refusing line breaks and connection headers so a

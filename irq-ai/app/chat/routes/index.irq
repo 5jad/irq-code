@@ -1,0 +1,8 @@
+use i18n
+
+# GET /chat: the chat itself. The page is a frame that static/chat.js fills
+# from the API; the texts it needs are on the page, in the visitor's language.
+pub fn get(user: CurrentUser, lang: i18n.Lang) -> Html
+  auth: user
+  body:
+    return chat_page(lang)

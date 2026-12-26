@@ -1,0 +1,27 @@
+[package]
+name = "irq_ai"
+
+[web]
+port = 8095
+# Caddy (or another proxy) sits in front in production: see docs/deploy.md.
+behind_proxy = true
+
+[database]
+path = "data/irq-ai.db"
+
+[i18n]
+languages = ["ar", "en"]
+
+# The model's key. Set it on the server only (systemd `Environment=`, a secrets
+# manager): never in this file or in the code. Without it the site answers in
+# its demo mode.
+[secrets]
+names = ["IRQ_AI_KEY"]
+
+# The providers the site can reach, each by its exact host. IRQ_AI_PROVIDER
+# (deepseek, gemini, openai, anthropic, or ollama on this machine) picks one;
+# see README.md.
+[http]
+allow = ["api.deepseek.com", "generativelanguage.googleapis.com", "api.openai.com", "api.anthropic.com", "127.0.0.1:11434"]
+timeout_seconds = 120
+max_reply_kib = 4096

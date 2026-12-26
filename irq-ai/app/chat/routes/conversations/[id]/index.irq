@@ -1,0 +1,18 @@
+pub struct Path
+  id: i64
+
+# GET /chat/conversations/:id: the conversation and its messages.
+pub fn get(path: Path, user: CurrentUser, db: Db) -> Thread | err(NotFound, DbError)
+  auth: user
+  reads: db
+  body:
+    return ok(try thread(db, user_id(user), path.id))
+
+# DELETE /chat/conversations/:id removes it with its messages.
+pub fn delete(path: Path, user: CurrentUser, db: Db) -> () | err(NotFound, DbError)
+  auth: user
+  reads: db
+  writes: db
+  body:
+    try delete_conversation(db, user_id(user), path.id)
+    return ok(())

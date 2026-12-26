@@ -1,0 +1,7 @@
+# GET /accounts/me: who is signed in.
+pub fn get(user: CurrentUser, db: Db) -> Me | err(NotFound, DbError)
+  auth: user
+  reads: db
+  body:
+    let address: str = try address_of(db, AccountId(value: user_id(user)))
+    return ok(Me(id: user_id(user), email: address))

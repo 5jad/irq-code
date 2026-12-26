@@ -1,0 +1,356 @@
+# Chat owns the `conversations` and `messages` tables
+# (db/migrations/0002_chat_create.sql). Every query names the owner, so an
+# account never reaches another's conversation: it is simply not found.
+
+struct Count
+  n: u64
+
+# An answer after its proof: its text (with the repaired program, if the model
+# repaired it) and its receipt.
+struct Proved
+  reply: str
+  receipt: opt<str>
+
+# What the sandbox prints for a run, in every shape it has.
+struct RunOutput
+  status: str
+  value: opt<str>
+  error: opt<str>
+  message: opt<str>
+  trap: opt<str>
+  stdout: opt<str>
+  stderr: opt<str>
+
+pub fn conversations(db: Db, owner: i64) -> list<Conversation> | err(DbError)
+  reads: db
+  body:
+    let found: list<Conversation> = try query(db, "SELECT id, title, created_ms FROM conversations WHERE owner = ? ORDER BY id DESC LIMIT 200", [owner])
+    return ok(found)
+
+pub fn conversation(db: Db, owner: i64, id: i64) -> Conversation | err(NotFound, DbError)
+  reads: db
+  body:
+    let found: Conversation = try query_one(db, "SELECT id, title, created_ms FROM conversations WHERE id = ? AND owner = ?", [id, owner])
+    return ok(found)
+
+pub fn start(db: Db, owner: i64, title: str, at: i64) -> Conversation | err(DbError)
+  writes: db
+  body:
+    let named: str = title_of(title)
+    let id: i64 = try insert(db, "INSERT INTO conversations (owner, title, created_ms) VALUES (?, ?, ?)", [owner, named, at])
+    return ok(Conversation(id: id, title: named, created_ms: at))
+
+pub fn thread(db: Db, owner: i64, id: i64) -> Thread | err(NotFound, DbError)
+  reads: db
+  body:
+    let found: Conversation = try conversation(db, owner, id)
+    let messages: list<Message> = try query(db, "SELECT id, role, content, receipt, created_ms FROM messages WHERE conversation = ? AND owner = ? ORDER BY id", [id, owner])
+    return ok(Thread(conversation: found, messages: messages))
+
+pub fn delete_conversation(db: Db, owner: i64, id: i64) -> () | err(NotFound, DbError)
+  reads: db
+  writes: db
+  body:
+    let found: Conversation = try conversation(db, owner, id)
+    let gone: u64 = try execute(db, "DELETE FROM messages WHERE conversation = ? AND owner = ?", [found.id, owner])
+    let removed: u64 = try execute(db, "DELETE FROM conversations WHERE id = ? AND owner = ?", [found.id, owner])
+    return ok(())
+
+fn save(db: Db, owner: i64, id: i64, role: str, content: str, receipt: opt<str>, at: i64) -> Message | err(DbError)
+  writes: db
+  body:
+    let message: i64 = try insert(db, "INSERT INTO messages (conversation, owner, role, content, receipt, created_ms) VALUES (?, ?, ?, ?, ?, ?)", [id, owner, role, content, receipt, at])
+    return ok(Message(id: message, role: role, content: content, receipt: receipt, created_ms: at))
+
+# The topic a conversation's pieces of text are streamed on. Only its owner
+# may listen (routes/conversations/[id]/events.irq checks).
+pub fn topic(id: i64) -> str
+  body:
+    return "conversation-" + to_str(id)
+
+# The last 20 messages, oldest first, for the model.
+fn history(db: Db, owner: i64, id: i64) -> list<Turn> | err(DbError)
+  reads: db
+  body:
+    let recent: list<Turn> = try query(db, "SELECT role, content FROM messages WHERE conversation = ? AND owner = ? ORDER BY id DESC LIMIT 20", [id, owner])
+    return ok(reverse(recent))
+
+# The provider's headers: its key, when it has one.
+fn headers(secrets: Secrets) -> map<str, str>
+  reads: secrets
+  body:
+    let k: str = key(secrets)
+    if k == "":
+      return {}
+    return {"Authorization": "Bearer " + k}
+
+fn key(secrets: Secrets) -> str
+  reads: secrets
+  body:
+    return match read_secret(secrets, "IRQ_AI_KEY"):
+      some(k): trim(k)
+      none: ""
+
+# The configured provider, or none for the demo mode: a provider needs its key,
+# except one on this machine.
+fn configured(env: Env, secrets: Secrets) -> opt<Provider>
+  reads: env, secrets
+  body:
+    let name: str = match env_var(env, "IRQ_AI_PROVIDER"):
+      some(n): n
+      none: "deepseek"
+    if key(secrets) == "" and not local(name):
+      return none
+    match provider(name):
+      some(p):
+        match env_var(env, "IRQ_AI_MODEL"):
+          some(m):
+            if len(trim(m)) > 0:
+              return some(Provider(url: p.url, model: trim(m)))
+            return some(p)
+          none:
+            return some(p)
+      none:
+        return none
+
+# Answers a message: stores it, asks the model (streaming its words to the
+# conversation's listeners), proves the program of the answer, and stores the
+# answer with its receipt.
+pub fn answer(db: Db, clock: Clock, env: Env, secrets: Secrets, http: Http, events: Events, sandbox: Sandbox, owner: i64, id: i64, text: str) -> Reply | err(NotFound, EmptyMessage, MessageTooLong, TooManyMessages, ModelUnavailable, DbError)
+  reads: db, clock, env, secrets
+  writes: db, events, net
+  body:
+    let found: Conversation = try conversation(db, owner, id)
+    let question: str = try message_text(text)
+    let at: i64 = now_ms(clock)
+    let sent: Count = try query_one(db, "SELECT COUNT(*) AS n FROM messages WHERE owner = ? AND role = 'user' AND created_ms > ?", [owner, at - 3600000])
+    if sent.n >= hourly_limit():
+      return err(TooManyMessages)
+    let asked: Message = try save(db, owner, found.id, "user", question, none, at)
+    let mut turns: list<Turn> = [Turn(role: "system", content: system_prompt())]
+    for turn in try history(db, owner, found.id):
+      turns = push(turns, turn)
+    let mut reply: str = ""
+    let mut live: bool = false
+    match configured(env, secrets):
+      some(p):
+        live = true
+        let request: ChatRequest = ChatRequest(model: p.model, stream: true, messages: turns)
+        match http_post_stream(http, p.url, encode_json(request), headers(secrets), events, topic(found.id), text_paths()):
+          ok(t):
+            reply = t
+          err(e):
+            return err(ModelUnavailable)
+      none:
+        reply = demo_reply(question)
+        publish(events, topic(found.id), reply)
+    let proved: Proved = try prove(env, secrets, http, sandbox, turns, reply, live)
+    let answered: Message = try save(db, owner, found.id, "assistant", proved.reply, proved.receipt, now_ms(clock))
+    return ok(Reply(question: asked, answer: answered))
+
+# The receipt of an answer, as JSON text; none when it has no program. A
+# program that does not check gets one repair round from the model, and the
+# answer then shows the repaired program, the one the receipt is for.
+fn prove(env: Env, secrets: Secrets, http: Http, sandbox: Sandbox, turns: list<Turn>, reply: str, live: bool) -> Proved | err(ModelUnavailable)
+  reads: env, secrets
+  writes: net
+  body:
+    match code_block(reply):
+      some(first):
+        let mut source: str = first
+        let mut repaired: bool = false
+        let mut checked: str = sandbox_check(sandbox, source)
+        if not passed(checked) and live:
+          match try repair(env, secrets, http, turns, reply, checked):
+            some(fixed):
+              source = fixed
+              repaired = true
+              checked = sandbox_check(sandbox, source)
+            none:
+              pass
+        let mut shown: str = reply
+        if repaired:
+          shown = replace(reply, trim(first), trim(source))
+        return ok(Proved(reply: shown, receipt: some(encode_json(receipt(sandbox, source, checked, repaired)))))
+      none:
+        return ok(Proved(reply: reply, receipt: none))
+
+fn passed(checked: str) -> bool
+  body:
+    return starts_with(checked, "{\"status\":\"ok\"")
+
+# Asks the model once, without streaming, for a program that checks.
+fn repair(env: Env, secrets: Secrets, http: Http, turns: list<Turn>, reply: str, checked: str) -> opt<str> | err(ModelUnavailable)
+  reads: env, secrets
+  writes: net
+  body:
+    match configured(env, secrets):
+      some(p):
+        let mut asked: list<Turn> = push(turns, Turn(role: "assistant", content: reply))
+        asked = push(asked, Turn(role: "user", content: repair_prompt(checked)))
+        let request: ChatRequest = ChatRequest(model: p.model, stream: false, messages: asked)
+        match http_post_with(http, p.url, encode_json(request), headers(secrets)):
+          ok(raw):
+            return ok(code_block(raw_text(raw)))
+          err(e):
+            return err(ModelUnavailable)
+      none:
+        return ok(none)
+
+struct Choice
+  message: Turn
+
+struct Completion
+  choices: list<Choice>
+
+fn completion(raw: str) -> Completion | err(InvalidData)
+  body:
+    return ok(try decode_json(raw))
+
+# The text of a non-streamed reply. Providers add fields of their own, which
+# strict decoding refuses, so the text is cut out of the JSON.
+fn raw_text(raw: str) -> str
+  body:
+    match completion(raw):
+      ok(c):
+        match get(c.choices, 0):
+          ok(first):
+            return first.message.content
+          err(e):
+            return ""
+      err(e):
+        return unescape(string_value(raw, "\"content\""))
+
+fn after(text: str, marker: str) -> str
+  body:
+    match index_of(text, marker):
+      some(at):
+        match slice(text, at + len(marker), len(text)):
+          ok(rest):
+            return rest
+          err(e):
+            return ""
+      none:
+        return ""
+
+fn before(text: str, marker: str) -> str
+  body:
+    match index_of(text, marker):
+      some(at):
+        match slice(text, 0, at):
+          ok(start):
+            return start
+          err(e):
+            return text
+      none:
+        return text
+
+# The text after `"key"`, its colon and the opening quote of its value, with
+# any spaces between them; "" when the value is not a string.
+fn string_value(raw: str, quoted_key: str) -> str
+  body:
+    let rest: str = trim(after(raw, quoted_key))
+    if not starts_with(rest, ":"):
+      return ""
+    let value: str = trim(after(rest, ":"))
+    if not starts_with(value, "\""):
+      return ""
+    return after(value, "\"")
+
+# A JSON string's text up to its closing quote: \n, \" and \\ are read, the
+# rest of the escapes are kept as they are.
+fn unescape(rest: str) -> str
+  body:
+    let mut out: str = ""
+    let mut escaped: bool = false
+    for c in split(rest, ""):
+      if escaped:
+        if c == "n":
+          out = out + "\n"
+        else if c == "t":
+          out = out + "\t"
+        else:
+          out = out + c
+        escaped = false
+      else if c == "\\":
+        escaped = true
+      else if c == "\"":
+        return out
+      else:
+        out = out + c
+    return out
+
+fn run_output(text: str) -> RunOutput | err(InvalidData)
+  body:
+    return ok(try decode_json(text))
+
+fn receipt(sandbox: Sandbox, source: str, checked: str, repaired: bool) -> Receipt
+  body:
+    if not passed(checked):
+      return Receipt(check: "error", run: "skipped", value: "", proved: 0, unproved: 0, verify: "skipped", repaired: repaired, source: source)
+    let ran: str = sandbox_run(sandbox, source, "answer", [])
+    let mut run: str = "error"
+    let mut value: str = ""
+    match run_output(ran):
+      ok(out):
+        run = out.status
+        match out.value:
+          some(v):
+            value = v
+          none:
+            match out.error:
+              some(name):
+                value = name
+              none:
+                match out.trap:
+                  some(name):
+                    value = name
+                  none:
+                    pass
+      err(e):
+        if starts_with(ran, "{\"status\":\"ok\",\"value\":"):
+          run = "ok"
+          value = trim(before(after(ran, "\"value\":"), ",\"stdout\":"))
+    let verified: str = sandbox_verify(sandbox, source)
+    let proved: u64 = count(verified, "\"verdict\":\"proven\"")
+    let unknown: u64 = count(verified, "\"verdict\":\"unknown\"") + count(verified, "\"verdict\":\"refuted\"")
+    let none_to_prove: u64 = count(verified, "\"obligations\":0,")
+    let mut unproved: u64 = 0
+    if unknown > none_to_prove:
+      unproved = unknown - none_to_prove
+    let mut verdict: str = "unknown"
+    if starts_with(verified, "{\"status\":\"refuted\""):
+      verdict = "refuted"
+    else if contains(verified, "\"solver\":false"):
+      verdict = "unavailable"
+    else if proved > 0 and unproved == 0:
+      verdict = "proved"
+    else if proved == 0 and unproved == 0:
+      verdict = "no_contracts"
+    return Receipt(check: "ok", run: run, value: value, proved: proved, unproved: unproved, verify: verdict, repaired: repaired, source: source)
+
+test "a stored conversation is its owner's only"
+  db: fresh
+  body:
+    match start(db, 1, "كم زكاة مليون؟", 1767000000000):
+      ok(c):
+        assert(c.title == "كم زكاة مليون؟")
+        match conversation(db, 2, c.id):
+          ok(found):
+            assert(false)
+          err(e):
+            assert(true)
+        match thread(db, 1, c.id):
+          ok(t):
+            assert(len(t.messages) == 0)
+          err(e):
+            assert(false)
+      err(e):
+        assert(false)
+
+test "a reply's text is read with or without the provider's extra fields"
+  body:
+    assert(raw_text("{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"هلا\"}}]}") == "هلا")
+    assert(raw_text("{\"id\":\"x\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"a\\\"b\\nc\"}}]}") == "a\"b\nc")
+    assert(raw_text("{}") == "")
+    assert(raw_text("{\"id\": \"y\", \"choices\": [{\"message\": {\"role\": \"assistant\", \"content\": \"fixed\"}}]}") == "fixed")

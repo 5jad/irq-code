@@ -1,0 +1,312 @@
+use i18n
+
+# Chat: types and pure rules. Nothing here reads the database, the network or
+# a secret; service.irq does, with these rules.
+
+pub struct Conversation
+  id: i64
+  title: str
+  created_ms: i64
+
+pub struct Message
+  id: i64
+  role: str
+  content: str
+  receipt: opt<str>
+  created_ms: i64
+
+pub struct Thread
+  conversation: Conversation
+  messages: list<Message>
+
+pub struct Reply
+  question: Message
+  answer: Message
+
+# One turn of the conversation as the model sees it.
+pub struct Turn
+  role: str
+  content: str
+
+# The body of an OpenAI-style chat completion: DeepSeek, Gemini, OpenAI and
+# Anthropic all accept it.
+pub struct ChatRequest
+  model: str
+  stream: bool
+  messages: list<Turn>
+
+pub struct Provider
+  url: str
+  model: str
+
+# What the site learned by checking and running the program of an answer.
+#   check:  "ok" or "error" (from the IRQ checker)
+#   run:    "ok", "err", "trap", "timeout", ... (from the sandbox)
+#   value:  what `answer()` returned, as text
+#   proved / unproved: contracts the solver proved, and those it could not
+#   verify:  "proved", "refuted", "unknown" or "no_contracts"
+pub struct Receipt
+  check: str
+  run: str
+  value: str
+  proved: u64
+  unproved: u64
+  verify: str
+  repaired: bool
+  source: str
+
+# The longest message a person may send, in characters.
+pub fn max_message() -> u64
+  body:
+    return 4000
+
+# How many messages one account may send in an hour.
+pub fn hourly_limit() -> u64
+  body:
+    return 60
+
+pub fn message_text(text: str) -> str | err(EmptyMessage, MessageTooLong)
+  body:
+    let kept: str = trim(text)
+    if len(kept) == 0:
+      return err(EmptyMessage)
+    if len(kept) > max_message():
+      return err(MessageTooLong)
+    return ok(kept)
+
+# A conversation is named after its first words.
+pub fn title_of(text: str) -> str
+  body:
+    let one_line: str = trim(replace(replace(text, "\n", " "), "\t", " "))
+    if len(one_line) == 0:
+      return "محادثة جديدة"
+    if len(one_line) <= 60:
+      return one_line
+    match slice(one_line, 0, 60):
+      ok(start):
+        return trim(start) + "…"
+      err(e):
+        return one_line
+
+# The provider a server names in IRQ_AI_PROVIDER: deepseek, gemini, openai,
+# anthropic, or ollama (a model on this machine). Each address is a literal,
+# so `irq web check` sees that its host is in `[http] allow`.
+pub fn provider(name: str) -> opt<Provider>
+  body:
+    let wanted: str = lower(trim(name))
+    if wanted == "deepseek":
+      return some(Provider(url: "https://api.deepseek.com/chat/completions", model: "deepseek-chat"))
+    if wanted == "gemini":
+      return some(Provider(url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", model: "gemini-2.5-flash"))
+    if wanted == "openai":
+      return some(Provider(url: "https://api.openai.com/v1/chat/completions", model: "gpt-4.1-mini"))
+    if wanted == "anthropic":
+      return some(Provider(url: "https://api.anthropic.com/v1/chat/completions", model: "claude-sonnet-5-6"))
+    if wanted == "ollama":
+      return some(Provider(url: "http://127.0.0.1:11434/v1/chat/completions", model: "qwen2.5"))
+    return none
+
+# Whether the provider runs on this machine and needs no key.
+pub fn local(name: str) -> bool
+  body:
+    return lower(trim(name)) == "ollama"
+
+# Where the text of each streamed piece sits, for each provider's shape.
+pub fn text_paths() -> list<str>
+  body:
+    return ["/choices/0/delta/content", "/choices/0/message/content", "/delta/text", "/candidates/0/content/parts/0/text"]
+
+# The rules the model answers by. They follow the method of the Prophet's
+# family in knowledge: verify before you accept (49:6), do not speak without
+# knowledge (17:36), give the chain of every claim, and do not issue rulings.
+pub fn system_prompt() -> str
+  body:
+    let who: str = "أنت IRQ AI، مساعد عربي أولاً، تكتب بلهجة السائل (العراقية إذا كتب بها) وبلغته إذا كتب بغير العربية. جوابك واضح ومنظم وقصير قدر الحاجة."
+    let method: str = "منهجك: (1) التبيّن: لا تقبل رقماً ولا خبراً بلا تثبت. (2) لا تقل ما ليس لك به علم: إذا ما تعرف، قل ما أعرف، ولا تخترع مصدراً أو رقماً أو اسماً. (3) الإسناد: اذكر من أين جاء كل ادعاء مهم، وفرّق بين ما تعرفه يقيناً وما تظنه."
+    let religion: str = "في الدين: لا تفتِ أبداً. في الخمس والزكاة والميراث والكفارات احسب حسب القاعدة التي يذكرها السائل أو مرجعه، واذكر القاعدة التي حسبت بها، وقل له يرجع لمرجع تقليده لأن الأحكام تختلف. لا تنسب حديثاً أو قولاً للنبي أو لأهل البيت إلا إذا كنت متيقناً من نصه ومصدره، واذكر المصدر."
+    let proof: str = "كل جواب فيه حساب (مال، نسب، تواريخ، تقسيم، كميات) يجب أن يحتوي على برنامج بلغة IRQ داخل كتلة ```irq واحدة، فيه دالة pub fn answer() -> str بلا معاملات ترجع النتيجة نصاً. الموقع يفحص البرنامج ويشغّله ويُثبت عقوده، ويعرض للسائل إيصال إثبات تحت جوابك، فلا تكتب رقماً نهائياً يخالف ما يرجعه البرنامج."
+    let irq: str = "قواعد IRQ المختصرة: الملف يبدأ بـ mod answer. الدالة: pub fn name(a: i64) -> i64 ثم أسطر مزاحة بمسافتين: requires: شرط (اختياري)، ensures: شرط على result (اختياري)، ثم body: والتعليمات تحته بمسافتين أخريين. المتغيرات: let x: i64 = 5 و let mut y: i64 = 0 ثم y = y + 1. الأنواع: i64 u64 bool str dec (عشري دقيق مثل 2.5 أو 0.025، ولا يختلط بالأعداد الصحيحة: اكتب to_dec(n)). if c: / else:، for i in range(0, n):، return. النص: to_str(n)، format_dec(d, 2)، و + يجمع النصوص. القسمة على الأعداد الصحيحة تقطع الكسر. لا توجد أقواس معقوفة ولا فواصل منقوطة."
+    let example: str = "مثال:\n```irq\nmod answer\n\npub fn share(total: i64, parts: i64) -> i64\n  requires: total >= 0 and parts > 0\n  ensures: result >= 0 and result <= total\n  body:\n    return total / parts\n\npub fn answer() -> str\n  body:\n    return to_str(share(12000000, 4))\n```"
+    return who + "\n\n" + method + "\n\n" + religion + "\n\n" + proof + "\n\n" + irq + "\n\n" + example
+
+# The message that asks the model to fix its program, with the checker's
+# diagnostics.
+pub fn repair_prompt(diagnostics: str) -> str
+  body:
+    return "البرنامج ما نجح بالفحص. هذي تشخيصات مدقق IRQ (JSON):\n" + diagnostics + "\n\nأرسل البرنامج مصححاً فقط، كاملاً، في كتلة ```irq واحدة، بدون أي كلام ثاني."
+
+# The IRQ program of an answer: the text between "```irq" and the next "```".
+pub fn code_block(answer: str) -> opt<str>
+  body:
+    match index_of(answer, "```irq"):
+      some(at):
+        match slice(answer, at + 6, len(answer)):
+          ok(rest):
+            match index_of(rest, "```"):
+              some(end):
+                match slice(rest, 0, end):
+                  ok(code):
+                    let source: str = trim(code)
+                    if len(source) == 0:
+                      return none
+                    return some(source + "\n")
+                  err(e):
+                    return none
+              none:
+                return none
+          err(e):
+            return none
+      none:
+        return none
+
+# How many times `part` occurs in `text`.
+pub fn count(text: str, part: str) -> u64
+  body:
+    let pieces: list<str> = split(text, part)
+    if len(pieces) == 0:
+      return 0
+    return len(pieces) - 1
+
+# The digit a character stands for: ASCII and Arabic-Indic (٠١٢...) digits.
+fn digit(c: str) -> opt<i64>
+  body:
+    let mut value: i64 = 0
+    for d in ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]:
+      if d == c:
+        return some(value)
+      value = value + 1
+    value = 0
+    for d in ["٠", "١", "٢", "٣", "٤", "٥", "٦", "٧", "٨", "٩"]:
+      if d == c:
+        return some(value)
+      value = value + 1
+    return none
+
+# The first whole number in a text, with "," and "٬" between thousands; none
+# when there is none or it is too long to be an amount.
+pub fn first_number(text: str) -> opt<i64>
+  body:
+    let mut value: i64 = 0
+    let mut digits: u64 = 0
+    let mut started: bool = false
+    for c in split(text, ""):
+      match digit(c):
+        some(d):
+          if digits >= 15:
+            return none
+          value = value * 10 + d
+          digits = digits + 1
+          started = true
+        none:
+          if started and c != "," and c != "٬":
+            return some(value)
+    if started:
+      return some(value)
+    return none
+
+# The demo answer when the server has no model key: a short note, and a
+# program that the site checks, runs and proves like a real answer's.
+pub fn demo_reply(question: str) -> str
+  body:
+    let amount: i64 = match first_number(question):
+      some(n): n
+      none: 12000000
+    let note: str = "هذا **وضع تجريبي**: ماكو مفتاح نموذج على السيرفر، فهذا الجواب مكتوب مسبقاً حتى تشوف شلون يشتغل إيصال الإثبات.\n\nمثال حساب: ربع العشر (2.5%) من " + to_str(amount) + " هو " + to_str(amount / 40) + ". هاي نسبة الزكاة المشهورة في النقدين، لكن شروطها (النصاب، الحول، نوع المال) تختلف بين المراجع والمذاهب، فارجع لمرجع تقليدك قبل ما تعتمد الرقم.\n\n"
+    let program: str = "```irq\nmod answer\n\npub fn quarter_tenth(amount: i64) -> i64\n  requires: amount >= 0 and amount <= 1000000000000000\n  ensures: result >= 0 and result <= amount\n  body:\n    return amount / 40\n\npub fn answer() -> str\n  body:\n    return to_str(quarter_tenth(" + to_str(amount) + "))\n```"
+    return note + program
+
+test "a message is trimmed and has 1 to 4000 characters"
+  body:
+    match message_text("  شلونك  "):
+      ok(t):
+        assert(t == "شلونك")
+      err(e):
+        assert(false)
+    match message_text("   "):
+      ok(t):
+        assert(false)
+      err(e):
+        assert(true)
+
+test "a conversation is named after its first line, cut at 60 characters"
+  body:
+    assert(title_of("كم زكاة\nمليون") == "كم زكاة مليون")
+    assert(title_of("") == "محادثة جديدة")
+    assert(len(title_of("1234567890123456789012345678901234567890123456789012345678901234567890")) == 61)
+
+test "only the four known providers, by name"
+  body:
+    match provider(" DeepSeek "):
+      some(p):
+        assert(p.url == "https://api.deepseek.com/chat/completions")
+      none:
+        assert(false)
+    assert(provider("http://169.254.169.254") == none)
+    assert(local("Ollama") and not local("deepseek"))
+
+test "the program of an answer is the text of its irq block"
+  body:
+    match code_block("قبل\n```irq\nmod answer\n```\nبعد"):
+      some(code):
+        assert(code == "mod answer\n")
+      none:
+        assert(false)
+    assert(code_block("ماكو برنامج") == none)
+    assert(code_block("```irq\n   \n```") == none)
+    assert(code_block("```irq\nmod answer") == none)
+
+test "the first number, in Latin or Arabic-Indic digits, with thousands separators"
+  body:
+    assert(first_number("زكاة 12,000,000 دينار") == some(12000000))
+    assert(first_number("عندي ٢٥٠٠ دولار") == some(2500))
+    assert(first_number("ماكو رقم") == none)
+    assert(first_number("1234567890123456789") == none)
+
+test "the demo answer carries a program for its amount"
+  body:
+    let reply: str = demo_reply("زكاة 4000")
+    assert(contains(reply, "100"))
+    match code_block(reply):
+      some(code):
+        assert(contains(code, "quarter_tenth(4000)"))
+      none:
+        assert(false)
+
+test "counting a part of a text"
+  body:
+    assert(count("a\"verdict\":\"proven\"b\"verdict\":\"proven\"", "\"verdict\":\"proven\"") == 2)
+    assert(count("", "x") == 0)
+
+fn label(lang: i18n.Lang, key: i18n.Text) -> str
+  body:
+    return i18n.t(lang, key)
+
+fn suggestion(lang: i18n.Lang, key: i18n.Text) -> Html
+  body:
+    return element("button", {"type": "button", "class": "suggestion"}, [text(i18n.t(lang, key))])
+
+# The chat page: the list of conversations, the messages and the composer.
+pub fn chat_page(lang: i18n.Lang) -> Html
+  body:
+    let mut other: str = "ar"
+    if i18n.code(lang) == "ar":
+      other = "en"
+    let brand: Html = element("a", {"href": "/?lang=" + i18n.code(lang), "class": "brand", "dir": "ltr"}, [element("span", {"class": "mark", "aria-hidden": "true"}, [text("◆")]), element("strong", {}, [text("IRQ")]), text(" AI")])
+    let start: Html = element("button", {"type": "button", "class": "button primary wide", "id": "new-chat"}, [text("+ " + label(lang, i18n.NewChat))])
+    let list: Html = element("nav", {"class": "conversations", "id": "conversations", "aria-label": label(lang, i18n.Conversations)}, [])
+    let principles: Html = element("a", {"href": "/principles?lang=" + i18n.code(lang)}, [text(label(lang, i18n.Principles))])
+    let switch: Html = element("a", {"href": "/chat?lang=" + other, "lang": other}, [text(label(lang, i18n.OtherLanguage))])
+    let theme: Html = element("button", {"type": "button", "class": "icon-button", "id": "theme", "title": label(lang, i18n.Theme), "aria-label": label(lang, i18n.Theme)}, [text("☾")])
+    let out: Html = element("form", {"method": "post", "action": "/accounts/signout"}, [element("button", {"type": "submit", "class": "link"}, [text(label(lang, i18n.SignOut))])])
+    let foot: Html = element("div", {"class": "side-foot"}, [principles, switch, theme, out])
+    let side: Html = element("aside", {"class": "side", "id": "side"}, [brand, start, list, foot])
+    let toggle: Html = element("button", {"type": "button", "class": "icon-button menu", "id": "menu", "aria-label": label(lang, i18n.Conversations)}, [text("☰")])
+    let empty: Html = element("div", {"class": "empty", "id": "empty"}, [element("div", {"class": "mark big", "aria-hidden": "true"}, [text("◆")]), element("h1", {}, [text(label(lang, i18n.EmptyTitle))]), element("div", {"class": "suggestions"}, [suggestion(lang, i18n.Try1), suggestion(lang, i18n.Try2), suggestion(lang, i18n.Try3)])])
+    let messages: Html = element("div", {"class": "messages", "id": "messages", "aria-live": "polite"}, [])
+    let box: Html = element("textarea", {"id": "text", "name": "text", "rows": "1", "maxlength": "4000", "required": "", "placeholder": label(lang, i18n.Placeholder), "aria-label": label(lang, i18n.Placeholder)}, [])
+    let send: Html = element("button", {"type": "submit", "class": "send", "id": "send", "aria-label": label(lang, i18n.Send), "title": label(lang, i18n.Send)}, [text("↑")])
+    let composer: Html = element("form", {"class": "composer", "id": "composer"}, [box, send])
+    let main: Html = element("main", {"class": "chat"}, [toggle, empty, messages, element("div", {"class": "composer-wrap"}, [composer])])
+    let labels: Html = element("div", {"id": "labels", "hidden": "", "data-thinking": label(lang, i18n.Thinking), "data-delete": label(lang, i18n.Delete), "data-receipt": label(lang, i18n.ReceiptTitle), "data-checked": label(lang, i18n.ReceiptChecked), "data-check-failed": label(lang, i18n.ReceiptCheckFailed), "data-ran": label(lang, i18n.ReceiptRan), "data-run-failed": label(lang, i18n.ReceiptRunFailed), "data-proved": label(lang, i18n.ReceiptProved), "data-unproved": label(lang, i18n.ReceiptUnproved), "data-no-contracts": label(lang, i18n.ReceiptNoContracts), "data-no-solver": label(lang, i18n.ReceiptNoSolver), "data-refuted": label(lang, i18n.ReceiptRefuted), "data-repaired": label(lang, i18n.ReceiptRepaired), "data-source": label(lang, i18n.ReceiptSource), "data-error-limit": label(lang, i18n.ErrorLimit), "data-error-model": label(lang, i18n.ErrorModel), "data-error": label(lang, i18n.ErrorGeneric), "data-new-chat": label(lang, i18n.NewChat), "data-copy": label(lang, i18n.Copy), "data-copied": label(lang, i18n.Copied)}, [])
+    let app: Html = element("div", {"class": "app", "id": "app", "lang": i18n.code(lang), "dir": i18n.dir(lang)}, [side, main, labels])
+    return page("IRQ AI", [stylesheet("/static/ai.css"), script("/static/theme.js"), script("/static/chat.js"), app])

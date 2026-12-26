@@ -1,0 +1,13 @@
+pub struct Payload
+  email: str
+  password: str
+
+# POST /accounts registers an account (JSON, for clients other than the site).
+pub fn post(payload: Payload, clock: Clock, db: Db) -> Account | err(InvalidEmail, EmailTaken, WeakPassword, DbError)
+  auth: none
+  reads: clock, db
+  writes: db
+  body:
+    let address: Email = try email(payload.email)
+    let account: Account = try register(db, clock, address, payload.password)
+    return ok(account)

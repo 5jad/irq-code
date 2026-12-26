@@ -1,0 +1,15 @@
+use i18n
+
+# GET /principles: the method the assistant answers by.
+pub fn get(lang: i18n.Lang) -> Html
+  auth: none
+  cache: 1h
+  body:
+    let intro: Html = element("section", {"class": "intro"}, [element("h1", {}, [text(i18n.t(lang, i18n.PrinciplesTitle))]), element("p", {"class": "lead"}, [text(i18n.t(lang, i18n.PrinciplesLead))])])
+    let p1: Html = principle("1", i18n.t(lang, i18n.P1Title), i18n.t(lang, i18n.P1Quote), i18n.t(lang, i18n.P1Source), i18n.t(lang, i18n.P1Text))
+    let p2: Html = principle("2", i18n.t(lang, i18n.P2Title), i18n.t(lang, i18n.P2Quote), i18n.t(lang, i18n.P2Source), i18n.t(lang, i18n.P2Text))
+    let p3: Html = principle("3", i18n.t(lang, i18n.P3Title), i18n.t(lang, i18n.P3Quote), i18n.t(lang, i18n.P3Source), i18n.t(lang, i18n.P3Text))
+    let p4: Html = principle("4", i18n.t(lang, i18n.P4Title), i18n.t(lang, i18n.P4Quote), i18n.t(lang, i18n.P4Source), i18n.t(lang, i18n.P4Text))
+    let p5: Html = element("article", {"class": "principle"}, [element("h2", {}, [element("span", {"class": "number"}, [text("5")]), text(i18n.t(lang, i18n.P5Title))]), element("p", {}, [text(i18n.t(lang, i18n.P5Text))])])
+    let go: Html = element("p", {"class": "actions"}, [element("a", {"class": "button primary", "href": href(lang, "/chat")}, [text(i18n.t(lang, i18n.Back))])])
+    return frame(lang, i18n.t(lang, i18n.PrinciplesTitle), "/principles", [intro, element("div", {"class": "principles"}, [p1, p2, p3, p4, p5]), go])

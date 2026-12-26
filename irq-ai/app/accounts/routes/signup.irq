@@ -1,0 +1,29 @@
+pub struct Payload
+  email: str
+  password: str
+
+# POST /accounts/signup: the form that makes an account and signs it in.
+pub fn post(payload: Payload, clock: Clock, db: Db) -> Redirect | err(DbError)
+  auth: none
+  reads: clock, db
+  writes: db
+  body:
+    match email(payload.email):
+      ok(address):
+        match register(db, clock, address, payload.password):
+          ok(account):
+            match login(db, address, payload.password):
+              ok(session):
+                return ok(sign_in("/chat", session.token))
+              err(why):
+                return ok(redirect("/?failed=signin"))
+          err(e):
+            match e:
+              EmailTaken:
+                return ok(redirect("/?failed=taken"))
+              WeakPassword:
+                return ok(redirect("/?failed=weak"))
+              DbError:
+                return err(DbError)
+      err(e):
+        return ok(redirect("/?failed=address"))

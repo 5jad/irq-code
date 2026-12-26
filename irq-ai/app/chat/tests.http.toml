@@ -1,0 +1,99 @@
+# The chat, in its demo mode (no IRQ_AI_KEY): the answer is written in advance,
+# and its program is checked, run and proved like a real answer's.
+
+[[case]]
+name = "Ada makes an account"
+request = { method = "POST", path = "/accounts", body = { email = "ada@example.com", password = "correct horse" } }
+expect = { status = 200 }
+
+[[case]]
+name = "Ada signs in"
+request = { method = "POST", path = "/accounts/session", body = { email = "ada@example.com", password = "correct horse" } }
+expect = { status = 200 }
+save = { ada = "token" }
+
+[[case]]
+name = "Bob makes an account"
+request = { method = "POST", path = "/accounts", body = { email = "bob@example.com", password = "correct horse" } }
+expect = { status = 200 }
+
+[[case]]
+name = "Bob signs in"
+request = { method = "POST", path = "/accounts/session", body = { email = "bob@example.com", password = "correct horse" } }
+expect = { status = 200 }
+save = { bob = "token" }
+
+[[case]]
+name = "the chat page needs a session"
+request = { method = "GET", path = "/chat" }
+expect = { status = 401 }
+
+[[case]]
+name = "the chat page for a signed-in user"
+request = { method = "GET", path = "/chat", token = "{ada}" }
+expect = { status = 200 }
+
+[[case]]
+name = "no conversations yet"
+request = { method = "GET", path = "/chat/conversations", token = "{ada}" }
+expect = { status = 200, body = [] }
+
+[[case]]
+name = "a conversation is named after its first message"
+request = { method = "POST", path = "/chat/conversations", token = "{ada}", body = { title = "كم زكاة 12,000,000 دينار؟" } }
+expect = { status = 200, body = { id = 1, title = "كم زكاة 12,000,000 دينار؟" } }
+
+[[case]]
+name = "an empty question is refused"
+request = { method = "POST", path = "/chat/conversations/1/messages", token = "{ada}", body = { text = "   " } }
+expect = { status = 400, body = { error = "EmptyMessage" } }
+
+[[case]]
+name = "the demo answer comes with a proof receipt"
+request = { method = "POST", path = "/chat/conversations/1/messages", token = "{ada}", body = { text = "كم زكاة 12,000,000 دينار؟" } }
+expect = { status = 200, body = { question = { role = "user", content = "كم زكاة 12,000,000 دينار؟" }, answer = { role = "assistant" } } }
+
+[[case]]
+name = "the conversation keeps both messages"
+request = { method = "GET", path = "/chat/conversations/1", token = "{ada}" }
+expect = { status = 200, body = { conversation = { id = 1 }, messages = [{ role = "user" }, { role = "assistant" }] } }
+
+[[case]]
+name = "Bob cannot read Ada's conversation"
+request = { method = "GET", path = "/chat/conversations/1", token = "{bob}" }
+expect = { status = 404, body = { error = "NotFound" } }
+
+[[case]]
+name = "Bob cannot write into it"
+request = { method = "POST", path = "/chat/conversations/1/messages", token = "{bob}", body = { text = "hello" } }
+expect = { status = 404, body = { error = "NotFound" } }
+
+[[case]]
+name = "Bob cannot listen to it"
+request = { method = "GET", path = "/chat/conversations/1/events", token = "{bob}" }
+expect = { status = 404 }
+
+[[case]]
+name = "Bob cannot delete it"
+request = { method = "DELETE", path = "/chat/conversations/1", token = "{bob}" }
+expect = { status = 404 }
+
+[[case]]
+name = "Bob's list is empty"
+request = { method = "GET", path = "/chat/conversations", token = "{bob}" }
+expect = { status = 200, body = [] }
+
+[[case]]
+name = "Ada can listen to hers"
+request = { method = "GET", path = "/chat/conversations/1/events", token = "{ada}" }
+expect = { status = 200 }
+
+[[case]]
+name = "Ada deletes it"
+request = { method = "DELETE", path = "/chat/conversations/1", token = "{ada}" }
+expect = { status = 204 }
+
+[[case]]
+name = "and it is gone"
+request = { method = "GET", path = "/chat/conversations/1", token = "{ada}" }
+expect = { status = 404 }

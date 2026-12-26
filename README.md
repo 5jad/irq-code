@@ -117,7 +117,8 @@ irq interpret hello.irq greet IRQ  # same, on the reference interpreter (no rust
 To try IRQ without installing it, build the [playground](playground/README.md): the
 checker and interpreter run in the browser as WebAssembly. The language's
 [site](site/README.md), itself an irq-web app, serves it with the install steps and
-guides in English and Arabic.
+guides in English and Arabic. [IRQ AI](irq-ai/README.md) is a chat site written the same
+way: every answer that computes comes with an IRQ program, checked, run and proved.
 
 Then read the **[language guide](docs/guide.md)**: it covers every feature with tested
 examples, the full toolchain, every error code, common mistakes and a cookbook.

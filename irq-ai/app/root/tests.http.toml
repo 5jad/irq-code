@@ -1,0 +1,24 @@
+[[case]]
+name = "health"
+request = { method = "GET", path = "/health" }
+expect = { status = 200, body = { status = "ok" } }
+
+[[case]]
+name = "the home page"
+request = { method = "GET", path = "/" }
+expect = { status = 200 }
+
+[[case]]
+name = "the home page with a known failure"
+request = { method = "GET", path = "/?failed=weak&lang=en" }
+expect = { status = 200 }
+
+[[case]]
+name = "an unknown query field is refused"
+request = { method = "GET", path = "/?x=1" }
+expect = { status = 400 }
+
+[[case]]
+name = "the principles"
+request = { method = "GET", path = "/principles?lang=ar" }
+expect = { status = 200 }

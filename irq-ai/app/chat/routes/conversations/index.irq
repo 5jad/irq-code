@@ -1,0 +1,17 @@
+pub struct Payload
+  title: str
+
+# GET /chat/conversations: the caller's conversations, newest first.
+pub fn get(user: CurrentUser, db: Db) -> list<Conversation> | err(DbError)
+  auth: user
+  reads: db
+  body:
+    return ok(try conversations(db, user_id(user)))
+
+# POST /chat/conversations starts one, named after `title` (its first message).
+pub fn post(payload: Payload, user: CurrentUser, clock: Clock, db: Db) -> Conversation | err(DbError)
+  auth: user
+  reads: clock
+  writes: db
+  body:
+    return ok(try start(db, user_id(user), payload.title, now_ms(clock)))

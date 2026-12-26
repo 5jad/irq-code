@@ -1,0 +1,80 @@
+use i18n
+
+pub fn href(lang: i18n.Lang, path: str) -> str
+  body:
+    return path + "?lang=" + i18n.code(lang)
+
+fn nav_link(lang: i18n.Lang, path: str, label: i18n.Text, current: str) -> Html
+  body:
+    if path == current:
+      return element("a", {"href": href(lang, path), "aria-current": "page"}, [text(i18n.t(lang, label))])
+    return element("a", {"href": href(lang, path)}, [text(i18n.t(lang, label))])
+
+pub fn brand(lang: i18n.Lang) -> Html
+  body:
+    let mark: Html = element("span", {"class": "mark", "aria-hidden": "true"}, [text("◆")])
+    return element("a", {"href": href(lang, "/"), "class": "brand", "dir": "ltr"}, [mark, element("strong", {}, [text("IRQ")]), text(" AI")])
+
+pub fn theme_button(lang: i18n.Lang) -> Html
+  body:
+    return element("button", {"type": "button", "class": "icon-button", "id": "theme", "title": i18n.t(lang, i18n.Theme), "aria-label": i18n.t(lang, i18n.Theme)}, [text("☾")])
+
+# The public pages: a header with the menu, the content and a footer.
+pub fn frame(lang: i18n.Lang, title: str, current: str, parts: list<Html>) -> Html
+  body:
+    let mut other: str = "ar"
+    if i18n.code(lang) == "ar":
+      other = "en"
+    let switch: Html = element("a", {"href": current + "?lang=" + other, "class": "switch", "lang": other}, [text(i18n.t(lang, i18n.OtherLanguage))])
+    let menu: Html = element("nav", {"class": "nav"}, [nav_link(lang, "/", i18n.Home, current), nav_link(lang, "/principles", i18n.Principles, current), switch, theme_button(lang)])
+    let top: Html = element("header", {"class": "top"}, [brand(lang), menu])
+    let bottom: Html = element("footer", {"class": "bottom"}, [text(i18n.t(lang, i18n.Footer))])
+    let site: Html = element("div", {"class": "site", "lang": i18n.code(lang), "dir": i18n.dir(lang)}, [top, element("main", {"class": "public"}, parts), bottom])
+    return page(title, [stylesheet("/static/ai.css"), script("/static/theme.js"), site])
+
+pub fn card(title: str, body_text: str) -> Html
+  body:
+    return element("article", {"class": "card"}, [element("h3", {}, [text(title)]), element("p", {}, [text(body_text)])])
+
+# The message a failed form comes back with: `?failed=...`.
+pub fn failure(lang: i18n.Lang, failed: opt<str>) -> opt<str>
+  body:
+    match failed:
+      some(why):
+        if why == "signin":
+          return some(i18n.t(lang, i18n.FailedSignin))
+        if why == "taken":
+          return some(i18n.t(lang, i18n.FailedTaken))
+        if why == "weak":
+          return some(i18n.t(lang, i18n.FailedWeak))
+        if why == "address":
+          return some(i18n.t(lang, i18n.FailedAddress))
+        return none
+      none:
+        return none
+
+pub struct Health
+  status: str
+
+pub fn account_form(lang: i18n.Lang, action: str, heading: i18n.Text, button: i18n.Text, complete: str, primary: bool) -> Html
+  body:
+    let email: Html = element("label", {}, [text(i18n.t(lang, i18n.Email)), element("input", {"type": "email", "name": "email", "required": "", "autocomplete": "email", "dir": "ltr"}, [])])
+    let password: Html = element("label", {}, [text(i18n.t(lang, i18n.Password)), element("input", {"type": "password", "name": "password", "required": "", "minlength": "8", "maxlength": "200", "autocomplete": complete, "placeholder": i18n.t(lang, i18n.PasswordHint), "dir": "ltr"}, [])])
+    let mut kind: str = "button"
+    if primary:
+      kind = "button primary"
+    let send: Html = element("button", {"type": "submit", "class": kind}, [text(i18n.t(lang, button))])
+    return element("form", {"method": "post", "action": action, "class": "account"}, [element("h2", {}, [text(i18n.t(lang, heading))]), email, password, send])
+
+pub fn principle(number: str, title: str, quote: str, source: str, body_text: str) -> Html
+  body:
+    let head: Html = element("h2", {}, [element("span", {"class": "number"}, [text(number)]), text(title)])
+    let said: Html = element("blockquote", {"lang": "ar", "dir": "rtl"}, [text(quote)])
+    let from: Html = element("p", {"class": "source"}, [text(source)])
+    return element("article", {"class": "principle"}, [head, said, from, element("p", {}, [text(body_text)])])
+
+test "only known failures have a message"
+  body:
+    assert(failure(i18n.Ar, some("weak")) == some("كلمة السر لازم تكون 8 حروف أو أكثر."))
+    assert(failure(i18n.En, some("<script>")) == none)
+    assert(failure(i18n.En, none) == none)

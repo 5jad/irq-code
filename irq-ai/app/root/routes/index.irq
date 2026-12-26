@@ -1,0 +1,21 @@
+use i18n
+
+pub struct Query
+  failed: opt<str>
+
+# GET /: what IRQ AI is, and the way in.
+pub fn get(query: Query, lang: i18n.Lang) -> Html
+  auth: none
+  body:
+    let mut forms: list<Html> = []
+    match failure(lang, query.failed):
+      some(message):
+        forms = push(forms, element("p", {"role": "alert", "class": "notice"}, [text(message)]))
+      none:
+        pass
+    forms = push(forms, account_form(lang, "/accounts/signup", i18n.SignUpTitle, i18n.SignUp, "new-password", true))
+    forms = push(forms, account_form(lang, "/accounts/signin", i18n.SignInTitle, i18n.SignIn, "current-password", false))
+    let words: Html = element("div", {"class": "hero-words"}, [element("h1", {}, [text(i18n.t(lang, i18n.Tagline))]), element("p", {"class": "lead"}, [text(i18n.t(lang, i18n.Lead))])])
+    let hero: Html = element("section", {"class": "hero"}, [words, element("div", {"class": "forms"}, forms)])
+    let cards: Html = element("section", {"class": "cards"}, [card(i18n.t(lang, i18n.Card1Title), i18n.t(lang, i18n.Card1)), card(i18n.t(lang, i18n.Card2Title), i18n.t(lang, i18n.Card2)), card(i18n.t(lang, i18n.Card3Title), i18n.t(lang, i18n.Card3))])
+    return frame(lang, i18n.t(lang, i18n.Title), "/", [hero, cards])

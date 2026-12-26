@@ -1,0 +1,15 @@
+pub fn status(error: Error) -> u32
+  body:
+    match error:
+      DbError:
+        return 500
+      EmptyMessage:
+        return 400
+      MessageTooLong:
+        return 400
+      ModelUnavailable:
+        return 502
+      NotFound:
+        return 404
+      TooManyMessages:
+        return 429

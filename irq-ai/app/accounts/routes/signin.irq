@@ -1,0 +1,21 @@
+pub struct Payload
+  email: str
+  password: str
+
+# POST /accounts/signin: the sign-in form. A session cookie and the chat on
+# success; back to the form otherwise, with one message for a wrong address
+# and a wrong password.
+pub fn post(payload: Payload, db: Db) -> Redirect | err(DbError)
+  auth: none
+  reads: db
+  writes: db
+  body:
+    match email(payload.email):
+      ok(address):
+        match login(db, address, payload.password):
+          ok(session):
+            return ok(sign_in("/chat", session.token))
+          err(e):
+            return ok(redirect("/?failed=signin"))
+      err(e):
+        return ok(redirect("/?failed=signin"))

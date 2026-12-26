@@ -1,0 +1,44 @@
+# Accounts own the `accounts` table (db/migrations/0001_accounts_create.sql).
+
+struct Login
+  id: i64
+  password_hash: str
+
+struct Found
+  id: i64
+
+pub fn register(db: Db, clock: Clock, address: Email, password: str) -> Account | err(EmailTaken, WeakPassword, DbError)
+  reads: db, clock
+  writes: db
+  body:
+    if not strong_enough(password):
+      return err(WeakPassword)
+    let taken: opt<Found> = try query_opt(db, "SELECT id FROM accounts WHERE email = ?", [address])
+    match taken:
+      some(f):
+        return err(EmailTaken)
+      none:
+        let id: i64 = try insert(db, "INSERT INTO accounts (email, password_hash, created_ms) VALUES (?, ?, ?)", [address, hash_password(password), now_ms(clock)])
+        return ok(Account(id: AccountId(value: id), email: address.value))
+
+# A wrong address and a wrong password give the same error, so a caller cannot
+# learn which addresses have accounts.
+pub fn login(db: Db, address: Email, password: str) -> Session | err(WrongPassword, DbError)
+  reads: db
+  writes: db
+  body:
+    let found: opt<Login> = try query_opt(db, "SELECT id, password_hash FROM accounts WHERE email = ?", [address])
+    match found:
+      some(account):
+        if not verify_password(password, account.password_hash):
+          return err(WrongPassword)
+        let token: str = try start_session(db, account.id, [])
+        return ok(Session(token: token))
+      none:
+        return err(WrongPassword)
+
+pub fn address_of(db: Db, id: AccountId) -> str | err(NotFound, DbError)
+  reads: db
+  body:
+    let address: str = try query_one(db, "SELECT email FROM accounts WHERE id = ?", [id])
+    return ok(address)

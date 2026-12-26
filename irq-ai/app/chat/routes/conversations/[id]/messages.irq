@@ -1,0 +1,15 @@
+pub struct Path
+  id: i64
+
+pub struct Payload
+  text: str
+
+# POST /chat/conversations/:id/messages asks a question. The answer's words
+# reach /chat/conversations/:id/events while the model writes them; the
+# response is the stored question and answer, with the answer's receipt.
+pub fn post(path: Path, payload: Payload, user: CurrentUser, clock: Clock, env: Env, secrets: Secrets, http: Http, events: Events, sandbox: Sandbox, db: Db) -> Reply | err(NotFound, EmptyMessage, MessageTooLong, TooManyMessages, ModelUnavailable, DbError)
+  auth: user
+  reads: clock, env, secrets, db
+  writes: events, net, db
+  body:
+    return ok(try answer(db, clock, env, secrets, http, events, sandbox, user_id(user), path.id, payload.text))

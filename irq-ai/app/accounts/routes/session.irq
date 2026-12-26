@@ -1,0 +1,21 @@
+pub struct Payload
+  email: str
+  password: str
+
+# POST /accounts/session gives a session token; send it as `Authorization: Bearer <token>`.
+pub fn post(payload: Payload, db: Db) -> Session | err(InvalidEmail, WrongPassword, DbError)
+  auth: none
+  reads: db
+  writes: db
+  body:
+    let address: Email = try email(payload.email)
+    let session: Session = try login(db, address, payload.password)
+    return ok(session)
+
+# DELETE /accounts/session ends this session.
+pub fn delete(user: CurrentUser, db: Db) -> () | err(DbError)
+  auth: user
+  writes: db
+  body:
+    try end_session(user)
+    return ok(())

@@ -4525,3 +4525,89 @@ fn floats_are_stored_as_real_and_agree_in_both_servers() {
     assert_eq!(dev_answers[5].1.as_array().unwrap().len(), 2);
     assert_eq!(dev_answers[8].1["count"], 3);
 }
+
+/// IRQ AI, the chat site in `irq-ai/`: its own tests pass, the audit finds
+/// nothing high, and without a model key it answers in its demo mode with a
+/// program that is checked and run in the sandbox, and a receipt that says so.
+#[test]
+fn irq_ai_answers_with_a_proof_receipt() {
+    within(240, |_| irq_ai_body());
+}
+
+fn irq_ai_body() {
+    let dir = temp_dir("irq-ai");
+    let app = dir.join("app");
+    copy_tree(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../irq-ai"),
+        &app,
+    );
+    let _ = std::fs::remove_dir_all(app.join("data"));
+    let app_s = app.to_str().unwrap();
+    let tested = irq().args(["web", "test", app_s]).output().unwrap();
+    assert!(
+        tested.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tested.stdout)
+    );
+    let (_, audit) = json_of(&["web", "audit", app_s]);
+    assert_eq!(audit["high"], 0, "{audit}");
+    assert!(audit.to_string().contains("runs_code"), "{audit}");
+
+    let mut command = irq();
+    command
+        .args(["web", "dev", app_s, "--port", "0"])
+        .env_remove("IRQ_AI_KEY")
+        .env_remove("IRQ_AI_PROVIDER");
+    let dev = launch(command);
+    let send = |method: &str, path: &str, token: &str, body: serde_json::Value| -> (u16, Value) {
+        let body = body.to_string();
+        let auth = if token.is_empty() {
+            String::new()
+        } else {
+            format!("Authorization: Bearer {token}\r\n")
+        };
+        let request = format!(
+            "{method} {path} HTTP/1.1\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let (status, _, reply) = raw(dev.port, request.as_bytes());
+        (status, serde_json::from_str(&reply).unwrap_or(Value::Null))
+    };
+    let account = serde_json::json!({"email": "ada@example.com", "password": "correct horse"});
+    assert_eq!(send("POST", "/accounts", "", account.clone()).0, 200);
+    let (_, session) = send("POST", "/accounts/session", "", account);
+    let token = session["token"].as_str().unwrap().to_string();
+    let (status, conversation) = send(
+        "POST",
+        "/chat/conversations",
+        &token,
+        serde_json::json!({"title": "زكاة ١٢٬٠٠٠٬٠٠٠"}),
+    );
+    assert_eq!(status, 200, "{conversation}");
+    let (status, reply) = send(
+        "POST",
+        "/chat/conversations/1/messages",
+        &token,
+        serde_json::json!({"text": "كم زكاة ١٢٬٠٠٠٬٠٠٠ دينار؟"}),
+    );
+    assert_eq!(status, 200, "{reply}");
+    let receipt: Value =
+        serde_json::from_str(reply["answer"]["receipt"].as_str().expect("a receipt")).unwrap();
+    assert_eq!(receipt["check"], "ok", "{receipt}");
+    assert_eq!(receipt["run"], "ok", "{receipt}");
+    assert_eq!(receipt["value"], "300000", "{receipt}");
+    // Proved where a solver is installed; never refuted.
+    assert!(
+        receipt["verify"] == "proved" || receipt["verify"] == "unavailable",
+        "{receipt}"
+    );
+    // Another account finds nothing there.
+    let other = serde_json::json!({"email": "bob@example.com", "password": "correct horse"});
+    send("POST", "/accounts", "", other.clone());
+    let (_, bob) = send("POST", "/accounts/session", "", other);
+    let bob = bob["token"].as_str().unwrap().to_string();
+    assert_eq!(
+        send("GET", "/chat/conversations/1", &bob, Value::Null).0,
+        404
+    );
+}
