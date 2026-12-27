@@ -1,0 +1,1217 @@
+mod train
+use llm
+
+# Training a language model, written in IRQ.
+#
+# This trains the same Llama-style model that `llm` runs, from text, and
+# writes it in the llama2.c format, so `llm.generate` runs what it learned:
+#
+# 1. `learn_vocab` learns a tokenizer from the text: the most frequent
+#    characters, then byte-pair merges inside words, most frequent pair first.
+# 2. `encode_corpus` turns the text into token ids, a file of int32.
+# 3. `train` learns the weights by gradient descent: the forward pass over a
+#    window of tokens, the gradient of the cross-entropy of each next token by
+#    backpropagation through every layer (written out here by hand), and Adam.
+#
+# The gradient is checked against finite differences in the tests below.
+# Everything is f64 while training; the file keeps float32.
+
+# The shape of a model. Every head has its own keys and values, and the
+# classifier is the embedding (shared), as the header's positive vocab says.
+pub struct Shape
+  dim: u64
+  hidden: u64
+  layers: u64
+  heads: u64
+  vocab: u64
+  seq: u64
+  head_size: u64
+
+# Where each kind of weight starts in the flat list of parameters: the order
+# of the model file, so the list is written as it is.
+pub struct Layout
+  rms_att: u64
+  wq: u64
+  wk: u64
+  wv: u64
+  wo: u64
+  rms_ffn: u64
+  w1: u64
+  w2: u64
+  w3: u64
+  rms_final: u64
+  total: u64
+
+pub fn shape(dim: u64, hidden: u64, layers: u64, heads: u64, vocab: u64, seq: u64) -> Shape
+  body:
+    return Shape(dim: dim, hidden: hidden, layers: layers, heads: heads, vocab: vocab, seq: seq, head_size: dim / max(heads, 1))
+
+pub fn layout(c: Shape) -> Layout
+  body:
+    let dd: u64 = c.dim * c.dim
+    let dh: u64 = c.dim * c.hidden
+    let rms_att: u64 = c.vocab * c.dim
+    let wq: u64 = rms_att + c.layers * c.dim
+    let wk: u64 = wq + c.layers * dd
+    let wv: u64 = wk + c.layers * dd
+    let wo: u64 = wv + c.layers * dd
+    let rms_ffn: u64 = wo + c.layers * dd
+    let w1: u64 = rms_ffn + c.layers * c.dim
+    let w2: u64 = w1 + c.layers * dh
+    let w3: u64 = w2 + c.layers * dh
+    let rms_final: u64 = w3 + c.layers * dh
+    return Layout(rms_att: rms_att, wq: wq, wk: wk, wv: wv, wo: wo, rms_ffn: rms_ffn, w1: w1, w2: w2, w3: w3, rms_final: rms_final, total: rms_final + c.dim)
+
+# ---------------------------------------------------------------------------
+# Small helpers
+
+fn fv(xs: list<f64>, i: u64) -> f64
+  body:
+    match get(xs, i):
+      ok(v):
+        return v
+      err(e):
+        return 0.0
+
+fn iv(xs: list<i64>, i: u64) -> i64
+  body:
+    match get(xs, i):
+      ok(v):
+        return v
+      err(e):
+        return 0
+
+fn plus(a: list<f64>, b: list<f64>) -> list<f64>
+  body:
+    let mut out: list<f64> = []
+    let mut i: u64 = 0
+    while i < len(a):
+      out = push(out, fv(a, i) + fv(b, i))
+      i = i + 1
+    return out
+
+fn plus3(a: list<f64>, b: list<f64>, c: list<f64>) -> list<f64>
+  body:
+    let mut out: list<f64> = []
+    let mut i: u64 = 0
+    while i < len(a):
+      out = push(out, fv(a, i) + fv(b, i) + fv(c, i))
+      i = i + 1
+    return out
+
+fn root(x: f64) -> f64
+  body:
+    match sqrt(x):
+      ok(r):
+        return r
+      err(e):
+        return 0.0
+
+# −ln p, capped for a probability of 0.
+fn nll(p: f64) -> f64
+  body:
+    match ln(p):
+      ok(v):
+        return 0.0 - v
+      err(e):
+        return 50.0
+
+fn count_of(m: map<str, i64>, key: str) -> i64
+  body:
+    match lookup(m, key):
+      some(v):
+        return v
+      none:
+        return 0
+
+fn powf(b: f64, e: f64) -> f64
+  body:
+    match pow(b, e):
+      ok(v):
+        return v
+      err(e2):
+        return 0.0
+
+fn sigmoid(a: f64) -> f64
+  body:
+    if a >= 0.0:
+      return 1.0 / (1.0 + exp(0.0 - a))
+    let e: f64 = exp(a)
+    return e / (1.0 + e)
+
+# ---------------------------------------------------------------------------
+# The layers over a window of n positions. A window's vectors are one list,
+# position after position: x[t × width + i].
+
+# Y (n × rows) = X (n × cols) times Wᵀ, for W (rows × cols) at `at` in p.
+pub fn mm(p: list<f64>, at: u64, x: list<f64>, n: u64, rows: u64, cols: u64) -> list<f64>
+  body:
+    let mut out: list<f64> = []
+    let mut t: u64 = 0
+    while t < n:
+      let xo: u64 = t * cols
+      let mut r: u64 = 0
+      while r < rows:
+        let base: u64 = at + r * cols
+        let mut s: f64 = 0.0
+        let mut c: u64 = 0
+        while c < cols:
+          s = s + fv(p, base + c) * fv(x, xo + c)
+          c = c + 1
+        out = push(out, s)
+        r = r + 1
+      t = t + 1
+    return out
+
+# The gradient of the input of `mm`: dX (n × cols) = dY (n × rows) times W.
+fn mm_dx(p: list<f64>, at: u64, dy: list<f64>, n: u64, rows: u64, cols: u64) -> list<f64>
+  body:
+    let mut out: list<f64> = []
+    let mut t: u64 = 0
+    while t < n:
+      let yo: u64 = t * rows
+      let mut c: u64 = 0
+      while c < cols:
+        let mut s: f64 = 0.0
+        let mut r: u64 = 0
+        while r < rows:
+          s = s + fv(p, at + r * cols + c) * fv(dy, yo + r)
+          r = r + 1
+        out = push(out, s)
+        c = c + 1
+      t = t + 1
+    return out
+
+# The gradient of the weights of `mm`: dW (rows × cols) = Σₜ dY[t] ⊗ X[t].
+fn mm_dw(dy: list<f64>, x: list<f64>, n: u64, rows: u64, cols: u64) -> list<f64>
+  body:
+    let mut out: list<f64> = []
+    let mut r: u64 = 0
+    while r < rows:
+      let mut c: u64 = 0
+      while c < cols:
+        let mut s: f64 = 0.0
+        let mut t: u64 = 0
+        while t < n:
+          s = s + fv(dy, t * rows + r) * fv(x, t * cols + c)
+          t = t + 1
+        out = push(out, s)
+        c = c + 1
+      r = r + 1
+    return out
+
+# RMSNorm: the scale 1 / √(mean(x²) + ε) of each position, then the output.
+fn rms_scale(x: list<f64>, n: u64, d: u64) -> list<f64>
+  body:
+    let mut out: list<f64> = []
+    let mut t: u64 = 0
+    while t < n:
+      let mut ss: f64 = 0.0
+      let mut i: u64 = 0
+      while i < d:
+        let v: f64 = fv(x, t * d + i)
+        ss = ss + v * v
+        i = i + 1
+      out = push(out, 1.0 / root(ss / to_f64(d) + 0.00001))
+      t = t + 1
+    return out
+
+fn rms_apply(x: list<f64>, r: list<f64>, p: list<f64>, at: u64, n: u64, d: u64) -> list<f64>
+  body:
+    let mut out: list<f64> = []
+    let mut t: u64 = 0
+    while t < n:
+      let s: f64 = fv(r, t)
+      let mut i: u64 = 0
+      while i < d:
+        out = push(out, fv(p, at + i) * s * fv(x, t * d + i))
+        i = i + 1
+      t = t + 1
+    return out
+
+# dx_j = r w_j dy_j − r³ x_j (Σᵢ wᵢ dyᵢ xᵢ) / d
+fn rms_dx(x: list<f64>, r: list<f64>, p: list<f64>, at: u64, dy: list<f64>, n: u64, d: u64) -> list<f64>
+  body:
+    let mut out: list<f64> = []
+    let mut t: u64 = 0
+    while t < n:
+      let s: f64 = fv(r, t)
+      let mut dot: f64 = 0.0
+      let mut i: u64 = 0
+      while i < d:
+        dot = dot + fv(p, at + i) * fv(dy, t * d + i) * fv(x, t * d + i)
+        i = i + 1
+      let k: f64 = s * s * s * dot / to_f64(d)
+      let mut j: u64 = 0
+      while j < d:
+        out = push(out, s * fv(p, at + j) * fv(dy, t * d + j) - k * fv(x, t * d + j))
+        j = j + 1
+      t = t + 1
+    return out
+
+fn rms_dw(x: list<f64>, r: list<f64>, dy: list<f64>, n: u64, d: u64) -> list<f64>
+  body:
+    let mut out: list<f64> = []
+    let mut i: u64 = 0
+    while i < d:
+      let mut s: f64 = 0.0
+      let mut t: u64 = 0
+      while t < n:
+        s = s + fv(dy, t * d + i) * fv(x, t * d + i) * fv(r, t)
+        t = t + 1
+      out = push(out, s)
+      i = i + 1
+    return out
+
+# Rotary positions, as `llm.rope` turns them, at each position t. With
+# `back`, each pair is turned the other way: the gradient of the turn.
+fn rope_seq(v: list<f64>, n: u64, d: u64, hs: u64, back: bool) -> list<f64>
+  body:
+    let mut out: list<f64> = []
+    let mut t: u64 = 0
+    while t < n:
+      let mut i: u64 = 0
+      while i + 1 < d:
+        let freq: f64 = match pow(10000.0, to_f64(i % hs) / to_f64(hs)):
+          ok(q): 1.0 / q
+          err(e): 0.0
+        let angle: f64 = to_f64(t) * freq
+        let fr: f64 = cos(angle)
+        let mut fi: f64 = sin(angle)
+        if back:
+          fi = 0.0 - fi
+        let a: f64 = fv(v, t * d + i)
+        let b: f64 = fv(v, t * d + i + 1)
+        out = push(out, a * fr - b * fi)
+        out = push(out, a * fi + b * fr)
+        i = i + 2
+      t = t + 1
+    return out
+
+# Causal attention probabilities, head by head: att[(h × n + t) × n + s] for
+# s ≤ t (0 after t), from scores q·k / √head_size.
+fn attention(q: list<f64>, k: list<f64>, c: Shape, n: u64) -> list<f64>
+  body:
+    let scale: f64 = root(to_f64(c.head_size))
+    let mut out: list<f64> = []
+    let mut h: u64 = 0
+    while h < c.heads:
+      let ho: u64 = h * c.head_size
+      let mut t: u64 = 0
+      while t < n:
+        let mut scores: list<f64> = []
+        let mut top: f64 = -1e300
+        let mut s: u64 = 0
+        while s <= t:
+          let mut dot: f64 = 0.0
+          let mut j: u64 = 0
+          while j < c.head_size:
+            dot = dot + fv(q, t * c.dim + ho + j) * fv(k, s * c.dim + ho + j)
+            j = j + 1
+          let v: f64 = dot / scale
+          scores = push(scores, v)
+          top = max(top, v)
+          s = s + 1
+        let mut total: f64 = 0.0
+        let mut es: list<f64> = []
+        for v in scores:
+          let e: f64 = exp(v - top)
+          es = push(es, e)
+          total = total + e
+        for e in es:
+          out = push(out, e / total)
+        let mut rest: u64 = t + 1
+        while rest < n:
+          out = push(out, 0.0)
+          rest = rest + 1
+        t = t + 1
+      h = h + 1
+    return out
+
+fn att_at(att: list<f64>, n: u64, h: u64, t: u64, s: u64) -> f64
+  body:
+    return fv(att, (h * n + t) * n + s)
+
+# The heads' outputs: out[t, h, j] = Σₛ att[h, t, s] v[s, h, j].
+fn attend(att: list<f64>, v: list<f64>, c: Shape, n: u64) -> list<f64>
+  body:
+    let mut out: list<f64> = []
+    let mut t: u64 = 0
+    while t < n:
+      let mut h: u64 = 0
+      while h < c.heads:
+        let ho: u64 = h * c.head_size
+        let mut j: u64 = 0
+        while j < c.head_size:
+          let mut sum: f64 = 0.0
+          let mut s: u64 = 0
+          while s <= t:
+            sum = sum + att_at(att, n, h, t, s) * fv(v, s * c.dim + ho + j)
+            s = s + 1
+          out = push(out, sum)
+          j = j + 1
+        h = h + 1
+      t = t + 1
+    return out
+
+# The gradient of the scores (before the 1/√head_size): for each row of the
+# softmax, att × (datt − Σ att × datt), with datt[h, t, s] = dout[t, h]·v[s, h].
+fn score_grad(att: list<f64>, dout: list<f64>, v: list<f64>, c: Shape, n: u64) -> list<f64>
+  body:
+    let mut out: list<f64> = []
+    let mut h: u64 = 0
+    while h < c.heads:
+      let ho: u64 = h * c.head_size
+      let mut t: u64 = 0
+      while t < n:
+        let mut datt: list<f64> = []
+        let mut inner: f64 = 0.0
+        let mut s: u64 = 0
+        while s <= t:
+          let mut dot: f64 = 0.0
+          let mut j: u64 = 0
+          while j < c.head_size:
+            dot = dot + fv(dout, t * c.dim + ho + j) * fv(v, s * c.dim + ho + j)
+            j = j + 1
+          datt = push(datt, dot)
+          inner = inner + att_at(att, n, h, t, s) * dot
+          s = s + 1
+        let mut s2: u64 = 0
+        while s2 < n:
+          if s2 <= t:
+            out = push(out, att_at(att, n, h, t, s2) * (fv(datt, s2) - inner))
+          else:
+            out = push(out, 0.0)
+          s2 = s2 + 1
+        t = t + 1
+      h = h + 1
+    return out
+
+# dq[t, h, j] = Σ_{s ≤ t} ds[h, t, s] k[s, h, j] / √head_size
+fn grad_q(ds: list<f64>, k: list<f64>, c: Shape, n: u64) -> list<f64>
+  body:
+    let scale: f64 = root(to_f64(c.head_size))
+    let mut out: list<f64> = []
+    let mut t: u64 = 0
+    while t < n:
+      let mut h: u64 = 0
+      while h < c.heads:
+        let ho: u64 = h * c.head_size
+        let mut j: u64 = 0
+        while j < c.head_size:
+          let mut sum: f64 = 0.0
+          let mut s: u64 = 0
+          while s <= t:
+            sum = sum + att_at(ds, n, h, t, s) * fv(k, s * c.dim + ho + j)
+            s = s + 1
+          out = push(out, sum / scale)
+          j = j + 1
+        h = h + 1
+      t = t + 1
+    return out
+
+# dk[s, h, j] = Σ_{t ≥ s} ds[h, t, s] q[t, h, j] / √head_size (with `scaled`),
+# and dv[s, h, j] = Σ_{t ≥ s} att[h, t, s] dout[t, h, j] (without).
+fn grad_kv(w: list<f64>, y: list<f64>, c: Shape, n: u64, scaled: bool) -> list<f64>
+  body:
+    let mut scale: f64 = 1.0
+    if scaled:
+      scale = root(to_f64(c.head_size))
+    let mut out: list<f64> = []
+    let mut s: u64 = 0
+    while s < n:
+      let mut h: u64 = 0
+      while h < c.heads:
+        let ho: u64 = h * c.head_size
+        let mut j: u64 = 0
+        while j < c.head_size:
+          let mut sum: f64 = 0.0
+          let mut t: u64 = s
+          while t < n:
+            sum = sum + att_at(w, n, h, t, s) * fv(y, t * c.dim + ho + j)
+            t = t + 1
+          out = push(out, sum / scale)
+          j = j + 1
+        h = h + 1
+      s = s + 1
+    return out
+
+# ---------------------------------------------------------------------------
+# The forward pass and the gradient
+
+# What one layer keeps from the forward pass for the backward one.
+struct Acts
+  x: list<f64>
+  ra: list<f64>
+  xb: list<f64>
+  q: list<f64>
+  k: list<f64>
+  v: list<f64>
+  att: list<f64>
+  ao: list<f64>
+  xm: list<f64>
+  rf: list<f64>
+  xn: list<f64>
+  h1: list<f64>
+  h3: list<f64>
+  gt: list<f64>
+
+# The gradients of one layer's weights.
+struct LayerGrad
+  rms_att: list<f64>
+  wq: list<f64>
+  wk: list<f64>
+  wv: list<f64>
+  wo: list<f64>
+  rms_ffn: list<f64>
+  w1: list<f64>
+  w2: list<f64>
+  w3: list<f64>
+
+pub struct Grad
+  loss: f64
+  g: list<f64>
+
+fn layer_forward(c: Shape, o: Layout, p: list<f64>, l: u64, x: list<f64>, n: u64) -> Acts
+  body:
+    let d: u64 = c.dim
+    let dd: u64 = d * d
+    let ra: list<f64> = rms_scale(x, n, d)
+    let xb: list<f64> = rms_apply(x, ra, p, o.rms_att + l * d, n, d)
+    let q: list<f64> = rope_seq(mm(p, o.wq + l * dd, xb, n, d, d), n, d, c.head_size, false)
+    let k: list<f64> = rope_seq(mm(p, o.wk + l * dd, xb, n, d, d), n, d, c.head_size, false)
+    let v: list<f64> = mm(p, o.wv + l * dd, xb, n, d, d)
+    let att: list<f64> = attention(q, k, c, n)
+    let ao: list<f64> = attend(att, v, c, n)
+    let xm: list<f64> = plus(x, mm(p, o.wo + l * dd, ao, n, d, d))
+    let rf: list<f64> = rms_scale(xm, n, d)
+    let xn: list<f64> = rms_apply(xm, rf, p, o.rms_ffn + l * d, n, d)
+    let h1: list<f64> = mm(p, o.w1 + l * d * c.hidden, xn, n, c.hidden, d)
+    let h3: list<f64> = mm(p, o.w3 + l * d * c.hidden, xn, n, c.hidden, d)
+    let mut gt: list<f64> = []
+    let mut i: u64 = 0
+    while i < len(h1):
+      let a: f64 = fv(h1, i)
+      gt = push(gt, a * sigmoid(a) * fv(h3, i))
+      i = i + 1
+    return Acts(x: x, ra: ra, xb: xb, q: q, k: k, v: v, att: att, ao: ao, xm: xm, rf: rf, xn: xn, h1: h1, h3: h3, gt: gt)
+
+fn layer_out(c: Shape, o: Layout, p: list<f64>, l: u64, a: Acts, n: u64) -> list<f64>
+  body:
+    return plus(a.xm, mm(p, o.w2 + l * c.dim * c.hidden, a.gt, n, c.dim, c.hidden))
+
+# The structure of the result of `layer_back`: the gradient of the layer's
+# input, and of its weights.
+struct Back
+  dx: list<f64>
+  grad: LayerGrad
+
+fn layer_back(c: Shape, o: Layout, p: list<f64>, l: u64, a: Acts, dy: list<f64>, n: u64) -> Back
+  body:
+    let d: u64 = c.dim
+    let dd: u64 = d * d
+    let dh: u64 = d * c.hidden
+    # Feed-forward: y = xm + W2 (silu(W1 xn) * W3 xn), xn = rms(xm).
+    let dgt: list<f64> = mm_dx(p, o.w2 + l * dh, dy, n, d, c.hidden)
+    let gw2: list<f64> = mm_dw(dy, a.gt, n, d, c.hidden)
+    let mut dh1: list<f64> = []
+    let mut dh3: list<f64> = []
+    let mut i: u64 = 0
+    while i < len(dgt):
+      let g: f64 = fv(dgt, i)
+      let h1: f64 = fv(a.h1, i)
+      let sg: f64 = sigmoid(h1)
+      dh3 = push(dh3, g * h1 * sg)
+      dh1 = push(dh1, g * fv(a.h3, i) * sg * (1.0 + h1 * (1.0 - sg)))
+      i = i + 1
+    let gw1: list<f64> = mm_dw(dh1, a.xn, n, c.hidden, d)
+    let gw3: list<f64> = mm_dw(dh3, a.xn, n, c.hidden, d)
+    let dxn: list<f64> = plus(mm_dx(p, o.w1 + l * dh, dh1, n, c.hidden, d), mm_dx(p, o.w3 + l * dh, dh3, n, c.hidden, d))
+    let grf: list<f64> = rms_dw(a.xm, a.rf, dxn, n, d)
+    let dxm: list<f64> = plus(dy, rms_dx(a.xm, a.rf, p, o.rms_ffn + l * d, dxn, n, d))
+    # Attention: xm = x + Wo attend(att, v), att from q, k; q, k, v from xb.
+    let dao: list<f64> = mm_dx(p, o.wo + l * dd, dxm, n, d, d)
+    let gwo: list<f64> = mm_dw(dxm, a.ao, n, d, d)
+    let dv: list<f64> = grad_kv(a.att, dao, c, n, false)
+    let ds: list<f64> = score_grad(a.att, dao, a.v, c, n)
+    let dq: list<f64> = rope_seq(grad_q(ds, a.k, c, n), n, d, c.head_size, true)
+    let dk: list<f64> = rope_seq(grad_kv(ds, a.q, c, n, true), n, d, c.head_size, true)
+    let gwq: list<f64> = mm_dw(dq, a.xb, n, d, d)
+    let gwk: list<f64> = mm_dw(dk, a.xb, n, d, d)
+    let gwv: list<f64> = mm_dw(dv, a.xb, n, d, d)
+    let dxb: list<f64> = plus3(mm_dx(p, o.wq + l * dd, dq, n, d, d), mm_dx(p, o.wk + l * dd, dk, n, d, d), mm_dx(p, o.wv + l * dd, dv, n, d, d))
+    let gra: list<f64> = rms_dw(a.x, a.ra, dxb, n, d)
+    let dx: list<f64> = plus(dxm, rms_dx(a.x, a.ra, p, o.rms_att + l * d, dxb, n, d))
+    return Back(dx: dx, grad: LayerGrad(rms_att: gra, wq: gwq, wk: gwk, wv: gwv, wo: gwo, rms_ffn: grf, w1: gw1, w2: gw2, w3: gw3))
+
+fn part_of(g: LayerGrad, kind: u64) -> list<f64>
+  body:
+    if kind == 0:
+      return g.rms_att
+    if kind == 1:
+      return g.wq
+    if kind == 2:
+      return g.wk
+    if kind == 3:
+      return g.wv
+    if kind == 4:
+      return g.wo
+    if kind == 5:
+      return g.rms_ffn
+    if kind == 6:
+      return g.w1
+    if kind == 7:
+      return g.w2
+    return g.w3
+
+fn layer_of(xs: list<LayerGrad>, l: u64) -> LayerGrad
+  body:
+    match get(xs, l):
+      ok(g):
+        return g
+      err(e):
+        return LayerGrad(rms_att: [], wq: [], wk: [], wv: [], wo: [], rms_ffn: [], w1: [], w2: [], w3: [])
+
+fn acts_of(xs: list<Acts>, l: u64) -> Acts
+  body:
+    match get(xs, l):
+      ok(a):
+        return a
+      err(e):
+        return Acts(x: [], ra: [], xb: [], q: [], k: [], v: [], att: [], ao: [], xm: [], rf: [], xn: [], h1: [], h3: [], gt: [])
+
+# The mean cross-entropy of predicting tokens[t + 1] from tokens[0..t] over a
+# window of n + 1 tokens, and its gradient for every parameter, in the order
+# of the parameters.
+pub fn gradient(c: Shape, p: list<f64>, tokens: list<i64>) -> Grad
+  body:
+    let o: Layout = layout(c)
+    let n: u64 = len(tokens) - 1
+    let d: u64 = c.dim
+    let mut x: list<f64> = []
+    let mut t: u64 = 0
+    while t < n:
+      let tok: u64 = match to_u64(iv(tokens, t)):
+        ok(v): v
+        err(e): 0
+      let mut i: u64 = 0
+      while i < d:
+        x = push(x, fv(p, tok * d + i))
+        i = i + 1
+      t = t + 1
+    let mut acts: list<Acts> = []
+    let mut l: u64 = 0
+    while l < c.layers:
+      let a: Acts = layer_forward(c, o, p, l, x, n)
+      x = layer_out(c, o, p, l, a, n)
+      acts = push(acts, a)
+      l = l + 1
+    let rfin: list<f64> = rms_scale(x, n, d)
+    let xf: list<f64> = rms_apply(x, rfin, p, o.rms_final, n, d)
+    let logits: list<f64> = mm(p, 0, xf, n, c.vocab, d)
+    # Softmax, loss, and the gradient of the logits.
+    let mut loss: f64 = 0.0
+    let mut dlog: list<f64> = []
+    let mut t2: u64 = 0
+    while t2 < n:
+      let target: u64 = match to_u64(iv(tokens, t2 + 1)):
+        ok(v): v
+        err(e): 0
+      let mut top: f64 = -1e300
+      let mut j: u64 = 0
+      while j < c.vocab:
+        top = max(top, fv(logits, t2 * c.vocab + j))
+        j = j + 1
+      let mut total: f64 = 0.0
+      let mut j2: u64 = 0
+      while j2 < c.vocab:
+        total = total + exp(fv(logits, t2 * c.vocab + j2) - top)
+        j2 = j2 + 1
+      let mut j3: u64 = 0
+      while j3 < c.vocab:
+        let pr: f64 = exp(fv(logits, t2 * c.vocab + j3) - top) / total
+        if j3 == target:
+          dlog = push(dlog, (pr - 1.0) / to_f64(n))
+          loss = loss + nll(pr)
+        else:
+          dlog = push(dlog, pr / to_f64(n))
+        j3 = j3 + 1
+      t2 = t2 + 1
+    # Back through the classifier (the embedding) and the final norm.
+    let dxf: list<f64> = mm_dx(p, 0, dlog, n, c.vocab, d)
+    let gfin: list<f64> = rms_dw(x, rfin, dxf, n, d)
+    let mut dx: list<f64> = rms_dx(x, rfin, p, o.rms_final, dxf, n, d)
+    let mut grads: list<LayerGrad> = []
+    let mut back: u64 = c.layers
+    while back > 0:
+      back = back - 1
+      let b: Back = layer_back(c, o, p, back, acts_of(acts, back), dx, n)
+      dx = b.dx
+      grads = push(grads, b.grad)
+    # The embedding: the classifier's gradient, plus each input position's.
+    let mut g: list<f64> = []
+    let mut v: u64 = 0
+    while v < c.vocab:
+      let vi: i64 = match to_i64(v):
+        ok(k): k
+        err(e): -1
+      let mut i: u64 = 0
+      while i < d:
+        let mut s: f64 = 0.0
+        let mut t3: u64 = 0
+        while t3 < n:
+          s = s + fv(dlog, t3 * c.vocab + v) * fv(xf, t3 * d + i)
+          if iv(tokens, t3) == vi:
+            s = s + fv(dx, t3 * d + i)
+          t3 = t3 + 1
+        g = push(g, s)
+        i = i + 1
+      v = v + 1
+    # The layers, kind after kind, as the file orders them. `grads` holds the
+    # last layer first.
+    let mut kind: u64 = 0
+    while kind < 9:
+      let mut l2: u64 = 0
+      while l2 < c.layers:
+        let lg: LayerGrad = layer_of(grads, c.layers - 1 - l2)
+        let part: list<f64> = part_of(lg, kind)
+        for e in part:
+          g = push(g, e)
+        l2 = l2 + 1
+      kind = kind + 1
+    for e in gfin:
+      g = push(g, e)
+    return Grad(loss: loss / to_f64(n), g: g)
+
+# ---------------------------------------------------------------------------
+# Starting weights and the seeded generator
+
+fn unit(seed: i64) -> f64
+  body:
+    return (to_f64(seed) + 0.5) / 2147483647.0
+
+fn normal(a: i64, b: i64) -> f64
+  body:
+    let r: f64 = match ln(unit(a)):
+      ok(v): root(0.0 - 2.0 * v)
+      err(e): 0.0
+    return r * cos(6.283185307179586 * unit(b))
+
+# Random weights: normal with deviation 0.02 (the outputs of each layer's
+# attention and feed-forward smaller, by √(2 × layers)), norms 1.
+pub fn initial(c: Shape, seed: i64) -> list<f64>
+  body:
+    let o: Layout = layout(c)
+    let small: f64 = 0.02 / root(2.0 * to_f64(c.layers))
+    let mut p: list<f64> = []
+    let mut state: i64 = max(1, seed % 2147483647)
+    let mut i: u64 = 0
+    while i < o.total:
+      let norm: bool = (i >= o.rms_att and i < o.wq) or (i >= o.rms_ffn and i < o.w1) or i >= o.rms_final
+      if norm:
+        p = push(p, 1.0)
+      else:
+        let a: i64 = llm.next_seed(state)
+        state = llm.next_seed(a)
+        let mut sd: f64 = 0.02
+        if (i >= o.wo and i < o.rms_ffn) or (i >= o.w2 and i < o.w3):
+          sd = small
+        p = push(p, sd * normal(a, state))
+      i = i + 1
+    return p
+
+# ---------------------------------------------------------------------------
+# The model file
+
+# The rotary tables llama2.c keeps after the weights: cos, then sin, of
+# t × freq for each position and pair of a head.
+fn rotary_tables(c: Shape, sine: bool) -> list<f64>
+  body:
+    let mut out: list<f64> = []
+    let mut t: u64 = 0
+    while t < c.seq:
+      let mut i: u64 = 0
+      while i < c.head_size:
+        let freq: f64 = match pow(10000.0, to_f64(i) / to_f64(c.head_size)):
+          ok(q): 1.0 / q
+          err(e): 0.0
+        let angle: f64 = to_f64(t) * freq
+        if sine:
+          out = push(out, sin(angle))
+        else:
+          out = push(out, cos(angle))
+        i = i + 2
+      t = t + 1
+    return out
+
+fn signed(n: u64) -> i64
+  body:
+    match to_i64(n):
+      ok(v):
+        return v
+      err(e):
+        return 0
+
+pub fn save(d: Dir, path: str, c: Shape, p: list<f64>) -> () | err(NotFound, Denied, InvalidPath, IoError, InvalidData)
+  writes: fs
+  body:
+    try write_bytes(d, path, [])
+    try append_i32s(d, path, [signed(c.dim), signed(c.hidden), signed(c.layers), signed(c.heads), signed(c.heads), signed(c.vocab), signed(c.seq)])
+    try append_f32s(d, path, p)
+    try append_f32s(d, path, rotary_tables(c, false))
+    try append_f32s(d, path, rotary_tables(c, true))
+    return ok(())
+
+# ---------------------------------------------------------------------------
+# Training
+
+# One step of Adam (β₁ 0.9, β₂ 0.95) on every parameter, after scaling the
+# gradient down to a norm of at most 1.
+pub struct Adam
+  p: list<f64>
+  m: list<f64>
+  v: list<f64>
+
+pub fn adam(s: Adam, g: list<f64>, lr: f64, step: u64) -> Adam
+  body:
+    let mut norm: f64 = 0.0
+    for x in g:
+      norm = norm + x * x
+    norm = root(norm)
+    let mut clip: f64 = 1.0
+    if norm > 1.0:
+      clip = 1.0 / norm
+    let b1: f64 = 0.9
+    let b2: f64 = 0.95
+    let fix1: f64 = 1.0 - powf(b1, to_f64(step))
+    let fix2: f64 = 1.0 - powf(b2, to_f64(step))
+    let mut p: list<f64> = []
+    let mut m: list<f64> = []
+    let mut v: list<f64> = []
+    let mut i: u64 = 0
+    while i < len(g):
+      let gi: f64 = fv(g, i) * clip
+      let mi: f64 = b1 * fv(s.m, i) + (1.0 - b1) * gi
+      let vi: f64 = b2 * fv(s.v, i) + (1.0 - b2) * gi * gi
+      m = push(m, mi)
+      v = push(v, vi)
+      p = push(p, fv(s.p, i) - lr * (mi / fix1) / (root(vi / fix2) + 0.00000001))
+      i = i + 1
+    return Adam(p: p, m: m, v: v)
+
+# The learning rate at a step: up over the first 2% of the steps, then down
+# along a cosine to a tenth.
+fn rate(top: f64, step: u64, steps: u64) -> f64
+  body:
+    let warm: u64 = max(1, steps / 50)
+    if step < warm:
+      return top * to_f64(step + 1) / to_f64(warm)
+    let done: f64 = to_f64(step - warm) / to_f64(max(1, steps - warm))
+    return top * (0.1 + 0.45 * (1.0 + cos(3.141592653589793 * done)))
+
+fn window(all: list<i64>, start: u64, n: u64) -> list<i64>
+  body:
+    let mut out: list<i64> = []
+    let mut i: u64 = 0
+    while i < n:
+      out = push(out, iv(all, start + i))
+      i = i + 1
+    return out
+
+fn sum_grads(a: list<f64>, b: list<f64>) -> list<f64>
+  body:
+    if len(a) == 0:
+      return b
+    return plus(a, b)
+
+# The mean loss on `count` windows of the held-out tokens, spread evenly.
+fn held_out_loss(c: Shape, p: list<f64>, all: list<i64>, from: u64, count: u64) -> f64
+  body:
+    let room: u64 = len(all) - from - c.seq - 1
+    let mut total: f64 = 0.0
+    let mut i: u64 = 0
+    while i < count:
+      let start: u64 = from + room * i / max(1, count)
+      total = total + gradient(c, p, window(all, start, c.seq + 1)).loss
+      i = i + 1
+    return total / to_f64(max(1, count))
+
+fn text_f64(x: f64) -> str
+  body:
+    return format_f64(x, 3)
+
+# Trains a model on a file of int32 tokens and writes it to `out` every 100
+# steps and at the end: `batch` windows of `seq` + 1 tokens per step, from
+# random places in the first 99% of the tokens; the rest is held out to
+# measure the model on text it has not seen. Progress goes to stderr. With
+# `resume`, it starts from the weights already in `out`.
+pub fn fit(d: Dir, log: Stderr, clock: Clock, tokens_file: str, out: str, vocab: u64, dim: u64, layers: u64, heads: u64, hidden: u64, seq: u64, batch: u64, steps: u64, lr: dec, seed: i64, resume: bool) -> f64 | err(NotFound, Denied, InvalidPath, IoError, InvalidData)
+  reads: fs, io, clock
+  writes: fs, io
+  body:
+    let c: Shape = shape(dim, hidden, layers, heads, vocab, seq)
+    let o: Layout = layout(c)
+    let size: u64 = try file_size(d, tokens_file)
+    let all: list<i64> = try read_i32s(d, tokens_file, 0, size / 4)
+    let held: u64 = len(all) - len(all) / 100
+    if held < seq + 2:
+      return err(InvalidData)
+    let mut p: list<f64> = initial(c, seed)
+    if resume:
+      p = try read_f32s(d, out, 28, o.total)
+    let mut zeros: list<f64> = []
+    let mut z: u64 = 0
+    while z < o.total:
+      zeros = push(zeros, 0.0)
+      z = z + 1
+    let mut state: Adam = Adam(p: p, m: zeros, v: zeros)
+    try print(log, "parameters " + to_str(o.total) + ", tokens " + to_str(len(all)) + "\n")
+    let mut r: i64 = max(1, seed % 2147483647)
+    let top: f64 = to_f64(lr)
+    let started: i64 = now_ms(clock)
+    let mut running: f64 = 0.0
+    let mut step: u64 = 0
+    while step < steps:
+      let mut g: list<f64> = []
+      let mut loss: f64 = 0.0
+      let mut b: u64 = 0
+      while b < batch:
+        r = llm.next_seed(r)
+        let start: u64 = match to_u64(r):
+          ok(v): v % (held - seq - 1)
+          err(e): 0
+        let one: Grad = gradient(c, state.p, window(all, start, seq + 1))
+        g = sum_grads(g, one.g)
+        loss = loss + one.loss
+        b = b + 1
+      let mut mean: list<f64> = []
+      for x in g:
+        mean = push(mean, x / to_f64(batch))
+      state = adam(state, mean, rate(top, step, steps), step + 1)
+      loss = loss / to_f64(batch)
+      if step == 0:
+        running = loss
+      else:
+        running = 0.95 * running + 0.05 * loss
+      step = step + 1
+      if step % 10 == 0 or step == steps:
+        let seconds: f64 = to_f64(now_ms(clock) - started) / 1000.0
+        let speed: f64 = to_f64(step * batch * seq) / max(seconds, 0.001)
+        try print(log, "step " + to_str(step) + " loss " + text_f64(running) + " tokens/s " + format_f64(speed, 0) + "\n")
+      if step % 100 == 0 or step == steps:
+        try save(d, out, c, state.p)
+        let held_loss: f64 = held_out_loss(c, state.p, all, held, 8)
+        try print(log, "saved; held-out loss " + text_f64(held_loss) + "\n")
+    return ok(held_out_loss(c, state.p, all, held, 16))
+
+# The held-out loss of a saved model, measured by this file's forward pass,
+# and the same loss measured by `llm.forward`, one position at a time: the
+# two must agree, so what is trained is what runs.
+pub fn agree(d: Dir, model: str, tokens: list<i64>) -> list<f64> | err(NotFound, Denied, InvalidPath, InvalidData)
+  reads: fs
+  body:
+    let lc: llm.Config = try llm.config(d, model)
+    let w: llm.Weights = try llm.weights(d, model, lc)
+    let c: Shape = shape(lc.dim, lc.hidden, lc.layers, lc.heads, lc.vocab, lc.seq_len)
+    let p: list<f64> = try read_f32s(d, model, 28, layout(c).total)
+    let ours: f64 = gradient(c, p, tokens).loss
+    let mut keys: list<f64> = []
+    let mut values: list<f64> = []
+    let mut total: f64 = 0.0
+    let n: u64 = len(tokens) - 1
+    let mut pos: u64 = 0
+    while pos < n:
+      let tok: u64 = match to_u64(iv(tokens, pos)):
+        ok(v): v
+        err(e): 0
+      let step: llm.Step = llm.forward(lc, w, tok, pos, keys, values)
+      for k in step.keys:
+        keys = push(keys, k)
+      for v in step.values:
+        values = push(values, v)
+      let probs: list<f64> = llm.softmax(step.logits)
+      let target: u64 = match to_u64(iv(tokens, pos + 1)):
+        ok(v): v
+        err(e): 0
+      total = total + nll(fv(probs, target))
+      pos = pos + 1
+    return ok([ours, total / to_f64(n)])
+
+# ---------------------------------------------------------------------------
+# The tokenizer
+
+struct Count
+  text: str
+  n: i64
+
+# The vocabulary learned from the first `sample` characters of a text file:
+# the special tokens and the 256 byte tokens of llama2.c, then the `chars`
+# most frequent characters, then merges of neighbouring pieces inside words
+# (a word keeps the space before it), the most frequent pair first, until
+# there are `size` tokens. A merge's score is higher the earlier it was
+# learned, so `llm.encode` applies them in the order they were learned.
+pub fn learn_vocab(d: Dir, log: Stderr, text_file: str, out: str, sample: u64, chars: u64, size: u64) -> u64 | err(NotFound, Denied, InvalidPath, IoError, InvalidData)
+  reads: fs, io
+  writes: fs, io
+  body:
+    let text: str = try read_text(d, text_file)
+    let mut seen: map<str, i64> = {}
+    let mut words: map<str, i64> = {}
+    let mut taken: u64 = 0
+    for line in split(text, "\n"):
+      if taken < sample:
+        taken = taken + len(line)
+        for c in split(line, ""):
+          seen = put(seen, c, 1 + count_of(seen, c))
+        for w in split(line, " "):
+          if len(w) > 0:
+            let key: str = " " + w
+            words = put(words, key, 1 + count_of(words, key))
+    seen = put(seen, " ", 1000000000)
+    let mut counted: list<Count> = []
+    for c in keys(seen):
+      counted = push(counted, Count(text: c, n: count_of(seen, c)))
+    let ranked: list<Count> = sort_by(counted, x => 0 - x.n)
+    let mut pieces: list<str> = ["<unk>", "\n<s>\n", "\n</s>\n"]
+    let mut scores: list<f64> = [0.0, 0.0, 0.0]
+    let mut b: u64 = 0
+    while b < 256:
+      pieces = push(pieces, "<0x" + hex2(b) + ">")
+      scores = push(scores, 0.0)
+      b = b + 1
+    let mut base: map<str, i64> = {}
+    let mut k: u64 = 0
+    for item in ranked:
+      if k < chars:
+        pieces = push(pieces, item.text)
+        scores = push(scores, 0.0)
+        base = put(base, item.text, 1)
+        k = k + 1
+    # The words, as lists of pieces, with how often each occurs. Words with a
+    # character outside the base, or seen once, are left out.
+    let mut forms: list<list<str>> = []
+    let mut counts: list<i64> = []
+    for w in keys(words):
+      let n: i64 = match lookup(words, w):
+        some(v): v
+        none: 0
+      let parts: list<str> = split(w, "")
+      if n > 1 and len(parts) > 1 and every(parts, x => has(base, x)):
+        forms = push(forms, parts)
+        counts = push(counts, n)
+    let mut known: map<str, i64> = {}
+    for t in pieces:
+      known = put(known, t, 1)
+    let merges: u64 = size - min(size, len(pieces))
+    let mut learned: list<str> = []
+    let mut order: u64 = 0
+    while order < merges:
+      let mut pairs: map<str, i64> = {}
+      let mut wi: u64 = 0
+      for f in forms:
+        let n: i64 = iv(counts, wi)
+        let mut prev: str = ""
+        let mut first: bool = true
+        for s in f:
+          if not first:
+            let key: str = prev + "\t" + s
+            pairs = put(pairs, key, n + count_of(pairs, key))
+          prev = s
+          first = false
+        wi = wi + 1
+      let mut best: str = ""
+      let mut best_n: i64 = 0
+      for key in keys(pairs):
+        let n: i64 = match lookup(pairs, key):
+          some(v): v
+          none: 0
+        if n > best_n:
+          best_n = n
+          best = key
+      if best_n < 2:
+        break
+      let halves: list<str> = split(best, "\t")
+      let left: str = match get(halves, 0):
+        ok(s): s
+        err(e): ""
+      let right: str = match get(halves, 1):
+        ok(s): s
+        err(e): ""
+      let joined: str = left + right
+      if not has(known, joined):
+        learned = push(learned, joined)
+        known = put(known, joined, 1)
+      let mut next: list<list<str>> = []
+      for f in forms:
+        let mut merged: list<str> = []
+        let mut i: u64 = 0
+        while i < len(f):
+          let here: str = match get(f, i):
+            ok(s): s
+            err(e): ""
+          let after: str = match get(f, i + 1):
+            ok(s): s
+            err(e): ""
+          if here == left and after == right and i + 1 < len(f):
+            merged = push(merged, joined)
+            i = i + 2
+          else:
+            merged = push(merged, here)
+            i = i + 1
+        next = push(next, merged)
+      forms = next
+      order = order + 1
+      if order % 50 == 0:
+        try print(log, "merges " + to_str(order) + ": " + joined + "\n")
+    let total: u64 = len(learned)
+    let mut rank: u64 = 0
+    for t in learned:
+      pieces = push(pieces, t)
+      scores = push(scores, to_f64(total - rank))
+      rank = rank + 1
+    let mut longest: u64 = 0
+    for t in pieces:
+      longest = max(longest, len(llm_bytes(t)))
+    try write_bytes(d, out, [])
+    try append_i32s(d, out, [signed(longest)])
+    let mut i: u64 = 0
+    for t in pieces:
+      let bytes: list<u32> = llm_bytes(t)
+      try append_f32s(d, out, [fv(scores, i)])
+      try append_i32s(d, out, [signed(len(bytes))])
+      try append_bytes(d, out, bytes)
+      i = i + 1
+    return ok(len(pieces))
+
+# The UTF-8 bytes of a text.
+fn llm_bytes(t: str) -> list<u32>
+  body:
+    let mut out: list<u32> = []
+    for c in split(t, ""):
+      for b in llm.utf8_bytes(c):
+        out = push(out, b)
+    return out
+
+fn hex2(n: u64) -> str
+  body:
+    let digits: list<str> = split("0123456789ABCDEF", "")
+    let hi: str = match get(digits, n / 16):
+      ok(s): s
+      err(e): "0"
+    let lo: str = match get(digits, n % 16):
+      ok(s): s
+      err(e): "0"
+    return hi + lo
+
+# Turns each line of a text file into tokens (BOS, then the line, word by
+# word, each word encoded once) and writes them all to `out` as int32.
+pub fn encode_corpus(d: Dir, log: Stderr, text_file: str, vocab_file: str, vocab: u64, out: str) -> u64 | err(NotFound, Denied, InvalidPath, IoError, InvalidData)
+  reads: fs, io
+  writes: fs, io
+  body:
+    let t: llm.Tokenizer = try llm.tokenizer(d, vocab_file, vocab)
+    let text: str = try read_text(d, text_file)
+    let mut cache: map<str, list<i64>> = {}
+    let mut buffer: list<i64> = []
+    let mut total: u64 = 0
+    let mut lines: u64 = 0
+    try write_bytes(d, out, [])
+    for line in split(text, "\n"):
+      if len(line) > 0:
+        buffer = push(buffer, 1)
+        for w in split(line, " "):
+          if len(w) > 0:
+            let ids: list<i64> = match lookup(cache, w):
+              some(v): v
+              none: llm.encode(t, w, false)
+            if not has(cache, w):
+              cache = put(cache, w, ids)
+            for id in ids:
+              buffer = push(buffer, id)
+        lines = lines + 1
+        if len(buffer) > 100000:
+          try append_i32s(d, out, buffer)
+          total = total + len(buffer)
+          buffer = []
+          try print(log, "lines " + to_str(lines) + ", tokens " + to_str(total) + "\n")
+    try append_i32s(d, out, buffer)
+    total = total + len(buffer)
+    return ok(total)
+
+# ---------------------------------------------------------------------------
+# Tests
+
+fn tiny() -> Shape
+  body:
+    return shape(4, 6, 2, 2, 7, 4)
+
+# The largest gap between the gradient and central finite differences, as a
+# share of the gradient's size, over every `stride`-th parameter of a tiny
+# two-layer model with weights larger than at the start (so every path
+# matters).
+pub fn gradient_check(stride: u64) -> f64
+  body:
+    let c: Shape = tiny()
+    let mut big: list<f64> = []
+    for x in initial(c, 11):
+      big = push(big, x * 10.0)
+    let tokens: list<i64> = [1, 3, 2, 6, 3]
+    let g: list<f64> = gradient(c, big, tokens).g
+    if len(g) != len(big):
+      return 1.0
+    let h: f64 = 0.000001
+    let mut worst: f64 = 0.0
+    let mut i: u64 = 0
+    while i < len(big):
+      let mut up: list<f64> = big
+      let mut down: list<f64> = big
+      match set(up, i, fv(big, i) + h):
+        ok(u):
+          up = u
+        err(e):
+          pass
+      match set(down, i, fv(big, i) - h):
+        ok(u):
+          down = u
+        err(e):
+          pass
+      let numeric: f64 = (gradient(c, up, tokens).loss - gradient(c, down, tokens).loss) / (2.0 * h)
+      let size: f64 = max(max(fv(g, i), 0.0 - fv(g, i)), 1.0)
+      worst = max(worst, max(numeric - fv(g, i), fv(g, i) - numeric) / size)
+      i = i + max(stride, 1)
+    return worst
+
+test "the parameters are laid out as the model file orders them"
+  body:
+    let o: Layout = layout(shape(8, 16, 2, 2, 10, 4))
+    assert(o.rms_att == 80)
+    assert(o.wq == 96)
+    assert(o.wo == 96 + 3 * 128)
+    assert(o.w1 == 96 + 4 * 128 + 16)
+    assert(o.rms_final == 96 + 4 * 128 + 16 + 3 * 256)
+    assert(o.total == o.rms_final + 8)
+    assert(len(initial(shape(8, 16, 2, 2, 10, 4), 3)) == o.total)
+
+test "the gradient agrees with finite differences"
+  body:
+    # Every 13th parameter here; `gradient_check` (compiled) checks them all.
+    assert(gradient_check(13) < 0.000001)
+
+test "Adam moves a parameter against its gradient"
+  body:
+    let s: Adam = adam(Adam(p: [1.0, 1.0], m: [0.0, 0.0], v: [0.0, 0.0]), [0.5, -0.5], 0.1, 1)
+    assert(fv(s.p, 0) < 1.0)
+    assert(fv(s.p, 1) > 1.0)
+
+test "hex digits for byte tokens"
+  body:
+    assert(hex2(10) == "0A")
+    assert(hex2(255) == "FF")
+
+# The text of the first `count` tokens of a token file, to check an encoding.
+pub fn peek(d: Dir, vocab_file: str, vocab: u64, tokens_file: str, count: u64) -> str | err(NotFound, Denied, InvalidPath, InvalidData)
+  reads: fs
+  body:
+    let t: llm.Tokenizer = try llm.tokenizer(d, vocab_file, vocab)
+    let ids: list<i64> = try read_i32s(d, tokens_file, 0, count)
+    return ok(llm.text_of(t, ids, 0))

@@ -333,6 +333,9 @@ test "name"          # §22، بنفس الملف
 | --- | --- | --- | --- |
 | `abs` | `Overflow` |  |  |
 | `any` |  |  |  |
+| `append_bytes` | `NotFound` `Denied` `InvalidPath` `IoError` `InvalidData` |  | `fs` |
+| `append_f32s` | `NotFound` `Denied` `InvalidPath` `IoError` `InvalidData` |  | `fs` |
+| `append_i32s` | `NotFound` `Denied` `InvalidPath` `IoError` `InvalidData` |  | `fs` |
 | `assert` |  |  |  |
 | `atan2` |  |  |  |
 | `ceil` |  |  |  |
@@ -463,6 +466,7 @@ test "name"          # §22، بنفس الملف
 | `values` |  |  |  |
 | `verify_password` |  |  |  |
 | `weekday` |  |  |  |
+| `write_bytes` | `NotFound` `Denied` `InvalidPath` `IoError` `InvalidData` |  | `fs` |
 | `write_text` | `NotFound` `Denied` `InvalidPath` `IoError` |  | `fs` |
 
 ### ج. أسماء الأخطاء والـtraps

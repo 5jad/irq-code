@@ -773,6 +773,46 @@ pub const INTRINSICS: &[(&str, &[&str])] = &[
     ),
     ("file_size", &["NotFound", "Denied", "InvalidPath"]),
     ("from_utf8", &["InvalidData"]),
+    (
+        "write_bytes",
+        &[
+            "NotFound",
+            "Denied",
+            "InvalidPath",
+            "IoError",
+            "InvalidData",
+        ],
+    ),
+    (
+        "append_bytes",
+        &[
+            "NotFound",
+            "Denied",
+            "InvalidPath",
+            "IoError",
+            "InvalidData",
+        ],
+    ),
+    (
+        "append_f32s",
+        &[
+            "NotFound",
+            "Denied",
+            "InvalidPath",
+            "IoError",
+            "InvalidData",
+        ],
+    ),
+    (
+        "append_i32s",
+        &[
+            "NotFound",
+            "Denied",
+            "InvalidPath",
+            "IoError",
+            "InvalidData",
+        ],
+    ),
     ("path_exists", &["Denied", "InvalidPath"]),
     ("subdir", &["NotFound", "Denied", "InvalidPath"]),
     ("len", &[]),
@@ -1179,7 +1219,9 @@ pub fn intrinsic_effects(name: &str) -> (&'static [&'static str], &'static [&'st
     match name {
         "read_text" | "list_dir" | "path_exists" | "subdir" | "read_f32s" | "read_i32s"
         | "read_bytes" | "file_size" => (&["fs"], &[]),
-        "write_text" => (&[], &["fs"]),
+        "write_text" | "write_bytes" | "append_bytes" | "append_f32s" | "append_i32s" => {
+            (&[], &["fs"])
+        }
         "print" => (&[], &["io"]),
         "read_line" | "read_all" => (&["io"], &[]),
         "env_var" => (&["env"], &[]),

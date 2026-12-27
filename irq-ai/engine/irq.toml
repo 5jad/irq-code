@@ -1,0 +1,3 @@
+[package]
+name = "engine"
+sources = ["llm.irq", "train.irq"]

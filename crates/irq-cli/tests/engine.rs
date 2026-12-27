@@ -77,3 +77,152 @@ fn the_engine_tests_pass() {
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["status"], "ok", "{report}");
 }
+
+fn run_project(dir: &std::path::Path, args: &[&str]) -> Value {
+    let root = root();
+    let mut all = vec![
+        "run-project".to_owned(),
+        root.join("irq-ai/engine").to_str().unwrap().to_owned(),
+    ];
+    all.extend(args.iter().map(|a| (*a).to_owned()));
+    let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .current_dir(dir)
+        .args(&all)
+        .env("IRQ_TIMEOUT_SECONDS", "300")
+        .output()
+        .expect("irq runs");
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|_| {
+        panic!(
+            "not JSON: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    })
+}
+
+#[test]
+fn the_gradient_matches_finite_differences_for_every_parameter() {
+    let dir = std::env::temp_dir();
+    let gap = run_project(&dir, &["train", "gradient_check", "1"]);
+    assert_eq!(gap["status"], "ok", "{gap}");
+    assert!(gap["value"].as_f64().unwrap() < 1e-6, "{gap}");
+}
+
+#[test]
+fn a_model_trained_in_irq_learns_arabic_and_runs_in_the_engine() {
+    let dir = std::env::temp_dir().join(format!("irq_train_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let sentences = [
+        "ذهب الولد إلى المدرسة صباحا",
+        "قرأت البنت كتابا جميلا في البيت",
+        "بغداد عاصمة العراق وأكبر مدنه",
+        "يجري نهر دجلة في مدينة بغداد",
+    ];
+    let mut text = String::new();
+    for i in 0..300 {
+        text.push_str(sentences[i % sentences.len()]);
+        text.push('\n');
+    }
+    std::fs::write(dir.join("text.txt"), text).unwrap();
+    let d = dir.to_str().unwrap();
+    let vocab = run_project(
+        &dir,
+        &[
+            "train",
+            "learn_vocab",
+            d,
+            "text.txt",
+            "vocab.bin",
+            "100000",
+            "40",
+            "320",
+        ],
+    );
+    assert_eq!(vocab["status"], "ok", "{vocab}");
+    let size = vocab["value"].as_u64().unwrap().to_string();
+    let tokens = run_project(
+        &dir,
+        &[
+            "train",
+            "encode_corpus",
+            d,
+            "text.txt",
+            "vocab.bin",
+            &size,
+            "tokens.bin",
+        ],
+    );
+    assert_eq!(tokens["status"], "ok", "{tokens}");
+    let back = run_project(
+        &dir,
+        &["train", "peek", d, "vocab.bin", &size, "tokens.bin", "12"],
+    );
+    assert!(
+        back["value"].as_str().unwrap().contains("ذهب الولد"),
+        "{back}"
+    );
+    let fit = run_project(
+        &dir,
+        &[
+            "train",
+            "fit",
+            d,
+            "tokens.bin",
+            "model.bin",
+            &size,
+            "16",
+            "1",
+            "2",
+            "32",
+            "16",
+            "2",
+            "200",
+            "0.01",
+            "3",
+            "false",
+        ],
+    );
+    assert_eq!(fit["status"], "ok", "{fit}");
+    // A uniform guess over the vocabulary costs ln(size) ≈ 5.7.
+    assert!(fit["value"].as_f64().unwrap() < 2.0, "{fit}");
+    let agree = run_project(&dir, &["train", "agree", d, "model.bin", "[1, 5, 9, 2, 7]"]);
+    let pair = agree["value"].as_array().unwrap();
+    assert!(
+        (pair[0].as_f64().unwrap() - pair[1].as_f64().unwrap()).abs() < 1e-9,
+        "{agree}"
+    );
+    let story = run_project(
+        &dir,
+        &[
+            "llm",
+            "generate",
+            d,
+            "model.bin",
+            "vocab.bin",
+            "ذهب",
+            "16",
+            "0.0",
+            "0.9",
+            "1",
+        ],
+    );
+    assert_eq!(story["status"], "ok", "{story}");
+    assert!(
+        story["value"].as_str().unwrap().starts_with("ذهب"),
+        "{story}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_engine_project_tests_pass() {
+    let output = Command::new(env!("CARGO_BIN_EXE_irq"))
+        .args([
+            "test-project",
+            root().join("irq-ai/engine").to_str().unwrap(),
+        ])
+        .output()
+        .expect("irq runs");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["status"], "ok", "{report}");
+}

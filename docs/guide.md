@@ -1597,6 +1597,7 @@ Commands:
 ```sh
 irq check-project examples/project                    # check every module together
 irq run-project examples/project app demo             # run app.demo
+irq test-project examples/project                     # run every module's tests
 irq emit-rust-project examples/project > out.rs       # the generated Rust
 ```
 
@@ -1827,6 +1828,9 @@ fallible and needs `try` or `match`.
 | `read_i32s(d, p, offset, count)` | `Dir`, `str`, `u64`, `u64` | `list<i64>`: little-endian int32 | `NotFound`, `Denied`, `InvalidPath`, `InvalidData` |
 | `read_bytes(d, p, offset, count)` | `Dir`, `str`, `u64`, `u64` | `list<u32>`: one per byte | `NotFound`, `Denied`, `InvalidPath`, `InvalidData` |
 | `from_utf8(bytes)` | `list<u32>` | `str` | `InvalidData` |
+| `write_bytes(d, p, bytes)` / `append_bytes(d, p, bytes)` | `Dir`, `str`, `list<u32>` | `()`: the whole file / at its end | `NotFound`, `Denied`, `InvalidPath`, `IoError`, `InvalidData` (a value over 255) |
+| `append_f32s(d, p, xs)` | `Dir`, `str`, `list<f64>` | `()`: little-endian float32 at the end | the same (`InvalidData`: too large for float32) |
+| `append_i32s(d, p, xs)` | `Dir`, `str`, `list<i64>` | `()`: little-endian int32 at the end | the same (`InvalidData`: outside int32) |
 | `subdir(d, p)` | `Dir`, `str` | `Dir` | `NotFound`, `Denied`, `InvalidPath` |
 | `print(o, text)` | `Stdout` or `Stderr`, `str` | `()` | `IoError` |
 | `read_line(i)` / `read_all(i)` | `Stdin` | `opt<str>` / `str` | `IoError`, `InvalidData` |

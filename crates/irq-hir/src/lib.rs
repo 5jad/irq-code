@@ -1508,6 +1508,12 @@ fn lower_expr(
                     }
                     ("sandbox_check" | "sandbox_run" | "sandbox_verify", _) => Some(Type::Str),
                     ("read_f32s" | "read_i32s" | "read_bytes" | "file_size", 1) => Some(Type::Str),
+                    ("write_bytes" | "append_bytes" | "append_f32s" | "append_i32s", 1) => {
+                        Some(Type::Str)
+                    }
+                    ("write_bytes" | "append_bytes", 2) => Some(Type::List(Box::new(Type::U32))),
+                    ("append_f32s", 2) => Some(Type::List(Box::new(Type::F64))),
+                    ("append_i32s", 2) => Some(Type::List(Box::new(Type::I64))),
                     ("print" | "env_var" | "has_role" | "verify_password" | "read_secret", 1)
                     | (
                         "http_get" | "http_post" | "http_get_with" | "http_post_with"
@@ -1542,65 +1548,66 @@ fn lower_expr(
                 };
                 args.push(lower(argument, arg_hint.as_ref())?);
             }
-            let ty = match callee.as_str() {
-                "len" => Type::U64,
-                "get" => elem.ok_or_else(|| LowerError("`get` needs a list".into()))?,
-                "sum" => elem.ok_or_else(|| LowerError("`sum` needs a list".into()))?,
-                "push" | "set" | "put" | "remove" | "sort" | "reverse" | "min" | "max" | "abs" => {
-                    first.ty.clone()
-                }
-                "decode_json" => hint
-                    .cloned()
-                    .ok_or_else(|| LowerError("`decode_json` without a target type".into()))?,
-                "has" => Type::Bool,
-                "print" => Type::Unit,
-                "read_line" | "env_var" | "read_secret" => Type::Opt(Box::new(Type::Str)),
-                "read_all" => Type::Str,
-                "now_ms" | "user_id" => Type::I64,
-                "assert" | "end_session" => Type::Unit,
-                "has_role" | "verify_password" => Type::Bool,
-                "hash_password" | "start_session" | "http_get" | "http_post" | "http_get_with"
-                | "http_post_with" | "http_post_stream" | "sandbox_check" | "sandbox_run"
-                | "sandbox_verify" => Type::Str,
-                "text" | "element" | "fragment" | "page" | "trusted_html" | "stylesheet"
-                | "script" => Type::Html,
-                "upload_name" | "upload_type" | "save_upload" | "thumbnail" => Type::Str,
-                "upload_size" => Type::U64,
-                "download" => Type::Download,
-                "listen" => Type::EventStream,
-                "delete_upload" | "send_mail" | "publish" => Type::Unit,
-                "redirect" | "sign_in" | "sign_out" => Type::Redirect,
-                "lookup" => Type::Opt(Box::new(
-                    map_value.ok_or_else(|| LowerError("`lookup` needs a map".into()))?,
-                )),
-                "keys" => Type::List(Box::new(
-                    map_key.ok_or_else(|| LowerError("`keys` needs a map".into()))?,
-                )),
-                "values" => Type::List(Box::new(
-                    map_value.ok_or_else(|| LowerError("`values` needs a map".into()))?,
-                )),
-                "code_at" => Type::U32,
-                "parse_i64" => Type::I64,
-                "split" | "list_dir" => Type::List(Box::new(Type::Str)),
-                "contains" | "starts_with" | "ends_with" => Type::Bool,
-                "index_of" => Type::Opt(Box::new(Type::U64)),
-                "replace" | "trim" | "upper" | "lower" | "join" | "format_time" => Type::Str,
-                "parse_time" | "int_part" => Type::I64,
-                "weekday" => Type::U32,
-                "to_dec" | "parse_dec" | "round_dec" => Type::Dec,
-                "to_f64" | "parse_f64" | "floor" | "ceil" | "round" | "trunc" | "sqrt" | "ln"
-                | "log10" | "exp" | "sin" | "cos" | "tan" | "pow" | "atan2" => Type::F64,
-                "format_dec" | "format_f64" | "error_message" => Type::Str,
-                "write_text" => Type::Unit,
-                "read_f32s" => Type::List(Box::new(Type::F64)),
-                "read_i32s" => Type::List(Box::new(Type::I64)),
-                "read_bytes" => Type::List(Box::new(Type::U32)),
-                "file_size" => Type::U64,
-                "from_utf8" => Type::Str,
-                "path_exists" => Type::Bool,
-                "subdir" => Type::Dir,
-                _ => Type::Str,
-            };
+            let ty =
+                match callee.as_str() {
+                    "len" => Type::U64,
+                    "get" => elem.ok_or_else(|| LowerError("`get` needs a list".into()))?,
+                    "sum" => elem.ok_or_else(|| LowerError("`sum` needs a list".into()))?,
+                    "push" | "set" | "put" | "remove" | "sort" | "reverse" | "min" | "max"
+                    | "abs" => first.ty.clone(),
+                    "decode_json" => hint
+                        .cloned()
+                        .ok_or_else(|| LowerError("`decode_json` without a target type".into()))?,
+                    "has" => Type::Bool,
+                    "print" => Type::Unit,
+                    "read_line" | "env_var" | "read_secret" => Type::Opt(Box::new(Type::Str)),
+                    "read_all" => Type::Str,
+                    "now_ms" | "user_id" => Type::I64,
+                    "assert" | "end_session" => Type::Unit,
+                    "has_role" | "verify_password" => Type::Bool,
+                    "hash_password" | "start_session" | "http_get" | "http_post"
+                    | "http_get_with" | "http_post_with" | "http_post_stream" | "sandbox_check"
+                    | "sandbox_run" | "sandbox_verify" => Type::Str,
+                    "text" | "element" | "fragment" | "page" | "trusted_html" | "stylesheet"
+                    | "script" => Type::Html,
+                    "upload_name" | "upload_type" | "save_upload" | "thumbnail" => Type::Str,
+                    "upload_size" => Type::U64,
+                    "download" => Type::Download,
+                    "listen" => Type::EventStream,
+                    "delete_upload" | "send_mail" | "publish" => Type::Unit,
+                    "redirect" | "sign_in" | "sign_out" => Type::Redirect,
+                    "lookup" => Type::Opt(Box::new(
+                        map_value.ok_or_else(|| LowerError("`lookup` needs a map".into()))?,
+                    )),
+                    "keys" => Type::List(Box::new(
+                        map_key.ok_or_else(|| LowerError("`keys` needs a map".into()))?,
+                    )),
+                    "values" => Type::List(Box::new(
+                        map_value.ok_or_else(|| LowerError("`values` needs a map".into()))?,
+                    )),
+                    "code_at" => Type::U32,
+                    "parse_i64" => Type::I64,
+                    "split" | "list_dir" => Type::List(Box::new(Type::Str)),
+                    "contains" | "starts_with" | "ends_with" => Type::Bool,
+                    "index_of" => Type::Opt(Box::new(Type::U64)),
+                    "replace" | "trim" | "upper" | "lower" | "join" | "format_time" => Type::Str,
+                    "parse_time" | "int_part" => Type::I64,
+                    "weekday" => Type::U32,
+                    "to_dec" | "parse_dec" | "round_dec" => Type::Dec,
+                    "to_f64" | "parse_f64" | "floor" | "ceil" | "round" | "trunc" | "sqrt"
+                    | "ln" | "log10" | "exp" | "sin" | "cos" | "tan" | "pow" | "atan2" => Type::F64,
+                    "format_dec" | "format_f64" | "error_message" => Type::Str,
+                    "write_text" | "write_bytes" | "append_bytes" | "append_f32s"
+                    | "append_i32s" => Type::Unit,
+                    "read_f32s" => Type::List(Box::new(Type::F64)),
+                    "read_i32s" => Type::List(Box::new(Type::I64)),
+                    "read_bytes" => Type::List(Box::new(Type::U32)),
+                    "file_size" => Type::U64,
+                    "from_utf8" => Type::Str,
+                    "path_exists" => Type::Bool,
+                    "subdir" => Type::Dir,
+                    _ => Type::Str,
+                };
             (
                 ty,
                 ExpressionKind::Intrinsic {
@@ -1914,7 +1921,9 @@ fn expression_type(
                 "to_f64" | "parse_f64" | "floor" | "ceil" | "round" | "trunc" | "sqrt" | "ln"
                 | "log10" | "exp" | "sin" | "cos" | "tan" | "pow" | "atan2" => Type::F64,
                 "format_dec" | "format_f64" | "error_message" => Type::Str,
-                "write_text" => Type::Unit,
+                "write_text" | "write_bytes" | "append_bytes" | "append_f32s" | "append_i32s" => {
+                    Type::Unit
+                }
                 "read_f32s" => Type::List(Box::new(Type::F64)),
                 "read_i32s" => Type::List(Box::new(Type::I64)),
                 "read_bytes" => Type::List(Box::new(Type::U32)),

@@ -1062,6 +1062,67 @@ fn __rt_from_utf8(bytes: &[u32]) -> Result<String, IrqError> {
     String::from_utf8(raw).map_err(|_| IrqError::InvalidData)
 }
 
+/// Writes `bytes` to a file under `dir`: the whole file, or at its end.
+#[allow(dead_code)]
+fn __rt_put_raw(dir: &IrqDir, path: &str, bytes: &[u8], append: bool) -> Result<(), IrqError> {
+    use std::io::Write as _;
+    let target = __rt_resolve(dir, path, false)?;
+    if std::fs::symlink_metadata(&target).is_ok_and(|m| !m.is_file()) {
+        return Err(IrqError::InvalidPath);
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .append(append)
+        .truncate(!append)
+        .open(&target)
+        .map_err(|e| __rt_io_error(e, IrqError::IoError))?;
+    file.write_all(bytes).map_err(|e| __rt_io_error(e, IrqError::IoError))
+}
+
+#[allow(dead_code)]
+fn __rt_bytes_of(values: &[u32]) -> Result<Vec<u8>, IrqError> {
+    values
+        .iter()
+        .map(|b| <u8 as ::std::convert::TryFrom<u32>>::try_from(*b).map_err(|_| IrqError::InvalidData))
+        .collect()
+}
+
+#[allow(dead_code)]
+fn __rt_write_bytes(dir: &IrqDir, path: &str, values: &[u32]) -> Result<(), IrqError> {
+    __rt_put_raw(dir, path, &__rt_bytes_of(values)?, false)
+}
+
+#[allow(dead_code)]
+fn __rt_append_bytes(dir: &IrqDir, path: &str, values: &[u32]) -> Result<(), IrqError> {
+    __rt_put_raw(dir, path, &__rt_bytes_of(values)?, true)
+}
+
+/// Little-endian float32; a value too large for float32 is `InvalidData`.
+#[allow(dead_code)]
+fn __rt_append_f32s(dir: &IrqDir, path: &str, values: &[IrqF64]) -> Result<(), IrqError> {
+    let mut raw = Vec::with_capacity(values.len() * 4);
+    for v in values {
+        let f = v.0 as f32;
+        if !f.is_finite() {
+            return Err(IrqError::InvalidData);
+        }
+        raw.extend_from_slice(&f.to_le_bytes());
+    }
+    __rt_put_raw(dir, path, &raw, true)
+}
+
+/// Little-endian int32; a value outside int32 is `InvalidData`.
+#[allow(dead_code)]
+fn __rt_append_i32s(dir: &IrqDir, path: &str, values: &[i64]) -> Result<(), IrqError> {
+    let mut raw = Vec::with_capacity(values.len() * 4);
+    for v in values {
+        let n = <i32 as ::std::convert::TryFrom<i64>>::try_from(*v).map_err(|_| IrqError::InvalidData)?;
+        raw.extend_from_slice(&n.to_le_bytes());
+    }
+    __rt_put_raw(dir, path, &raw, true)
+}
+
 #[allow(dead_code)]
 fn __rt_write_text(dir: &IrqDir, path: &str, text: &str) -> Result<(), IrqError> {
     let target = __rt_resolve(dir, path, false)?;
@@ -3076,6 +3137,12 @@ fn emit_intrinsic(name: &str, args: &[Expression], ty: &Type) -> Result<String, 
             emit_borrow(&args[1])?
         ),
         "from_utf8" => format!("__rt_from_utf8({})", emit_borrow(&args[0])?),
+        "write_bytes" | "append_bytes" | "append_f32s" | "append_i32s" => format!(
+            "__rt_{name}({}, ({}).as_str(), {})",
+            emit_borrow(&args[0])?,
+            emit_borrow(&args[1])?,
+            emit_borrow(&args[2])?
+        ),
         "write_text" => format!(
             "__rt_write_text({}, ({}).as_str(), ({}).as_str())",
             emit_borrow(&args[0])?,

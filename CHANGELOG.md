@@ -12,6 +12,14 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
   random model it gives the same tokens as an independent NumPy reference
   (`crates/irq-cli/tests/engine.rs`). Compiled, a 15M-parameter model writes about ten
   tokens a second on one core.
+- **Training in IRQ** ([`irq-ai/engine/train.irq`](irq-ai/engine/train.irq)). It learns a
+  byte-pair vocabulary from text (`learn_vocab`), turns text into tokens
+  (`encode_corpus`), and trains the same model the engine runs (`fit`): backpropagation
+  through every layer, written out by hand, and Adam. The gradient matches finite
+  differences for every parameter, and a trained model gives the engine the same loss to
+  the last digit (`agree`). A first Arabic model was trained on Arabic Wikipedia.
+- **`irq test-project <dir>`** runs the tests of every module of a project.
+- **Binary file writing:** `write_bytes`, `append_bytes`, `append_f32s`, `append_i32s`.
 - **Compiled code lends large arguments instead of copying them.** Lists, strings, maps
   and structs passed between IRQ functions are passed by reference (they are immutable,
   so the meaning is unchanged), and a field of a local is read in place. On the engine

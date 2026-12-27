@@ -67,6 +67,11 @@ irq run engine/llm.irq generate <dir> model.bin tokenizer.bin "Once upon a time"
 The arguments after the prompt are the number of positions, the temperature (0 takes the
 most likely token), top-p and the seed. It is not yet connected to the chat.
 
+[`engine/train.irq`](engine/train.irq) trains such a model in IRQ, from raw text: the
+vocabulary, the tokens, and the weights by backpropagation and Adam.
+[`engine/models/`](engine/models/README.md) holds the first one, a small Arabic model
+trained on Arabic Wikipedia: it writes grammatical Arabic, with invented facts.
+
 ## Settings
 
 | Variable | What it is |

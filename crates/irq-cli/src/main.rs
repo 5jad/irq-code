@@ -67,7 +67,7 @@ fn main() -> ExitCode {
     }
     let valid_args = match command {
         "check" | "check-project" | "emit-rust" | "fmt" | "fix" | "emit-rust-project"
-        | "verify" | "test" | "fetch" => args.len() == 3,
+        | "verify" | "test" | "fetch" | "test-project" => args.len() == 3,
         "run-project" => args.len() >= 5,
         "build" => args.len() == 4,
         "run" | "interpret" => args.len() >= 4,
@@ -101,6 +101,9 @@ fn main() -> ExitCode {
             }
             Err(code) => code,
         };
+    }
+    if command == "test-project" {
+        return test_project(&args[2]);
     }
     if command == "emit-rust-project" || command == "run-project" {
         let (_, modules) = match analyze_project(&args[2]) {
@@ -403,6 +406,69 @@ fn fetch(root: &str) -> ExitCode {
 
 /// Loads, checks and lowers every module of a project, resolving `use` between
 /// modules. On failure the diagnostics are printed and the exit code returned.
+/// Runs the test blocks of every module of a project, in the interpreter, with
+/// the other modules importable.
+fn test_project(root: &str) -> ExitCode {
+    let (project, _) = match analyze_project(root) {
+        Ok(result) => result,
+        Err(code) => return code,
+    };
+    let interfaces: Vec<irq_ast::Interface> = project
+        .modules
+        .iter()
+        .map(|m| irq_ast::interface(&m.module))
+        .collect();
+    let mut modules = Vec::new();
+    let mut tests = Vec::new();
+    for (index, loaded) in project.modules.iter().enumerate() {
+        let others: Vec<irq_ast::Interface> = interfaces
+            .iter()
+            .filter(|i| i.module != loaded.module.name)
+            .cloned()
+            .collect();
+        match irq_hir::lower_with_tests(&loaded.module, &others) {
+            Ok((hir, names)) => {
+                for ((name, function), test) in names.into_iter().zip(&loaded.module.tests) {
+                    tests.push((
+                        index,
+                        name,
+                        function,
+                        test.line,
+                        loaded.relative_path.clone(),
+                    ));
+                }
+                modules.push(hir);
+            }
+            Err(error) => {
+                emit_error(
+                    &[Diagnostic::error(
+                        codes::TYPE_EXPRESSION,
+                        "hir_lowering_error",
+                        format!("module `{}`: {error}", loaded.module.name),
+                    )],
+                    &SourceMap::default(),
+                );
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    let results: Vec<TestResult> = tests
+        .iter()
+        .map(|(index, name, function, line, file)| {
+            run_irq_test(
+                &modules,
+                *index,
+                name,
+                function,
+                *line,
+                Some(file.to_string_lossy().into_owned()),
+                None,
+            )
+        })
+        .collect();
+    test_report(&results)
+}
+
 fn analyze_project(root: &str) -> Result<(irq_project::Project, Vec<irq_hir::Module>), ExitCode> {
     let project = match irq_project::load_project(root) {
         Ok(project) => project,
@@ -728,6 +794,7 @@ Projects (a directory with irq.toml):
   check-project <dir>           check every module and the imports between them
   fetch <dir>                   download [dependencies] from git and write irq.lock
   run-project <dir> <module> <fn> [args...]
+  test-project <dir>            run the test blocks of every module
   emit-rust-project <dir>
 
 Web apps:
