@@ -296,7 +296,13 @@ llama2.c: ملف الأوزان (رأس من 7 أعداد، وبعده الأو�
 irq run irq-ai/engine/llm.irq generate <مجلد> stories15M.bin tokenizer.bin "Once upon a time" 100 0.8 0.9 42
 ```
 
-**الجاي:** نموذج حقيقي مدرّب (stories15M ثم أكبر)، وبعدين ربطه بـIRQ AI للأسئلة اللي م0
+**نموذج حقيقي:** شغّلنا stories15M المدرّب (من karpathy/tinyllamas) على المحرّك، و120 رمز
+طلعت بـ9 ثواني (حوالي 13 رمز بالثانية على نواة وحدة، ويّا التحميل). بالاختيار الأرجح يكتب:
+
+> Once upon a time, there was a little girl named Lily. She loved to play outside in the
+> sunshine. One day, she saw a big, red ball in the sky. It was the sun! …
+
+**الجاي:** نموذج أكبر يفهم العربي، وبعدين ربطه بـIRQ AI للأسئلة اللي م0
 ما يجاوبها، ويّا التحقق نفسه.
 
 </div>
