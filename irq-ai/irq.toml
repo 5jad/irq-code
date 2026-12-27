@@ -12,9 +12,9 @@ path = "data/irq-ai.db"
 [i18n]
 languages = ["ar", "en"]
 
-# The model's key. Set it on the server only (systemd `Environment=`, a secrets
-# manager): never in this file or in the code. Without it the site answers in
-# its demo mode.
+# The model's key, for questions Mizan's rules do not answer. Set it on the
+# server only (systemd `Environment=`, a secrets manager): never in this file or
+# in the code. Without it, Mizan alone answers.
 [secrets]
 names = ["IRQ_AI_KEY"]
 

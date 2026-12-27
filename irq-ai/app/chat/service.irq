@@ -1,3 +1,5 @@
+use mizan
+
 # Chat owns the `conversations` and `messages` tables
 # (db/migrations/0002_chat_create.sql). Every query names the owner, so an
 # account never reaches another's conversation: it is simply not found.
@@ -10,16 +12,6 @@ struct Count
 struct Proved
   reply: str
   receipt: opt<str>
-
-# What the sandbox prints for a run, in every shape it has.
-struct RunOutput
-  status: str
-  value: opt<str>
-  error: opt<str>
-  message: opt<str>
-  trap: opt<str>
-  stdout: opt<str>
-  stderr: opt<str>
 
 pub fn conversations(db: Db, owner: i64) -> list<Conversation> | err(DbError)
   reads: db
@@ -130,22 +122,26 @@ pub fn answer(db: Db, clock: Clock, env: Env, secrets: Secrets, http: Http, even
     let mut turns: list<Turn> = [Turn(role: "system", content: system_prompt())]
     for turn in try history(db, owner, found.id):
       turns = push(turns, turn)
-    let mut reply: str = ""
-    let mut live: bool = false
-    match configured(env, secrets):
-      some(p):
-        live = true
-        let request: ChatRequest = ChatRequest(model: p.model, stream: true, messages: turns)
-        match http_post_stream(http, p.url, encode_json(request), headers(secrets), events, topic(found.id), text_paths()):
-          ok(t):
-            reply = t
-          err(e):
-            return err(ModelUnavailable)
-      none:
-        reply = demo_reply(question)
-        publish(events, topic(found.id), reply)
-    let proved: Proved = try prove(env, secrets, http, sandbox, turns, reply, live)
-    let answered: Message = try save(db, owner, found.id, "assistant", proved.reply, proved.receipt, now_ms(clock))
+    # Mizan first: what its rules can answer and verify needs no model.
+    let solved: mizan.Answer = try mizan.respond(db, sandbox, question)
+    let mut reply: str = solved.reply
+    let mut receipt: opt<str> = solved.receipt
+    if solved.handled:
+      publish(events, topic(found.id), reply)
+    else:
+      match configured(env, secrets):
+        some(p):
+          let request: ChatRequest = ChatRequest(model: p.model, stream: true, messages: turns)
+          match http_post_stream(http, p.url, encode_json(request), headers(secrets), events, topic(found.id), text_paths()):
+            ok(t):
+              let proved: Proved = try prove(env, secrets, http, sandbox, turns, t, true)
+              reply = proved.reply
+              receipt = proved.receipt
+            err(e):
+              return err(ModelUnavailable)
+        none:
+          publish(events, topic(found.id), reply)
+    let answered: Message = try save(db, owner, found.id, "assistant", reply, receipt, now_ms(clock))
     return ok(Reply(question: asked, answer: answered))
 
 # The receipt of an answer, as JSON text; none when it has no program. A
@@ -160,7 +156,7 @@ fn prove(env: Env, secrets: Secrets, http: Http, sandbox: Sandbox, turns: list<T
         let mut source: str = first
         let mut repaired: bool = false
         let mut checked: str = sandbox_check(sandbox, source)
-        if not passed(checked) and live:
+        if not mizan.passed(checked) and live:
           match try repair(env, secrets, http, turns, reply, checked):
             some(fixed):
               source = fixed
@@ -171,15 +167,10 @@ fn prove(env: Env, secrets: Secrets, http: Http, sandbox: Sandbox, turns: list<T
         let mut shown: str = reply
         if repaired:
           shown = replace(reply, trim(first), trim(source))
-        return ok(Proved(reply: shown, receipt: some(encode_json(receipt(sandbox, source, checked, repaired)))))
+        return ok(Proved(reply: shown, receipt: some(encode_json(mizan.receipt(sandbox, source, checked, repaired)))))
       none:
         return ok(Proved(reply: reply, receipt: none))
 
-fn passed(checked: str) -> bool
-  body:
-    return starts_with(checked, "{\"status\":\"ok\"")
-
-# Asks the model once, without streaming, for a program that checks.
 fn repair(env: Env, secrets: Secrets, http: Http, turns: list<Turn>, reply: str, checked: str) -> opt<str> | err(ModelUnavailable)
   reads: env, secrets
   writes: net
@@ -279,55 +270,6 @@ fn unescape(rest: str) -> str
       else:
         out = out + c
     return out
-
-fn run_output(text: str) -> RunOutput | err(InvalidData)
-  body:
-    return ok(try decode_json(text))
-
-fn receipt(sandbox: Sandbox, source: str, checked: str, repaired: bool) -> Receipt
-  body:
-    if not passed(checked):
-      return Receipt(check: "error", run: "skipped", value: "", proved: 0, unproved: 0, verify: "skipped", repaired: repaired, source: source)
-    let ran: str = sandbox_run(sandbox, source, "answer", [])
-    let mut run: str = "error"
-    let mut value: str = ""
-    match run_output(ran):
-      ok(out):
-        run = out.status
-        match out.value:
-          some(v):
-            value = v
-          none:
-            match out.error:
-              some(name):
-                value = name
-              none:
-                match out.trap:
-                  some(name):
-                    value = name
-                  none:
-                    pass
-      err(e):
-        if starts_with(ran, "{\"status\":\"ok\",\"value\":"):
-          run = "ok"
-          value = trim(before(after(ran, "\"value\":"), ",\"stdout\":"))
-    let verified: str = sandbox_verify(sandbox, source)
-    let proved: u64 = count(verified, "\"verdict\":\"proven\"")
-    let unknown: u64 = count(verified, "\"verdict\":\"unknown\"") + count(verified, "\"verdict\":\"refuted\"")
-    let none_to_prove: u64 = count(verified, "\"obligations\":0,")
-    let mut unproved: u64 = 0
-    if unknown > none_to_prove:
-      unproved = unknown - none_to_prove
-    let mut verdict: str = "unknown"
-    if starts_with(verified, "{\"status\":\"refuted\""):
-      verdict = "refuted"
-    else if contains(verified, "\"solver\":false"):
-      verdict = "unavailable"
-    else if proved > 0 and unproved == 0:
-      verdict = "proved"
-    else if proved == 0 and unproved == 0:
-      verdict = "no_contracts"
-    return Receipt(check: "ok", run: run, value: value, proved: proved, unproved: unproved, verify: verdict, repaired: repaired, source: source)
 
 test "a stored conversation is its owner's only"
   db: fresh

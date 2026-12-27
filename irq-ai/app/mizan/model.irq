@@ -1,0 +1,1123 @@
+# Mizan (الميزان), stage 0: answers that need no language model.
+#
+# A question is read by rules, not guessed at: arithmetic, percentages and
+# fractions, unit conversions and dates become an IRQ program that the site
+# checks, runs and proves; IRQ code is checked, proved and run as it is; facts
+# come from the knowledge memory with their sources. Whatever the rules cannot
+# read is said so plainly, never guessed. Everything here is pure: the service
+# runs the programs and reads the memory.
+
+# One piece of a question, after normalize():
+#   kind "num" (text: digits, maybe one "."), "op" (+ - * /), "lp", "rp",
+#   "pct" (a percent sign or word), "frac" (den: the denominator of a fraction
+#   word), "wop" (a word that is an operator only between two numbers), or
+#   "word" (anything else).
+pub struct Token
+  kind: str
+  text: str
+  den: i64
+
+# An operand or operator of the expression a question asks for.
+#   irq:  its IRQ text, in dec ("(7500000.0 / 3.0)")
+#   shown: how the answer writes it ("7,500,000 ÷ 3")
+struct Item
+  kind: str
+  irq: str
+  shown: str
+
+# What a question asks the site to compute, and how.
+#   kind: "share" (a whole number split into equal parts; proved), "dec" (an
+#         expression in exact decimals), "convert", "days", "weekday",
+#         "zakat" (a share by the common rule, said to be a rule), or "none"
+#   program: the IRQ program whose answer() gives the result
+#   shown: the computation as the answer writes it
+#   unit: what the result is in, when it has a unit
+pub struct Plan
+  kind: str
+  program: str
+  shown: str
+  unit: str
+  divides: bool
+
+# A fact from the knowledge memory with its source.
+pub struct Fact
+  topic: str
+  keywords: str
+  claim: str
+  claim_en: str
+  source: str
+  reference: str
+  grade: i64
+  origin: str
+  original: i64
+
+# What Mizan made of a question: whether its rules answered it, the answer's
+# text, and the receipt of the program behind it (JSON), if one ran.
+pub struct Answer
+  handled: bool
+  reply: str
+  receipt: opt<str>
+
+# What the site learned by checking and running the program of an answer.
+#   check:  "ok" or "error" (from the IRQ checker)
+#   run:    "ok", "err", "trap", "timeout", ... (from the sandbox)
+#   value:  what `answer()` returned, as text
+#   proved / unproved: contracts the solver proved, and those it could not
+#   verify:  "proved", "refuted", "unknown", "unavailable" or "no_contracts"
+pub struct Receipt
+  check: str
+  run: str
+  value: str
+  proved: u64
+  unproved: u64
+  verify: str
+  repaired: bool
+  source: str
+
+# ---------------------------------------------------------------------------
+# Reading the question
+
+# Arabic-Indic digits to ASCII, Arabic punctuation and operator signs to plain
+# ones, letters that are written in several ways to one way, and diacritics
+# and tatweel removed; then lower case.
+pub fn normalize(text: str) -> str
+  body:
+    let mut out: str = ""
+    for c in split(lower(text), ""):
+      out = out + plain(c)
+    return out
+
+fn plain(c: str) -> str
+  body:
+    let mut i: i64 = 0
+    for d in ["٠", "١", "٢", "٣", "٤", "٥", "٦", "٧", "٨", "٩"]:
+      if c == d:
+        return to_str(i)
+      i = i + 1
+    i = 0
+    for d in ["۰", "۱", "۲", "۳", "۴", "۵", "۶", "۷", "۸", "۹"]:
+      if c == d:
+        return to_str(i)
+      i = i + 1
+    if c == "٫":
+      return "."
+    if c == "٬":
+      return ","
+    if c == "×":
+      return "*"
+    if c == "÷":
+      return "/"
+    if c == "−" or c == "–":
+      return "-"
+    if c == "٪":
+      return "%"
+    if c == "،" or c == "؟" or c == "؛" or c == "?" or c == "!" or c == ":" or c == ";" or c == "\n" or c == "\t" or c == "\"" or c == "«" or c == "»":
+      return " "
+    if c == "أ" or c == "إ" or c == "آ" or c == "ٱ":
+      return "ا"
+    if c == "ة":
+      return "ه"
+    if c == "ى":
+      return "ي"
+    if c == "ـ" or c == "ً" or c == "ٌ" or c == "ٍ" or c == "َ" or c == "ُ" or c == "ِ" or c == "ّ" or c == "ْ":
+      return ""
+    return c
+
+fn is_digit(c: str) -> bool
+  body:
+    return c == "0" or c == "1" or c == "2" or c == "3" or c == "4" or c == "5" or c == "6" or c == "7" or c == "8" or c == "9"
+
+fn is_sign(c: str) -> bool
+  body:
+    return c == "+" or c == "-" or c == "*" or c == "/" or c == "(" or c == ")" or c == "%"
+
+fn sign_token(c: str) -> Token
+  body:
+    if c == "(":
+      return Token(kind: "lp", text: c, den: 0)
+    if c == ")":
+      return Token(kind: "rp", text: c, den: 0)
+    if c == "%":
+      return Token(kind: "pct", text: c, den: 0)
+    return Token(kind: "op", text: c, den: 0)
+
+# A normalized question as tokens. A "," or "." inside a number is kept only
+# when a digit follows it ("12,000,000", "2.5"); otherwise it ends the number.
+pub fn tokens(text: str) -> list<Token>
+  body:
+    let mut out: list<Token> = []
+    let mut number: str = ""
+    let mut word: str = ""
+    let mut held: str = ""
+    for c in split(text, ""):
+      if is_digit(c):
+        if len(word) > 0:
+          out = push(out, word_token(word))
+          word = ""
+        if held == ".":
+          number = number + "."
+        held = ""
+        number = number + c
+      else if len(number) > 0 and held == "" and (c == "," or c == "."):
+        held = c
+      else:
+        if len(number) > 0:
+          out = push(out, Token(kind: "num", text: number, den: 0))
+          number = ""
+        held = ""
+        if c == " " or c == "," or c == ".":
+          if len(word) > 0:
+            out = push(out, word_token(word))
+            word = ""
+        else if is_sign(c):
+          if len(word) > 0:
+            out = push(out, word_token(word))
+            word = ""
+          out = push(out, sign_token(c))
+        else:
+          word = word + c
+    if len(number) > 0:
+      out = push(out, Token(kind: "num", text: number, den: 0))
+    if len(word) > 0:
+      out = push(out, word_token(word))
+    return out
+
+fn word_token(w: str) -> Token
+  body:
+    for p in ["زائد", "زايد", "plus", "add"]:
+      if w == p:
+        return Token(kind: "op", text: "+", den: 0)
+    for p in ["ناقص", "minus", "subtract"]:
+      if w == p:
+        return Token(kind: "op", text: "-", den: 0)
+    for p in ["ضرب", "مضروب", "times", "multiplied"]:
+      if w == p:
+        return Token(kind: "op", text: "*", den: 0)
+    for p in ["تقسيم", "مقسوم", "divided", "over"]:
+      if w == p:
+        return Token(kind: "op", text: "/", den: 0)
+    for p in ["في", "x"]:
+      if w == p:
+        return Token(kind: "wop", text: "*", den: 0)
+    for p in ["علي", "على", "عل", "قسمه", "بين", "between", "among", "amongst"]:
+      if w == p:
+        return Token(kind: "wop", text: "/", den: 0)
+    for p in ["بالميه", "بالمئه", "بالمايه", "بالمائه", "الميه", "المئه", "المايه", "المائه", "percent", "pct"]:
+      if w == p:
+        return Token(kind: "pct", text: "%", den: 0)
+    let den: i64 = fraction(w)
+    if den > 0:
+      return Token(kind: "frac", text: w, den: den)
+    return Token(kind: "word", text: w, den: 0)
+
+# The denominator a fraction word names ("ربع" 4, "العشر" 10, "half" 2), or 0.
+pub fn fraction(word: str) -> i64
+  body:
+    let mut w: str = word
+    if starts_with(w, "وال"):
+      w = drop(w, 3)
+    else if starts_with(w, "ال"):
+      w = drop(w, 2)
+    if w == "نص" or w == "نصف" or w == "half":
+      return 2
+    if w == "ثلث" or w == "third":
+      return 3
+    if w == "ربع" or w == "quarter":
+      return 4
+    if w == "خمس" or w == "fifth":
+      return 5
+    if w == "سدس" or w == "sixth":
+      return 6
+    if w == "سبع" or w == "seventh":
+      return 7
+    if w == "ثمن" or w == "eighth":
+      return 8
+    if w == "تسع" or w == "ninth":
+      return 9
+    if w == "عشر" or w == "tenth":
+      return 10
+    return 0
+
+fn drop(text: str, n: u64) -> str
+  body:
+    match slice(text, n, len(text)):
+      ok(rest):
+        return rest
+      err(e):
+        return text
+
+# ---------------------------------------------------------------------------
+# Numbers
+
+# A number token as a dec literal ("12" -> "12.0"); none when it has more
+# than 6 decimals or 15 digits, which the site does not compute.
+pub fn dec_literal(text: str) -> opt<str>
+  body:
+    let parts: list<str> = split(text, ".")
+    if len(parts) == 1:
+      if len(text) > 15:
+        return none
+      return some(text + ".0")
+    if len(parts) == 2:
+      let whole: str = get_str(parts, 0)
+      let frac: str = get_str(parts, 1)
+      if len(frac) == 0 or len(frac) > 6 or len(whole) > 15:
+        return none
+      if len(whole) == 0:
+        return some("0." + frac)
+      return some(text)
+    return none
+
+fn whole(text: str) -> bool
+  body:
+    return not contains(text, ".") and len(text) <= 15
+
+# Digits with "," between thousands: "7500000" -> "7,500,000". A sign and a
+# decimal part are kept.
+pub fn grouped(text: str) -> str
+  body:
+    let mut sign: str = ""
+    let mut digits: str = text
+    if starts_with(digits, "-"):
+      sign = "-"
+      digits = drop(digits, 1)
+    let parts: list<str> = split(digits, ".")
+    let int: str = get_str(parts, 0)
+    let mut out: str = ""
+    let mut n: u64 = 0
+    let chars: list<str> = reverse(split(int, ""))
+    for c in chars:
+      if n > 0 and n % 3 == 0:
+        out = "," + out
+      out = c + out
+      n = n + 1
+    if len(parts) > 1:
+      return sign + out + "." + get_str(parts, 1)
+    return sign + out
+
+# ---------------------------------------------------------------------------
+# Arithmetic: percentages, fractions, splits and plain expressions
+
+# The math in a question: numbers, signs, percent and fraction words, and the
+# words that are operators only between two operands ("على", "في").
+fn math(all: list<Token>) -> list<Token>
+  body:
+    let mut kept: list<Token> = []
+    for t in all:
+      if t.kind != "word":
+        kept = push(kept, t)
+    let mut out: list<Token> = []
+    let mut i: u64 = 0
+    while i < len(kept):
+      let t: Token = get(kept, i)
+      if t.kind == "wop":
+        let before: bool = len(out) > 0 and operand_end(get_or(out, len(out) - 1))
+        let after: bool = i + 1 < len(kept) and operand_start(get_or(kept, i + 1))
+        if before and after:
+          out = push(out, Token(kind: "op", text: t.text, den: 0))
+      else:
+        out = push(out, t)
+      i = i + 1
+    return out
+
+fn get_or(xs: list<Token>, i: u64) -> Token
+  body:
+    match get(xs, i):
+      ok(t):
+        return t
+      err(e):
+        return Token(kind: "word", text: "", den: 0)
+
+fn operand_end(t: Token) -> bool
+  body:
+    return t.kind == "num" or t.kind == "rp" or t.kind == "pct"
+
+fn operand_start(t: Token) -> bool
+  body:
+    return t.kind == "num" or t.kind == "lp" or t.kind == "frac"
+
+fn shown_sign(op: str) -> str
+  body:
+    if op == "*":
+      return "×"
+    if op == "/":
+      return "÷"
+    return op
+
+# The operands and operators of the math, with percentages and fractions made
+# into groups: "15% من 200" is (200 × 15 ÷ 100), "ربع العشر من 1000" is
+# (1000 ÷ 40). none when the math is not one well-formed expression.
+fn items(xs: list<Token>) -> opt<list<Item>>
+  body:
+    let mut out: list<Item> = []
+    let mut i: u64 = 0
+    let mut want_operand: bool = true
+    let mut depth: i64 = 0
+    while i < len(xs):
+      let t: Token = get(xs, i)
+      if t.kind == "frac":
+        if not want_operand:
+          return none
+        let mut den: i64 = t.den
+        let mut j: u64 = i + 1
+        while j < len(xs) and get_or(xs, j).kind == "frac":
+          den = den * get_or(xs, j).den
+          j = j + 1
+        if j >= len(xs) or get_or(xs, j).kind != "num":
+          return none
+        let n: Token = get_or(xs, j)
+        match dec_literal(n.text):
+          some(lit):
+            out = push(out, Item(kind: "val", irq: "(" + lit + " / " + to_str(den) + ".0)", shown: grouped(n.text) + " ÷ " + to_str(den)))
+          none:
+            return none
+        want_operand = false
+        i = j + 1
+      else if t.kind == "num":
+        if not want_operand:
+          return none
+        match dec_literal(t.text):
+          some(lit):
+            if i + 1 < len(xs) and get_or(xs, i + 1).kind == "pct":
+              if i + 2 < len(xs) and get_or(xs, i + 2).kind == "num":
+                let of: Token = get_or(xs, i + 2)
+                match dec_literal(of.text):
+                  some(base):
+                    out = push(out, Item(kind: "val", irq: "(" + base + " * " + lit + " / 100.0)", shown: grouped(of.text) + " × " + t.text + "%"))
+                    i = i + 3
+                  none:
+                    return none
+              else:
+                out = push(out, Item(kind: "val", irq: "(" + lit + " / 100.0)", shown: t.text + "%"))
+                i = i + 2
+            else:
+              out = push(out, Item(kind: "val", irq: lit, shown: grouped(t.text)))
+              i = i + 1
+          none:
+            return none
+        want_operand = false
+      else if t.kind == "op":
+        if want_operand:
+          if t.text == "-" and i + 1 < len(xs) and get_or(xs, i + 1).kind == "num":
+            let n: Token = get_or(xs, i + 1)
+            match dec_literal(n.text):
+              some(lit):
+                out = push(out, Item(kind: "val", irq: "(0.0 - " + lit + ")", shown: "-" + grouped(n.text)))
+                want_operand = false
+                i = i + 2
+              none:
+                return none
+          else:
+            return none
+        else:
+          out = push(out, Item(kind: "op", irq: " " + t.text + " ", shown: " " + shown_sign(t.text) + " "))
+          want_operand = true
+          i = i + 1
+      else if t.kind == "lp":
+        if not want_operand:
+          return none
+        out = push(out, Item(kind: "lp", irq: "(", shown: "("))
+        depth = depth + 1
+        i = i + 1
+      else if t.kind == "rp":
+        if want_operand or depth == 0:
+          return none
+        out = push(out, Item(kind: "rp", irq: ")", shown: ")"))
+        depth = depth - 1
+        i = i + 1
+      else:
+        return none
+    if want_operand or depth != 0 or len(out) == 0:
+      return none
+    return some(out)
+
+fn joined_irq(xs: list<Item>) -> str
+  body:
+    let mut out: str = ""
+    for x in xs:
+      out = out + x.irq
+    return out
+
+fn joined_shown(xs: list<Item>) -> str
+  body:
+    let mut out: str = ""
+    for x in xs:
+      out = out + x.shown
+    return out
+
+fn has_word(all: list<Token>, words: list<str>) -> bool
+  body:
+    for t in all:
+      for w in words:
+        if t.text == w:
+          return true
+    return false
+
+fn count_kind(xs: list<Token>, kind: str) -> u64
+  body:
+    let mut n: u64 = 0
+    for t in xs:
+      if t.kind == kind:
+        n = n + 1
+    return n
+
+# The program of an expression in exact decimals.
+pub fn dec_program(expr: str) -> str
+  body:
+    return "mod answer\n\npub fn answer() -> str\n  body:\n    let result: dec = " + expr + "\n    return to_str(result)\n"
+
+# The program that splits a whole amount into `parts` equal shares, with a
+# contract the solver proves: the share is the whole part of amount ÷ parts.
+# When the split is not exact, the answer gives the exact decimal share.
+pub fn share_program(amount: str, parts: i64) -> str
+  body:
+    let p: str = to_str(parts)
+    let share: str = "pub fn share(amount: i64) -> i64\n  requires: amount >= 0 and amount <= 1000000000000000\n  ensures: result >= 0 and result * " + p + " <= amount and amount - result * " + p + " < " + p + "\n  body:\n    return amount / " + p + "\n"
+    let answer: str = "pub fn answer() -> str\n  body:\n    let amount: i64 = " + amount + "\n    let whole: i64 = share(amount)\n    if whole * " + p + " == amount:\n      return to_str(whole)\n    return to_str(to_dec(amount) / " + p + ".0)\n"
+    return "mod answer\n\n" + share + "\n" + answer
+
+fn none_plan() -> Plan
+  body:
+    return Plan(kind: "none", program: "", shown: "", unit: "", divides: false)
+
+fn small_whole(text: str) -> opt<i64>
+  body:
+    if not whole(text) or len(text) > 12:
+      return none
+    match parse_i64(text):
+      ok(n):
+        return some(n)
+      err(e):
+        return none
+
+# The arithmetic a question asks for, or none.
+pub fn arithmetic(all: list<Token>) -> opt<Plan>
+  body:
+    let xs: list<Token> = math(all)
+    let nums: u64 = count_kind(xs, "num")
+    # The common rule when zakat is asked about with only an amount.
+    if nums == 1 and len(xs) == 1 and has_word(all, ["زكاه", "الزكاه", "zakat"]):
+      let n: Token = get_or(xs, 0)
+      if whole(n.text):
+        return some(Plan(kind: "zakat", program: share_program(n.text, 40), shown: grouped(n.text) + " ÷ 40", unit: "", divides: true))
+    # A whole amount split in equal parts: proved.
+    if len(xs) == 3 and get_or(xs, 0).kind == "num" and get_or(xs, 1).kind == "op" and get_or(xs, 1).text == "/" and get_or(xs, 2).kind == "num":
+      let a: Token = get_or(xs, 0)
+      match small_whole(get_or(xs, 2).text):
+        some(parts):
+          if whole(a.text) and parts > 0:
+            return some(Plan(kind: "share", program: share_program(a.text, parts), shown: grouped(a.text) + " ÷ " + grouped(to_str(parts)), unit: "", divides: true))
+        none:
+          pass
+    # A fraction of a whole amount: proved.
+    if len(xs) >= 2 and get_or(xs, len(xs) - 1).kind == "num" and every(slice_tokens(xs, 0, len(xs) - 1), t => t.kind == "frac"):
+      let n: Token = get_or(xs, len(xs) - 1)
+      let mut den: i64 = 1
+      for t in slice_tokens(xs, 0, len(xs) - 1):
+        den = den * t.den
+      if whole(n.text):
+        return some(Plan(kind: "share", program: share_program(n.text, den), shown: grouped(n.text) + " ÷ " + to_str(den), unit: "", divides: true))
+    # A whole amount, then the fraction of it the rule takes ("12,000,000 إذا
+    # القاعدة ربع العشر"): proved.
+    if len(xs) >= 2 and get_or(xs, 0).kind == "num" and every(slice_tokens(xs, 1, len(xs)), t => t.kind == "frac"):
+      let n: Token = get_or(xs, 0)
+      let mut den: i64 = 1
+      for t in slice_tokens(xs, 1, len(xs)):
+        den = den * t.den
+      if whole(n.text):
+        return some(Plan(kind: "share", program: share_program(n.text, den), shown: grouped(n.text) + " ÷ " + to_str(den), unit: "", divides: true))
+    # A whole-number percentage of a whole amount: proved.
+    if len(xs) == 3 and get_or(xs, 0).kind == "num" and get_or(xs, 1).kind == "pct" and get_or(xs, 2).kind == "num":
+      let rate: Token = get_or(xs, 0)
+      let base: Token = get_or(xs, 2)
+      if whole(rate.text) and whole(base.text) and len(rate.text) <= 3:
+        return some(Plan(kind: "share", program: share_program(base.text + " * " + rate.text, 100), shown: grouped(base.text) + " × " + rate.text + "%", unit: "", divides: true))
+    # "what percentage is 30 of 120"
+    if nums == 2 and len(xs) == 2 and has_word(all, ["نسبه", "percentage"]):
+      match dec_literal(get_or(xs, 0).text):
+        some(part):
+          match dec_literal(get_or(xs, 1).text):
+            some(of):
+              return some(Plan(kind: "dec", program: dec_program(part + " * 100.0 / " + of), shown: grouped(get_or(xs, 0).text) + " ÷ " + grouped(get_or(xs, 1).text) + " × 100", unit: "%", divides: true))
+            none:
+              return none
+        none:
+          return none
+    let ops: u64 = count_kind(xs, "op")
+    let groups: u64 = count_kind(xs, "pct") + count_kind(xs, "frac")
+    if ops == 0 and groups == 0:
+      return none
+    match items(xs):
+      some(found):
+        let expr: str = joined_irq(found)
+        return some(Plan(kind: "dec", program: dec_program(expr), shown: joined_shown(found), unit: "", divides: contains(expr, "/")))
+      none:
+        return none
+
+fn slice_tokens(xs: list<Token>, a: u64, b: u64) -> list<Token>
+  body:
+    let mut out: list<Token> = []
+    let mut i: u64 = 0
+    for t in xs:
+      if i >= a and i < b:
+        out = push(out, t)
+      i = i + 1
+    return out
+
+# ---------------------------------------------------------------------------
+# Units
+
+# A unit word: its dimension, its size in the dimension's base unit (as a dec
+# literal), and its name to show. Temperatures have their own formulas.
+pub struct Unit
+  dimension: str
+  size: str
+  name: str
+  name_en: str
+
+pub fn unit(word: str) -> opt<Unit>
+  body:
+    match unit_exact(word):
+      some(u):
+        return some(u)
+      none:
+        for prefix in ["بال", "لل", "ال", "ب", "ل"]:
+          if starts_with(word, prefix):
+            match unit_exact(drop(word, len(prefix))):
+              some(u):
+                return some(u)
+              none:
+                pass
+        return none
+
+fn unit_exact(w: str) -> opt<Unit>
+  body:
+    if w == "متر" or w == "مترات" or w == "امتار" or w == "m" or w == "meter" or w == "meters" or w == "metre" or w == "metres":
+      return some(Unit(dimension: "length", size: "1.0", name: "متر", name_en: "m"))
+    if w == "كيلومتر" or w == "كيلومترات" or w == "km" or w == "kilometer" or w == "kilometers" or w == "kilometre" or w == "kilometres":
+      return some(Unit(dimension: "length", size: "1000.0", name: "كيلومتر", name_en: "km"))
+    if w == "سنتيمتر" or w == "سنتمتر" or w == "سم" or w == "cm" or w == "centimeter" or w == "centimeters":
+      return some(Unit(dimension: "length", size: "0.01", name: "سنتيمتر", name_en: "cm"))
+    if w == "مليمتر" or w == "ملم" or w == "mm" or w == "millimeter" or w == "millimeters":
+      return some(Unit(dimension: "length", size: "0.001", name: "مليمتر", name_en: "mm"))
+    if w == "ميل" or w == "اميال" or w == "mile" or w == "miles":
+      return some(Unit(dimension: "length", size: "1609.344", name: "ميل", name_en: "miles"))
+    if w == "قدم" or w == "اقدام" or w == "foot" or w == "feet" or w == "ft":
+      return some(Unit(dimension: "length", size: "0.3048", name: "قدم", name_en: "ft"))
+    if w == "انج" or w == "انش" or w == "بوصه" or w == "inch" or w == "inches":
+      return some(Unit(dimension: "length", size: "0.0254", name: "إنج", name_en: "in"))
+    if w == "كيلوغرام" or w == "كيلوجرام" or w == "كيلو" or w == "kg" or w == "kilogram" or w == "kilograms" or w == "kilo" or w == "kilos":
+      return some(Unit(dimension: "mass", size: "1.0", name: "كيلوغرام", name_en: "kg"))
+    if w == "غرام" or w == "جرام" or w == "غم" or w == "g" or w == "gram" or w == "grams":
+      return some(Unit(dimension: "mass", size: "0.001", name: "غرام", name_en: "g"))
+    if w == "طن" or w == "اطنان" or w == "tonne" or w == "tonnes":
+      return some(Unit(dimension: "mass", size: "1000.0", name: "طن", name_en: "t"))
+    if w == "باوند" or w == "رطل" or w == "pound" or w == "pounds" or w == "lb" or w == "lbs":
+      return some(Unit(dimension: "mass", size: "0.45359237", name: "باوند", name_en: "lb"))
+    if w == "ثانيه" or w == "ثواني" or w == "second" or w == "seconds":
+      return some(Unit(dimension: "time", size: "1.0", name: "ثانية", name_en: "seconds"))
+    if w == "دقيقه" or w == "دقائق" or w == "دقايق" or w == "minute" or w == "minutes":
+      return some(Unit(dimension: "time", size: "60.0", name: "دقيقة", name_en: "minutes"))
+    if w == "ساعه" or w == "ساعات" or w == "hour" or w == "hours":
+      return some(Unit(dimension: "time", size: "3600.0", name: "ساعة", name_en: "hours"))
+    if w == "يوم" or w == "ايام" or w == "day" or w == "days":
+      return some(Unit(dimension: "time", size: "86400.0", name: "يوم", name_en: "days"))
+    if w == "اسبوع" or w == "اسابيع" or w == "week" or w == "weeks":
+      return some(Unit(dimension: "time", size: "604800.0", name: "أسبوع", name_en: "weeks"))
+    if w == "لتر" or w == "لترات" or w == "liter" or w == "liters" or w == "litre" or w == "litres":
+      return some(Unit(dimension: "volume", size: "1.0", name: "لتر", name_en: "L"))
+    if w == "مليلتر" or w == "مل" or w == "ml" or w == "milliliter" or w == "milliliters":
+      return some(Unit(dimension: "volume", size: "0.001", name: "مليلتر", name_en: "mL"))
+    if w == "مئوي" or w == "سيليزي" or w == "سلزيوس" or w == "celsius":
+      return some(Unit(dimension: "temperature", size: "c", name: "درجة مئوية", name_en: "°C"))
+    if w == "فهرنهايت" or w == "فهرنهيت" or w == "fahrenheit":
+      return some(Unit(dimension: "temperature", size: "f", name: "فهرنهايت", name_en: "°F"))
+    if w == "كلفن" or w == "kelvin":
+      return some(Unit(dimension: "temperature", size: "k", name: "كلفن", name_en: "K"))
+    return none
+
+# A temperature in kelvin, as an IRQ dec expression, from one in `scale`.
+fn to_kelvin(scale: str, v: str) -> str
+  body:
+    if scale == "c":
+      return "(" + v + " + 273.15)"
+    if scale == "f":
+      return "((" + v + " - 32.0) * 5.0 / 9.0 + 273.15)"
+    return v
+
+fn from_kelvin(scale: str, k: str) -> str
+  body:
+    if scale == "c":
+      return "(" + k + " - 273.15)"
+    if scale == "f":
+      return "((" + k + " - 273.15) * 9.0 / 5.0 + 32.0)"
+    return k
+
+# "حوّل 5 كيلومتر إلى ميل", "convert 3 feet to cm": a number and two units of
+# one dimension, after a word that asks to convert.
+pub fn conversion(all: list<Token>, ar: bool) -> opt<Plan>
+  body:
+    if not has_word(all, ["حول", "حولي", "حوللي", "تحويل", "convert", "كم", "how"]):
+      return none
+    let mut value: str = ""
+    let mut negative: bool = false
+    let mut before: list<Unit> = []
+    let mut after: list<Unit> = []
+    let mut previous: str = ""
+    for t in all:
+      if t.kind == "num" and value == "":
+        value = t.text
+        negative = previous == "-"
+      else if t.kind == "word" or t.kind == "wop":
+        match unit(t.text):
+          some(u):
+            if value == "":
+              before = push(before, u)
+            else:
+              after = push(after, u)
+          none:
+            pass
+      previous = t.text
+    if value == "":
+      return none
+    let from: Unit = get_unit(after, 0)
+    let mut to: Unit = get_unit(after, 1)
+    if len(before) == 1 and len(after) == 1:
+      to = get_unit(before, 0)
+    else if not (len(before) == 0 and len(after) == 2):
+      return none
+    if from.dimension != to.dimension or from.name == to.name:
+      return none
+    match dec_literal(value):
+      some(lit):
+        let mut v: str = lit
+        let mut shown_value: str = grouped(value)
+        if negative:
+          v = "(0.0 - " + lit + ")"
+          shown_value = "-" + shown_value
+        let mut expr: str = ""
+        if from.dimension == "temperature":
+          expr = from_kelvin(to.size, to_kelvin(from.size, v))
+        else:
+          expr = v + " * " + from.size + " / " + to.size
+        if ar:
+          return some(Plan(kind: "convert", program: dec_program(expr), shown: shown_value + " " + from.name, unit: to.name, divides: true))
+        return some(Plan(kind: "convert", program: dec_program(expr), shown: shown_value + " " + from.name_en, unit: to.name_en, divides: true))
+      none:
+        return none
+
+fn get_unit(xs: list<Unit>, i: u64) -> Unit
+  body:
+    match get(xs, i):
+      ok(u):
+        return u
+      err(e):
+        return Unit(dimension: "", size: "", name: "", name_en: "")
+
+# ---------------------------------------------------------------------------
+# Dates
+
+# A date written "2026-03-15" or "15/3/2026", as "YYYY-MM-DD"; none otherwise.
+pub fn date_of(piece: str) -> opt<str>
+  body:
+    let dashed: list<str> = split(piece, "-")
+    if len(dashed) == 3:
+      return ymd(get_str(dashed, 0), get_str(dashed, 1), get_str(dashed, 2))
+    let slashed: list<str> = split(piece, "/")
+    if len(slashed) == 3:
+      return ymd(get_str(slashed, 2), get_str(slashed, 1), get_str(slashed, 0))
+    return none
+
+fn ymd(y: str, m: str, d: str) -> opt<str>
+  body:
+    if len(y) != 4 or len(m) < 1 or len(m) > 2 or len(d) < 1 or len(d) > 2:
+      return none
+    for part in [y, m, d]:
+      for c in split(part, ""):
+        if not is_digit(c):
+          return none
+    return some(y + "-" + two(m) + "-" + two(d))
+
+fn two(s: str) -> str
+  body:
+    if len(s) == 1:
+      return "0" + s
+    return s
+
+pub fn dates(normalized: str) -> list<str>
+  body:
+    let mut out: list<str> = []
+    for piece in split(normalized, " "):
+      match date_of(trim(piece)):
+        some(d):
+          out = push(out, d)
+        none:
+          pass
+    return out
+
+pub fn days_program(a: str, b: str) -> str
+  body:
+    return "mod answer\n\npub fn days(a: str, b: str) -> i64 | err(InvalidTime)\n  body:\n    let from: i64 = try parse_time(a, \"YYYY-MM-DD\")\n    let to: i64 = try parse_time(b, \"YYYY-MM-DD\")\n    return ok((to - from) / 86400000)\n\npub fn answer() -> str\n  body:\n    match days(\"" + a + "\", \"" + b + "\"):\n      ok(n):\n        return to_str(n)\n      err(e):\n        return \"InvalidTime\"\n"
+
+pub fn weekday_program(a: str) -> str
+  body:
+    return "mod answer\n\npub fn answer() -> str\n  body:\n    match parse_time(\"" + a + "\", \"YYYY-MM-DD\"):\n      ok(ms):\n        return to_str(weekday(ms))\n      err(e):\n        return \"InvalidTime\"\n"
+
+# Days between two dates, or the weekday of one.
+pub fn calendar(normalized: str, all: list<Token>) -> opt<Plan>
+  body:
+    let found: list<str> = dates(normalized)
+    if len(found) == 2:
+      let a: str = get_str(found, 0)
+      let b: str = get_str(found, 1)
+      return some(Plan(kind: "days", program: days_program(a, b), shown: a + " → " + b, unit: "", divides: false))
+    if len(found) == 1 and has_word(all, ["يوم", "اي", "شنو", "weekday", "day", "what"]):
+      let a: str = get_str(found, 0)
+      return some(Plan(kind: "weekday", program: weekday_program(a), shown: a, unit: "", divides: false))
+    return none
+
+pub fn weekday_name(n: str, arabic: bool) -> str
+  body:
+    let ar: list<str> = ["الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت", "الأحد"]
+    let en: list<str> = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+    match parse_i64(n):
+      ok(i):
+        if i >= 1 and i <= 7:
+          match to_u64(i - 1):
+            ok(k):
+              if arabic:
+                return get_str(ar, k)
+              return get_str(en, k)
+            err(e):
+              return n
+        return n
+      err(e):
+        return n
+
+fn get_str(xs: list<str>, i: u64) -> str
+  body:
+    match get(xs, i):
+      ok(s):
+        return s
+      err(e):
+        return ""
+
+# ---------------------------------------------------------------------------
+# The router
+
+# What a question is, in the order the rules try them:
+#   "code" (IRQ code to check), "foreign_code" (code in another language),
+#   "calc" (a plan to run), "fact" (asks the memory), "greeting", "unknown".
+pub fn route(question: str) -> str
+  body:
+    if contains(question, "```irq") or contains(question, "pub fn ") or starts_with(trim(question), "mod "):
+      return "code"
+    if contains(question, "```"):
+      return "foreign_code"
+    let n: str = normalize(question)
+    let all: list<Token> = tokens(n)
+    match plan(question):
+      some(p):
+        return "calc"
+      none:
+        pass
+    if greeting(all):
+      return "greeting"
+    return "fact"
+
+pub fn plan(question: str) -> opt<Plan>
+  body:
+    let n: str = normalize(question)
+    let all: list<Token> = tokens(n)
+    match calendar(n, all):
+      some(p):
+        return some(p)
+      none:
+        pass
+    match conversion(all, arabic(question)):
+      some(p):
+        return some(p)
+      none:
+        pass
+    return arithmetic(all)
+
+fn greeting(all: list<Token>) -> bool
+  body:
+    if len(all) > 6:
+      return false
+    return has_word(all, ["هلا", "هلو", "مرحبا", "السلام", "سلام", "شلونك", "شلونكم", "hi", "hello", "hey", "salam"])
+
+# Whether a question is written in Arabic letters.
+pub fn arabic(question: str) -> bool
+  body:
+    for c in split(question, ""):
+      if code_of(c) >= 1536 and code_of(c) <= 1791:
+        return true
+    return false
+
+fn code_of(c: str) -> u32
+  body:
+    match code_at(c, 0):
+      ok(n):
+        return n
+      err(e):
+        return 0
+
+# ---------------------------------------------------------------------------
+# The knowledge memory
+
+# Whether a fact's keywords ("عاصمه العراق|capital of iraq") name what the
+# question asks about. Both sides are normalized.
+pub fn matches(normalized_question: str, keywords: str) -> bool
+  body:
+    for k in split(keywords, "|"):
+      let key: str = trim(normalize(k))
+      if len(key) > 0 and contains(normalized_question, key):
+        return true
+    return false
+
+# How many independent origins a list of sources has: copies of one origin
+# (a site that reprints another) count once.
+pub fn independent(facts: list<Fact>) -> u64
+  body:
+    let mut seen: list<str> = []
+    for f in facts:
+      if not any(seen, s => s == f.origin):
+        seen = push(seen, f.origin)
+    return len(seen)
+
+# How sure the memory is of a claim, from its sources:
+#   "high": two independent origins, one graded 80 or more; or one primary
+#           source graded 90 or more (the original text: a law, a standard)
+#   "medium": one source graded 70 or more
+#   "low": otherwise
+pub fn confidence(facts: list<Fact>) -> str
+  body:
+    let mut best: i64 = 0
+    let mut primary: i64 = 0
+    for f in facts:
+      best = max(best, f.grade)
+      if f.original == 1:
+        primary = max(primary, f.grade)
+    if independent(facts) >= 2 and best >= 80:
+      return "high"
+    if primary >= 90:
+      return "high"
+    if best >= 70:
+      return "medium"
+    return "low"
+
+# ---------------------------------------------------------------------------
+# Notes the answer adds, by what the question touches
+
+# What a question touches that an answer must be careful with: "religion",
+# "health", "law", or "".
+pub fn sensitive(question: str) -> str
+  body:
+    let all: list<Token> = tokens(normalize(question))
+    if has_word(all, ["زكاه", "الزكاه", "خمس", "الخمس", "ميراث", "الميراث", "ورث", "الورث", "تركه", "التركه", "يجوز", "حلال", "حرام", "فتوي", "zakat", "khums", "inheritance", "halal", "haram", "fatwa"]):
+      return "religion"
+    if has_word(all, ["دواء", "جرعه", "علاج", "مرض", "اعراض", "تشخيص", "dose", "dosage", "medicine", "symptoms", "diagnosis"]):
+      return "health"
+    if has_word(all, ["محكمه", "قانون", "دعوي", "عقد", "محامي", "lawsuit", "lawyer", "court", "legal"]):
+      return "law"
+    return ""
+
+# The note under an answer that touches religion, health or law.
+pub fn caution(question: str) -> str
+  body:
+    let kind: str = sensitive(question)
+    let ar: bool = arabic(question)
+    if kind == "religion":
+      if ar:
+        return "الأحكام الشرعية (النصاب والحول والشروط والأنصبة) تختلف بين المراجع والمذاهب، وأنا ما أفتي: أحسب حسب القاعدة اللي تذكرها، فارجع لمرجع تقليدك قبل ما تعتمد الرقم."
+      return "Religious rules differ between authorities, and I do not issue rulings: I compute by the rule you give, so check with your authority before relying on the number."
+    if kind == "health":
+      if ar:
+        return "هذي معلومة عامة، مو تشخيص ولا وصفة: راجع طبيب أو صيدلاني."
+      return "This is general information, not a diagnosis or a prescription: see a doctor or pharmacist."
+    if kind == "law":
+      if ar:
+        return "هذي معلومة عامة، مو استشارة قانونية: راجع محامي."
+      return "This is general information, not legal advice: see a lawyer."
+    return ""
+
+# Where to turn when there is no answer to a question that touches religion,
+# health or law.
+pub fn referral(question: str) -> str
+  body:
+    let kind: str = sensitive(question)
+    let ar: bool = arabic(question)
+    if kind == "religion":
+      if ar:
+        return "بالأحكام الشرعية ارجع لمرجع تقليدك: أنا ما أفتي."
+      return "For religious rulings, ask your authority: I do not issue rulings."
+    if kind == "health":
+      if ar:
+        return "بالأدوية والجرعات والأعراض راجع طبيب أو صيدلاني."
+      return "For medicines, doses and symptoms, see a doctor or pharmacist."
+    if kind == "law":
+      if ar:
+        return "بالمسائل القانونية راجع محامي."
+      return "For legal questions, see a lawyer."
+    return ""
+
+test "Arabic digits, signs and spellings are read as one form"
+  body:
+    assert(normalize("كم ١٢٬٠٠٠ ÷ ٤؟") == "كم 12,000 / 4 ")
+    assert(normalize("الزكاة") == "الزكاه")
+    assert(normalize("أحمد") == "احمد")
+
+test "numbers keep their thousands and decimals"
+  body:
+    let ts: list<Token> = tokens("قسم 7,500,000 على 3.")
+    assert(len(ts) == 4)
+    assert(get_or(ts, 1).text == "7500000")
+    assert(get_or(ts, 2).kind == "wop")
+    assert(get_or(ts, 3).text == "3")
+    assert(get_or(tokens("2.5%"), 0).text == "2.5")
+    assert(get_or(tokens("2.5%"), 1).kind == "pct")
+
+test "a split of a whole amount is a proved share"
+  body:
+    match plan("قسّم ٧٬٥٠٠٬٠٠٠ على 3 أخوة بالتساوي"):
+      some(p):
+        assert(p.kind == "share")
+        assert(contains(p.program, "return amount / 3"))
+        assert(contains(p.program, "let amount: i64 = 7500000"))
+        assert(p.shown == "7,500,000 ÷ 3")
+      none:
+        assert(false)
+
+test "fractions and percentages of an amount"
+  body:
+    match plan("كم ربع العشر من 12,000,000"):
+      some(p):
+        assert(p.kind == "share")
+        assert(contains(p.program, "return amount / 40"))
+      none:
+        assert(false)
+    match plan("what is 15% of 200"):
+      some(p):
+        assert(p.kind == "share")
+        assert(contains(p.program, "let amount: i64 = 200 * 15"))
+      none:
+        assert(false)
+    match plan("كم 2.5 بالمية من 1000"):
+      some(p):
+        assert(p.kind == "dec")
+        assert(contains(p.program, "(1000.0 * 2.5 / 100.0)"))
+      none:
+        assert(false)
+
+test "an expression keeps its order and brackets"
+  body:
+    match plan("كم (5 + 3) × 2 - 1.5"):
+      some(p):
+        assert(p.kind == "dec")
+        assert(contains(p.program, "(5.0 + 3.0) * 2.0 - 1.5"))
+      none:
+        assert(false)
+    match plan("12 زائد 30 تقسيم 4"):
+      some(p):
+        assert(contains(p.program, "12.0 + 30.0 / 4.0"))
+      none:
+        assert(false)
+
+test "the chat page's suggestions are all answered"
+  body:
+    for q in ["كم زكاة 12,000,000 دينار إذا القاعدة ربع العشر؟", "قسّم 7,500,000 على 3 أخوة بالتساوي", "حوّل 5 كيلومتر إلى ميل", "What is the zakat on 12,000,000 dinars at a quarter of a tenth?", "Split 7,500,000 equally between 3 brothers", "Convert 5 km to miles"]:
+      match plan(q):
+        some(p):
+          assert(p.kind == "share" or p.kind == "convert")
+        none:
+          assert(false)
+    match plan("What is the zakat on 12,000,000 dinars at a quarter of a tenth?"):
+      some(p):
+        assert(contains(p.program, "return amount / 40"))
+      none:
+        assert(false)
+
+test "zakat asked with only an amount uses the common rule"
+  body:
+    match plan("كم زكاة ١٢٬٠٠٠٬٠٠٠ دينار؟"):
+      some(p):
+        assert(p.kind == "zakat")
+        assert(contains(p.program, "return amount / 40"))
+      none:
+        assert(false)
+
+test "numbers that are not a computation are left alone"
+  body:
+    assert(route("عندي 3 تفاحات و 2 برتقال") == "fact")
+    assert(route("شنو عاصمة العراق") == "fact")
+    assert(route("هلا شلونك") == "greeting")
+    assert(route("```python\nprint(1)\n```") == "foreign_code")
+    assert(route("mod m\n\npub fn f() -> i64\n  body:\n    return 1\n") == "code")
+
+test "units convert within one dimension"
+  body:
+    match plan("حول 5 كيلومتر الى ميل"):
+      some(p):
+        assert(p.kind == "convert")
+        assert(contains(p.program, "5.0 * 1000.0 / 1609.344"))
+        assert(p.unit == "ميل")
+      none:
+        assert(false)
+    match plan("convert 100 celsius to fahrenheit"):
+      some(p):
+        assert(contains(p.program, "((100.0 + 273.15) - 273.15) * 9.0 / 5.0 + 32.0"))
+      none:
+        assert(false)
+    match plan("حول 5 كيلو الى متر"):
+      some(p):
+        assert(false)
+      none:
+        assert(true)
+
+test "dates are read in two ways"
+  body:
+    let found: list<str> = dates("بين 2026-01-01 و 31/12/2026")
+    assert(len(found) == 2)
+    assert(get_str(found, 0) == "2026-01-01")
+    assert(get_str(found, 1) == "2026-12-31")
+    match plan("كم ساعة في 3 ايام"):
+      some(p):
+        assert(contains(p.program, "3.0 * 86400.0 / 3600.0"))
+      none:
+        assert(false)
+    match plan("كم يوم بين 2026-01-01 و 2026-03-01"):
+      some(p):
+        assert(p.kind == "days")
+      none:
+        assert(false)
+    match plan("شنو يوم 2027-03-15"):
+      some(p):
+        assert(p.kind == "weekday")
+      none:
+        assert(false)
+    assert(weekday_name("1", true) == "الإثنين")
+
+test "thousands are grouped for reading"
+  body:
+    assert(grouped("7500000") == "7,500,000")
+    assert(grouped("-1234.5") == "-1,234.5")
+    assert(grouped("999") == "999")
+
+test "copies of one origin count once"
+  body:
+    let a: Fact = Fact(topic: "c", keywords: "", claim: "x", claim_en: "x", source: "BIPM", reference: "", grade: 98, origin: "si", original: 1)
+    let b: Fact = Fact(topic: "c", keywords: "", claim: "x", claim_en: "x", source: "NIST", reference: "", grade: 95, origin: "si", original: 0)
+    let c: Fact = Fact(topic: "c", keywords: "", claim: "x", claim_en: "x", source: "Blog", reference: "", grade: 40, origin: "blog", original: 0)
+    assert(independent([a, b]) == 1)
+    assert(independent([a, b, c]) == 2)
+    assert(confidence([a]) == "high")
+    assert(confidence([c]) == "low")
+    assert(matches(normalize("شنو عاصمة العراق؟"), "عاصمة العراق|capital of iraq"))
+    assert(not matches(normalize("عاصمة مصر"), "عاصمة العراق|capital of iraq"))
+
+test "a question that touches religion, health or law gets a note"
+  body:
+    assert(len(caution("كم زكاة مليون")) > 0)
+    assert(len(caution("شنو جرعة البنادول")) > 0)
+    assert(caution("كم 5 زائد 3") == "")

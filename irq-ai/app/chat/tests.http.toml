@@ -49,7 +49,7 @@ request = { method = "POST", path = "/chat/conversations/1/messages", token = "{
 expect = { status = 400, body = { error = "EmptyMessage" } }
 
 [[case]]
-name = "the demo answer comes with a proof receipt"
+name = "a computation is answered without a model"
 request = { method = "POST", path = "/chat/conversations/1/messages", token = "{ada}", body = { text = "كم زكاة 12,000,000 دينار؟" } }
 expect = { status = 200, body = { question = { role = "user", content = "كم زكاة 12,000,000 دينار؟" }, answer = { role = "assistant" } } }
 

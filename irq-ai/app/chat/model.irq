@@ -39,22 +39,6 @@ pub struct Provider
   url: str
   model: str
 
-# What the site learned by checking and running the program of an answer.
-#   check:  "ok" or "error" (from the IRQ checker)
-#   run:    "ok", "err", "trap", "timeout", ... (from the sandbox)
-#   value:  what `answer()` returned, as text
-#   proved / unproved: contracts the solver proved, and those it could not
-#   verify:  "proved", "refuted", "unknown" or "no_contracts"
-pub struct Receipt
-  check: str
-  run: str
-  value: str
-  proved: u64
-  unproved: u64
-  verify: str
-  repaired: bool
-  source: str
-
 # The longest message a person may send, in characters.
 pub fn max_message() -> u64
   body:
@@ -167,54 +151,6 @@ pub fn count(text: str, part: str) -> u64
       return 0
     return len(pieces) - 1
 
-# The digit a character stands for: ASCII and Arabic-Indic (٠١٢...) digits.
-fn digit(c: str) -> opt<i64>
-  body:
-    let mut value: i64 = 0
-    for d in ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]:
-      if d == c:
-        return some(value)
-      value = value + 1
-    value = 0
-    for d in ["٠", "١", "٢", "٣", "٤", "٥", "٦", "٧", "٨", "٩"]:
-      if d == c:
-        return some(value)
-      value = value + 1
-    return none
-
-# The first whole number in a text, with "," and "٬" between thousands; none
-# when there is none or it is too long to be an amount.
-pub fn first_number(text: str) -> opt<i64>
-  body:
-    let mut value: i64 = 0
-    let mut digits: u64 = 0
-    let mut started: bool = false
-    for c in split(text, ""):
-      match digit(c):
-        some(d):
-          if digits >= 15:
-            return none
-          value = value * 10 + d
-          digits = digits + 1
-          started = true
-        none:
-          if started and c != "," and c != "٬":
-            return some(value)
-    if started:
-      return some(value)
-    return none
-
-# The demo answer when the server has no model key: a short note, and a
-# program that the site checks, runs and proves like a real answer's.
-pub fn demo_reply(question: str) -> str
-  body:
-    let amount: i64 = match first_number(question):
-      some(n): n
-      none: 12000000
-    let note: str = "هذا **وضع تجريبي**: ماكو مفتاح نموذج على السيرفر، فهذا الجواب مكتوب مسبقاً حتى تشوف شلون يشتغل إيصال الإثبات.\n\nمثال حساب: ربع العشر (2.5%) من " + to_str(amount) + " هو " + to_str(amount / 40) + ". هاي نسبة الزكاة المشهورة في النقدين، لكن شروطها (النصاب، الحول، نوع المال) تختلف بين المراجع والمذاهب، فارجع لمرجع تقليدك قبل ما تعتمد الرقم.\n\n"
-    let program: str = "```irq\nmod answer\n\npub fn quarter_tenth(amount: i64) -> i64\n  requires: amount >= 0 and amount <= 1000000000000000\n  ensures: result >= 0 and result <= amount\n  body:\n    return amount / 40\n\npub fn answer() -> str\n  body:\n    return to_str(quarter_tenth(" + to_str(amount) + "))\n```"
-    return note + program
-
 test "a message is trimmed and has 1 to 4000 characters"
   body:
     match message_text("  شلونك  "):
@@ -254,23 +190,6 @@ test "the program of an answer is the text of its irq block"
     assert(code_block("ماكو برنامج") == none)
     assert(code_block("```irq\n   \n```") == none)
     assert(code_block("```irq\nmod answer") == none)
-
-test "the first number, in Latin or Arabic-Indic digits, with thousands separators"
-  body:
-    assert(first_number("زكاة 12,000,000 دينار") == some(12000000))
-    assert(first_number("عندي ٢٥٠٠ دولار") == some(2500))
-    assert(first_number("ماكو رقم") == none)
-    assert(first_number("1234567890123456789") == none)
-
-test "the demo answer carries a program for its amount"
-  body:
-    let reply: str = demo_reply("زكاة 4000")
-    assert(contains(reply, "100"))
-    match code_block(reply):
-      some(code):
-        assert(contains(code, "quarter_tenth(4000)"))
-      none:
-        assert(false)
 
 test "counting a part of a text"
   body:

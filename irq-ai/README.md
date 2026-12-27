@@ -7,12 +7,28 @@ proves its contracts, then shows a **proof receipt** under the answer: the progr
 the checker said, the value it returned, and the contracts the solver proved.
 
 ```sh
-irq web test irq-ai          # IRQ tests and tests.http.toml (demo mode)
+irq web test irq-ai          # IRQ tests and tests.http.toml
 irq web dev irq-ai           # http://127.0.0.1:8095
 irq web build irq-ai irq-ai-bin
 ```
 
 ## How an answer is made
+
+**Mizan first** ([`app/mizan/`](app/mizan/model.irq), stage 0 of
+[the design](../docs/ai/mizan.md)): rules written in IRQ answer what they can read and
+verify, with no model and no provider.
+
+| A question that... | is answered by |
+| --- | --- |
+| computes (arithmetic, percentages, fractions, splits, zakat by the common rule) | an IRQ program the site checks, runs and proves; a split of a whole amount has a contract the solver proves for every input |
+| converts units (length, mass, time, volume, temperature) | an IRQ program in exact decimals |
+| asks about dates (days between, weekday) | an IRQ program |
+| is IRQ code | the checker (its first errors and machine fixes), the prover (refuted contracts with their counterexamples) and a run of `answer()` |
+| asks a fact in the memory | the `facts` and `sources` tables: each claim with its sources, a grade per source, and copies of one origin counted once |
+| anything else | an honest "I have no verified answer", never a guess |
+
+Questions about religion, health or law get a note saying where to turn. Only what
+Mizan does not handle goes to a model, and only if one is configured:
 
 1. The question is stored, and the last 20 messages go to the model with the
    [method](app/chat/model.irq) it answers by (`system_prompt`).
@@ -42,7 +58,7 @@ assistant follows, and each line of it is something the code does:
 
 | Variable | What it is |
 | --- | --- |
-| `IRQ_AI_KEY` | The model's key, a secret (`[secrets]`). **Set it on the server only**, never in a file of the repository. Without it the site answers in its demo mode. |
+| `IRQ_AI_KEY` | The model's key, a secret (`[secrets]`). **Set it on the server only**, never in a file of the repository. Without it, Mizan alone answers. |
 | `IRQ_AI_PROVIDER` | `deepseek` (the default), `gemini`, `openai`, `anthropic`, or `ollama` (a model on the same machine, at `127.0.0.1:11434`, which needs no key). |
 | `IRQ_AI_MODEL` | Another model of that provider than the default. |
 | `IRQ_BIN` | The `irq` program the sandbox runs, when it is not on `PATH`. `irq verify` needs `z3` on `PATH` to prove contracts; without it the receipt says so. |

@@ -4601,6 +4601,30 @@ fn irq_ai_body() {
         receipt["verify"] == "proved" || receipt["verify"] == "unavailable",
         "{receipt}"
     );
+    // A fact comes from the knowledge memory with its sources; a question the
+    // rules cannot answer is said so, not guessed.
+    let (status, reply) = send(
+        "POST",
+        "/chat/conversations/1/messages",
+        &token,
+        serde_json::json!({"text": "شنو عاصمة العراق؟"}),
+    );
+    assert_eq!(status, 200, "{reply}");
+    let content = reply["answer"]["content"].as_str().unwrap();
+    assert!(
+        content.contains("بغداد") && content.contains("المادة 124"),
+        "{content}"
+    );
+    let (status, reply) = send(
+        "POST",
+        "/chat/conversations/1/messages",
+        &token,
+        serde_json::json!({"text": "منو فاز بكأس العالم؟"}),
+    );
+    assert_eq!(status, 200, "{reply}");
+    let content = reply["answer"]["content"].as_str().unwrap();
+    assert!(content.contains("متحقق منه"), "{content}");
+    assert!(reply["answer"]["receipt"].is_null(), "{reply}");
     // Another account finds nothing there.
     let other = serde_json::json!({"email": "bob@example.com", "password": "correct horse"});
     send("POST", "/accounts", "", other.clone());

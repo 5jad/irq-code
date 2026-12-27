@@ -12,7 +12,18 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
   diagnostics), runs it in the sandbox and proves its contracts, and shows a proof receipt
   under the answer. Its method page follows verification (Quran 49:6), no word without
   knowledge (17:36) and the isnad; it computes religious dues by the rule given and
-  issues no rulings. Without a model key it answers in a demo mode.
+  issues no rulings.
+
+- **Mizan, stage 0: IRQ AI answers without a model** ([`irq-ai/app/mizan/`](irq-ai/app/mizan/model.irq),
+  [design](docs/ai/mizan.md)). Rules written in IRQ read arithmetic, percentages,
+  fractions and splits (in Arabic, Iraqi and English, with Arabic-Indic digits), unit
+  conversions and dates, and turn them into IRQ programs that the site checks, runs and
+  proves; a split of a whole amount carries a contract the solver proves for every input.
+  IRQ code sent as a question is checked (first errors, machine fixes), proved
+  (counterexamples of refuted contracts) and run. Facts come from a knowledge memory in
+  the database with their sources, a grade per source, and copies of one origin counted
+  once. What the rules cannot answer is said plainly, never guessed; a model, if one is
+  configured, gets only those questions. This replaces the demo mode.
 
 - **irq-web: headers and longer calls for other services.** `http_get_with(http, url,
   headers)` and `http_post_with(http, url, json, headers)` send a `map<str, str>` of

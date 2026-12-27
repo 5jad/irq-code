@@ -1,0 +1,505 @@
+# Mizan owns the `sources` and `facts` tables
+# (db/migrations/0003_mizan_create.sql): the knowledge memory.
+
+# What the sandbox prints for a run, in every shape it has.
+struct RunOutput
+  status: str
+  value: opt<str>
+  error: opt<str>
+  message: opt<str>
+  trap: opt<str>
+  stdout: opt<str>
+  stderr: opt<str>
+
+# Answers what the rules can: a computation (run and proved as an IRQ
+# program), IRQ code (checked, proved and run), a fact from the memory with its
+# sources, or a greeting. Anything else is not handled, with an honest reply
+# saying what the site can do instead.
+pub fn respond(db: Db, sandbox: Sandbox, question: str) -> Answer | err(DbError)
+  reads: db
+  body:
+    let ar: bool = arabic(question)
+    let kind: str = route(question)
+    if kind == "code":
+      return ok(check_code(sandbox, question, ar))
+    if kind == "foreign_code":
+      if ar:
+        return ok(Answer(handled: true, reply: "هسه أفحص وأشغّل كود **IRQ** بس: كل كود يمر بمدقق اللغة، وعقوده تنثبت، ويشتغل بعزل كامل. اكتب الكود بلغة IRQ داخل كتلة ```irq وأفحصه إلك.", receipt: none))
+      return ok(Answer(handled: true, reply: "For now I check and run **IRQ** code only: every program goes through the IRQ checker, its contracts are proved and it runs isolated. Put IRQ code in an ```irq block and I will check it.", receipt: none))
+    match plan(question):
+      some(p):
+        return ok(compute(sandbox, question, p, ar))
+      none:
+        pass
+    if kind == "greeting":
+      return ok(Answer(handled: true, reply: greeting_reply(ar), receipt: none))
+    let found: list<Fact> = try facts_for(db, normalize(question))
+    if len(found) > 0:
+      return ok(Answer(handled: true, reply: fact_reply(found, ar), receipt: none))
+    return ok(Answer(handled: false, reply: unknown_reply(question, ar), receipt: none))
+
+fn facts_for(db: Db, normalized: str) -> list<Fact> | err(DbError)
+  reads: db
+  body:
+    let all: list<Fact> = try query(db, "SELECT f.topic, f.keywords, f.claim, f.claim_en, s.name AS source, s.reference, s.grade, f.origin, s.original FROM facts f JOIN sources s ON s.id = f.source ORDER BY f.id", [])
+    let mut topic: str = ""
+    for f in all:
+      if topic == "" and matches(normalized, f.keywords):
+        topic = f.topic
+    return ok(filter(all, f => f.topic == topic))
+
+# Runs a plan's program and writes the answer from what it returned.
+fn compute(sandbox: Sandbox, question: str, p: Plan, ar: bool) -> Answer
+  body:
+    let checked: str = sandbox_check(sandbox, p.program)
+    let r: Receipt = receipt(sandbox, p.program, checked, false)
+    let note: str = caution(question)
+    let shown: str = encode_json(r)
+    if r.check != "ok" or r.run != "ok" or r.value == "InvalidTime":
+      if ar:
+        return Answer(handled: true, reply: "ما كدرت أحسبها: " + failure(r, ar), receipt: some(shown))
+      return Answer(handled: true, reply: "I could not compute it: " + failure(r, ar), receipt: some(shown))
+    let mut text: str = result_text(p, r.value, ar)
+    if p.divides and decimals(r.value) == 6:
+      if ar:
+        text = text + " (مقرّبة لست مراتب عشرية)"
+      else:
+        text = text + " (rounded to six decimal places)"
+    let mut proof: str = ""
+    if ar:
+      proof = "حسبه برنامج بلغة IRQ: انفحص واشتغل"
+      if r.verify == "proved":
+        proof = proof + "، وعقده مثبت لكل المدخلات"
+      proof = proof + ". التفاصيل بالإيصال."
+    else:
+      proof = "An IRQ program computed it: checked and run"
+      if r.verify == "proved":
+        proof = proof + ", with its contract proved for every input"
+      proof = proof + ". The details are in the receipt."
+    let mut reply: str = text + "\n\n" + proof
+    if len(note) > 0:
+      reply = reply + "\n\n" + note
+    return Answer(handled: true, reply: reply, receipt: some(shown))
+
+fn decimals(value: str) -> u64
+  body:
+    let parts: list<str> = split(value, ".")
+    if len(parts) == 2:
+      match get(parts, 1):
+        ok(d):
+          return len(d)
+        err(e):
+          return 0
+    return 0
+
+fn failure(r: Receipt, ar: bool) -> str
+  body:
+    if r.value == "Overflow" or r.value == "InvalidTime" or r.value == "DivisionByZero":
+      if ar:
+        if r.value == "Overflow":
+          return "الرقم أكبر من الحد اللي أحسب بيه بدقة."
+        if r.value == "DivisionByZero":
+          return "بيها قسمة على صفر."
+        return "التاريخ مو صحيح."
+      if r.value == "Overflow":
+        return "the number is larger than I compute exactly."
+      if r.value == "DivisionByZero":
+        return "it divides by zero."
+      return "the date is not valid."
+    if ar:
+      return "البرنامج ما اشتغل (" + r.run + ")."
+    return "the program did not run (" + r.run + ")."
+
+fn result_text(p: Plan, value: str, ar: bool) -> str
+  body:
+    let v: str = grouped(value)
+    if p.kind == "zakat":
+      if ar:
+        return "إذا القاعدة عند مرجعك **ربع العشر (2.5%)**، فالزكاة **" + v + "**.\n\nالحساب: " + p.shown + " = " + v
+      return "If your authority's rule is **one fortieth (2.5%)**, the zakat is **" + v + "**.\n\nThe computation: " + p.shown + " = " + v
+    if p.kind == "convert":
+      return "**" + v + " " + p.unit + "**\n\n" + p.shown + " = " + v + " " + p.unit
+    if p.kind == "days":
+      if ar:
+        return "**" + v + " يوم** (" + p.shown + ")"
+      return "**" + v + " days** (" + p.shown + ")"
+    if p.kind == "weekday":
+      if ar:
+        return p.shown + " يصادف يوم **" + weekday_name(value, true) + "**."
+      return p.shown + " is a **" + weekday_name(value, false) + "**."
+    let mut unit: str = ""
+    if p.unit == "%":
+      unit = "%"
+    if ar:
+      return "**" + v + unit + "**\n\nالحساب: " + p.shown + " = " + v + unit
+    return "**" + v + unit + "**\n\nThe computation: " + p.shown + " = " + v + unit
+
+# ---------------------------------------------------------------------------
+# IRQ code
+
+# The IRQ code of a message: its ```irq block, or the whole message.
+fn source_of(message: str) -> str
+  body:
+    match index_of(message, "```irq"):
+      some(at):
+        match slice(message, at + 6, len(message)):
+          ok(rest):
+            match index_of(rest, "```"):
+              some(end):
+                match slice(rest, 0, end):
+                  ok(code):
+                    return trim(code) + "\n"
+                  err(e):
+                    return trim(rest) + "\n"
+              none:
+                return trim(rest) + "\n"
+          err(e):
+            return trim(message) + "\n"
+      none:
+        return trim(message) + "\n"
+
+# Checks IRQ code, proves its contracts and, when it has `answer()`, runs it.
+fn check_code(sandbox: Sandbox, message: str, ar: bool) -> Answer
+  body:
+    let source: str = source_of(message)
+    let checked: str = sandbox_check(sandbox, source)
+    if not passed(checked):
+      let found: list<str> = messages(checked)
+      let fixes: u64 = count(checked, "\"fixes\":[{")
+      let mut reply: str = ""
+      if ar:
+        reply = "الكود **ما نجح بالفحص**."
+        if len(found) > 0:
+          reply = reply + " أول الأخطاء:\n"
+          for m in found:
+            reply = reply + "\n- " + m
+        if fixes > 0:
+          reply = reply + "\n\nمدقق IRQ عنده تصحيح تلقائي لـ " + to_str(fixes) + " منها (`irq fix`)."
+      else:
+        reply = "The code **does not check**."
+        if len(found) > 0:
+          reply = reply + " The first errors:\n"
+          for m in found:
+            reply = reply + "\n- " + m
+        if fixes > 0:
+          reply = reply + "\n\nThe IRQ checker has a machine fix for " + to_str(fixes) + " of them (`irq fix`)."
+      return Answer(handled: true, reply: reply, receipt: none)
+    let verified: str = sandbox_verify(sandbox, source)
+    let proved: u64 = count(verified, "\"verdict\":\"proven\"")
+    let refuted: u64 = count(verified, "\"verdict\":\"refuted\"")
+    let unknown: u64 = count(verified, "\"verdict\":\"unknown\"")
+    let solver: bool = not contains(verified, "\"solver\":false")
+    let mut reply: str = ""
+    if ar:
+      reply = "الكود **نجح بالفحص**: الأنواع والأخطاء والصلاحيات كلها سليمة."
+      if not solver:
+        reply = reply + "\n\nمحلّل الإثبات (z3) مو موجود على السيرفر، فالعقود ما انفحصت."
+      else if refuted > 0:
+        reply = reply + "\n\n**" + to_str(refuted) + " عقد منقوض**: z3 لكى مدخلات تكسره، وتأكد منها بالتشغيل:\n\n```\n" + counterexamples(verified) + "\n```"
+      else if proved > 0:
+        reply = reply + "\n\n" + to_str(proved) + " دالة عقودها **مثبتة لكل المدخلات**"
+        if unknown > 0:
+          reply = reply + "، و" + to_str(unknown) + " ما انحسمت"
+        reply = reply + "."
+      else if unknown > 0:
+        reply = reply + "\n\nالعقود ما انحسمت (" + to_str(unknown) + ")."
+    else:
+      reply = "The code **checks**: its types, errors and permissions are sound."
+      if not solver:
+        reply = reply + "\n\nThe prover (z3) is not installed on the server, so the contracts were not checked."
+      else if refuted > 0:
+        reply = reply + "\n\n**" + to_str(refuted) + " contract refuted**: z3 found inputs that break it, confirmed by running them:\n\n```\n" + counterexamples(verified) + "\n```"
+      else if proved > 0:
+        reply = reply + "\n\n" + to_str(proved) + " functions have their contracts **proved for every input**"
+        if unknown > 0:
+          reply = reply + ", and " + to_str(unknown) + " undecided"
+        reply = reply + "."
+      else if unknown > 0:
+        reply = reply + "\n\nThe contracts are undecided (" + to_str(unknown) + ")."
+    if contains(source, "pub fn answer() -> "):
+      let r: Receipt = receipt(sandbox, source, checked, false)
+      if r.run == "ok":
+        if ar:
+          reply = reply + "\n\nنتيجة `answer()`: **" + r.value + "**"
+        else:
+          reply = reply + "\n\n`answer()` returned **" + r.value + "**"
+      return Answer(handled: true, reply: reply, receipt: some(encode_json(r)))
+    return Answer(handled: true, reply: reply, receipt: none)
+
+# The first three distinct diagnostic messages in what the checker printed.
+fn messages(checked: str) -> list<str>
+  body:
+    let mut out: list<str> = []
+    let mut first: bool = true
+    for piece in split(checked, "\"message\":\"") :
+      if first:
+        first = false
+      else:
+        let m: str = until_quote(piece)
+        if m != "here" and len(m) > 0 and not any(out, x => x == m) and len(out) < 3:
+          out = push(out, m)
+    return out
+
+fn until_quote(text: str) -> str
+  body:
+    let mut out: str = ""
+    let mut escaped: bool = false
+    for c in split(text, ""):
+      if escaped:
+        if c == "n":
+          out = out + " "
+        else:
+          out = out + c
+        escaped = false
+      else if c == "\\":
+        escaped = true
+      else if c == "\"":
+        return out
+      else:
+        out = out + c
+    return out
+
+fn counterexamples(verified: str) -> str
+  body:
+    let mut out: list<str> = []
+    let mut first: bool = true
+    for piece in split(verified, "\"function\":\"") :
+      if first:
+        first = false
+      else if contains(piece, "\"verdict\":\"refuted\""):
+        let name: str = until_quote(piece)
+        match index_of(piece, "\"counterexample\":"):
+          some(at):
+            match slice(piece, at + 17, len(piece)):
+              ok(rest):
+                match index_of(rest, "}"):
+                  some(end):
+                    match slice(rest, 0, end + 1):
+                      ok(c):
+                        out = push(out, name + ": " + c)
+                      err(e):
+                        out = push(out, name)
+                  none:
+                    out = push(out, name)
+              err(e):
+                out = push(out, name)
+          none:
+            out = push(out, name)
+    return join(out, "\n")
+
+# ---------------------------------------------------------------------------
+# Facts, greetings and what the rules cannot answer
+
+fn fact_reply(found: list<Fact>, ar: bool) -> str
+  body:
+    let mut claims: list<str> = []
+    for f in found:
+      if not any(claims, c => c == f.claim):
+        claims = push(claims, f.claim)
+    let mut reply: str = ""
+    if len(claims) > 1:
+      if ar:
+        reply = "المصادر **مختلفة** بهذا، وما أرجّح بلا دليل:\n"
+      else:
+        reply = "The sources **disagree** on this, and I do not pick one without evidence:\n"
+      for c in claims:
+        let backing: list<Fact> = filter(found, f => f.claim == c)
+        reply = reply + "\n- " + claim_of(backing, ar) + " (" + names(backing) + ")"
+      return reply
+    reply = "**" + claim_of(found, ar) + "**\n\n"
+    if ar:
+      reply = reply + "المصادر:\n"
+    else:
+      reply = reply + "Sources:\n"
+    for f in found:
+      reply = reply + "\n- " + f.source + ": " + f.reference
+      if f.original == 1:
+        if ar:
+          reply = reply + " (النص الأصلي)"
+        else:
+          reply = reply + " (the original text)"
+    let origins: u64 = independent(found)
+    let level: str = confidence(found)
+    if ar:
+      reply = reply + "\n\nالثقة: **" + level_name(level, true) + "**، من " + origins_name(origins)
+      if len(found) > origins:
+        reply = reply + " (بعض المصادر تنقل من نفس الأصل، فانحسبت مرة وحدة)"
+      reply = reply + "."
+    else:
+      reply = reply + "\n\nConfidence: **" + level_name(level, false) + "**, from " + to_str(origins) + " independent origin"
+      if origins != 1:
+        reply = reply + "s"
+      if len(found) > origins:
+        reply = reply + " (some sources copy the same origin, so it counts once)"
+      reply = reply + "."
+    return reply
+
+fn origins_name(n: u64) -> str
+  body:
+    if n == 1:
+      return "أصل واحد"
+    if n == 2:
+      return "أصلين مستقلين"
+    return to_str(n) + " أصول مستقلة"
+
+fn claim_of(found: list<Fact>, ar: bool) -> str
+  body:
+    match get(found, 0):
+      ok(f):
+        if ar:
+          return f.claim
+        return f.claim_en
+      err(e):
+        return ""
+
+fn names(found: list<Fact>) -> str
+  body:
+    return join(map(found, f => f.source), "، ")
+
+fn level_name(level: str, ar: bool) -> str
+  body:
+    if ar:
+      if level == "high":
+        return "عالية"
+      if level == "medium":
+        return "متوسطة"
+      return "ضعيفة"
+    return level
+
+fn greeting_reply(ar: bool) -> str
+  body:
+    if ar:
+      return "هلا بيك! أنا IRQ AI. أي جواب أعطيه يا أتحقق منه، يا أكلك بصراحة إني ما أعرف.\n\nهسه أكدر:\n\n- **أحسب**: نسب، كسور، تقسيم، عمليات، وزكاة حسب القاعدة. كل حساب يسويه برنامج بلغة IRQ ينفحص ويشتغل وينثبت.\n- **أحوّل الوحدات**: طول، وزن، وقت، حجم، حرارة.\n- **أحسب التواريخ**: كم يوم بين تاريخين، وأي يوم يصادف تاريخ.\n- **أفحص كود IRQ**: الأخطاء وتصحيحها، وإثبات العقود، والتشغيل.\n- **أجاوب عن حقائق** من ذاكرتي، ويّا مصادرها ودرجة الثقة بيها."
+    return "Hello! I am IRQ AI. Every answer I give is either verified, or I tell you plainly that I do not know.\n\nRight now I can:\n\n- **Compute**: percentages, fractions, splits and arithmetic. An IRQ program does each computation, checked, run and proved.\n- **Convert units**: length, mass, time, volume, temperature.\n- **Work with dates**: days between two dates, and the weekday of a date.\n- **Check IRQ code**: errors and their fixes, proved contracts, and a run.\n- **Answer facts** from my memory, with their sources and how sure they are."
+
+fn unknown_reply(question: str, ar: bool) -> str
+  body:
+    let note: str = referral(question)
+    let mut reply: str = ""
+    if ar:
+      reply = "ما عندي جواب **متحقق منه** لهذا السؤال، وما أخمّن.\n\nهسه أكدر أحسب (نسب، كسور، تقسيم، عمليات)، أحوّل وحدات، أحسب تواريخ، أفحص كود IRQ وأثبت عقوده، وأجاوب عن الحقائق اللي بذاكرتي ويّا مصادرها. باقي الأسئلة العامة تجي ويّا النموذج اللغوي بالمرحلة الجاية."
+    else:
+      reply = "I have no **verified** answer to this, and I do not guess.\n\nRight now I can compute (percentages, fractions, splits, arithmetic), convert units, work with dates, check IRQ code and prove its contracts, and answer the facts in my memory with their sources. Other general questions come with the language model in the next stage."
+    if len(note) > 0:
+      reply = reply + "\n\n" + note
+    return reply
+
+# ---------------------------------------------------------------------------
+# Receipts
+
+pub fn passed(checked: str) -> bool
+  body:
+    return starts_with(checked, "{\"status\":\"ok\"")
+
+fn count(text: str, part: str) -> u64
+  body:
+    let pieces: list<str> = split(text, part)
+    if len(pieces) == 0:
+      return 0
+    return len(pieces) - 1
+
+fn after(text: str, marker: str) -> str
+  body:
+    match index_of(text, marker):
+      some(at):
+        match slice(text, at + len(marker), len(text)):
+          ok(rest):
+            return rest
+          err(e):
+            return ""
+      none:
+        return ""
+
+fn before(text: str, marker: str) -> str
+  body:
+    match index_of(text, marker):
+      some(at):
+        match slice(text, 0, at):
+          ok(head):
+            return head
+          err(e):
+            return text
+      none:
+        return text
+
+fn run_output(text: str) -> RunOutput | err(InvalidData)
+  body:
+    return ok(try decode_json(text))
+
+# Checks, runs and proves a program, as the receipt under an answer shows it.
+pub fn receipt(sandbox: Sandbox, source: str, checked: str, repaired: bool) -> Receipt
+  body:
+    if not passed(checked):
+      return Receipt(check: "error", run: "skipped", value: "", proved: 0, unproved: 0, verify: "skipped", repaired: repaired, source: source)
+    let ran: str = sandbox_run(sandbox, source, "answer", [])
+    let mut run: str = "error"
+    let mut value: str = ""
+    match run_output(ran):
+      ok(out):
+        run = out.status
+        match out.value:
+          some(v):
+            value = v
+          none:
+            match out.error:
+              some(name):
+                value = name
+              none:
+                match out.trap:
+                  some(name):
+                    value = name
+                  none:
+                    pass
+      err(e):
+        if starts_with(ran, "{\"status\":\"ok\",\"value\":"):
+          run = "ok"
+          value = trim(before(after(ran, "\"value\":"), ",\"stdout\":"))
+    let verified: str = sandbox_verify(sandbox, source)
+    let proved: u64 = count(verified, "\"verdict\":\"proven\"")
+    let unknown: u64 = count(verified, "\"verdict\":\"unknown\"") + count(verified, "\"verdict\":\"refuted\"")
+    let none_to_prove: u64 = count(verified, "\"obligations\":0,")
+    let mut unproved: u64 = 0
+    if unknown > none_to_prove:
+      unproved = unknown - none_to_prove
+    let mut verdict: str = "unknown"
+    if starts_with(verified, "{\"status\":\"refuted\""):
+      verdict = "refuted"
+    else if contains(verified, "\"solver\":false"):
+      verdict = "unavailable"
+    else if proved > 0 and unproved == 0:
+      verdict = "proved"
+    else if proved == 0 and unproved == 0:
+      verdict = "no_contracts"
+    return Receipt(check: "ok", run: run, value: value, proved: proved, unproved: unproved, verify: verdict, repaired: repaired, source: source)
+
+test "the memory answers with its sources, counting copies once"
+  db: fresh
+  body:
+    match facts_for(db, normalize("شنو عاصمة العراق؟")):
+      ok(found):
+        assert(len(found) == 2)
+        assert(independent(found) == 2)
+        let reply: str = fact_reply(found, true)
+        assert(contains(reply, "بغداد"))
+        assert(contains(reply, "المادة 124"))
+        assert(contains(reply, "عالية"))
+      err(e):
+        assert(false)
+    match facts_for(db, normalize("what is the speed of light")):
+      ok(found):
+        assert(len(found) == 2)
+        assert(independent(found) == 1)
+        assert(contains(fact_reply(found, false), "counts once"))
+      err(e):
+        assert(false)
+    match facts_for(db, normalize("منو فاز بكأس العالم")):
+      ok(found):
+        assert(len(found) == 0)
+      err(e):
+        assert(false)
+
+test "a checker's messages are read from its JSON"
+  body:
+    let found: list<str> = messages("{\"status\":\"error\",\"diagnostics\":[{\"code\":\"E1\",\"message\":\"unknown name `x`\",\"labels\":[{\"message\":\"here\"}]},{\"message\":\"a \\\"b\\\"\"}]}")
+    assert(len(found) == 2)
+    assert(join(found, "|") == "unknown name `x`|a \"b\"")
