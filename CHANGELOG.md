@@ -12,6 +12,14 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
   random model it gives the same tokens as an independent NumPy reference
   (`crates/irq-cli/tests/engine.rs`). Compiled, a 15M-parameter model writes about ten
   tokens a second on one core.
+- **The narrator and the balance** ([`irq-ai/engine/memory.irq`](irq-ai/engine/memory.irq),
+  study in [`docs/ai/mizan-small.md`](docs/ai/mizan-small.md)). An exact memory of the
+  training text beside the small model, mixed by a small learned gate that weighs the
+  matched context's length, how many times it was seen, how decisive it is and how sure
+  the model is. On held-out Arabic it lowers the small model's perplexity by 24% (6.05 to 4.60), below a
+  regular model 3.5 times larger trained for the same time (7.06), and
+  every copied span is traced to its paragraph and counted across independent paragraphs.
+  The match length also tells when the model is likely wrong.
 - **Training in IRQ** ([`irq-ai/engine/train.irq`](irq-ai/engine/train.irq)). It learns a
   byte-pair vocabulary from text (`learn_vocab`), turns text into tokens
   (`encode_corpus`), and trains the same model the engine runs (`fit`): backpropagation

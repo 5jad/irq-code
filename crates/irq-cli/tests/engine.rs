@@ -211,6 +211,51 @@ fn a_model_trained_in_irq_learns_arabic_and_runs_in_the_engine() {
         story["value"].as_str().unwrap().starts_with("ذهب"),
         "{story}"
     );
+    // The narrator's memory beside the model: on held-out text the gated mix
+    // predicts better than the model alone, and what is copied is traced.
+    let orders = "[1,2,3,4,6,8]";
+    let report = run_project(
+        &dir,
+        &[
+            "memory",
+            "evaluate",
+            d,
+            "model.bin",
+            "tokens.bin",
+            orders,
+            "false",
+            "4000",
+        ],
+    );
+    assert_eq!(report["status"], "ok", "{report}");
+    let value = &report["value"];
+    let model = value["model"].as_f64().unwrap();
+    let gated = value["gated"].as_f64().unwrap();
+    assert!(gated < model, "{report}");
+    let gate = value["gate"].to_string();
+    let spoken = run_project(
+        &dir,
+        &[
+            "memory",
+            "speak",
+            d,
+            "model.bin",
+            "vocab.bin",
+            "tokens.bin",
+            "ذهب الولد",
+            "16",
+            "0.0",
+            "1",
+            orders,
+            &gate,
+            "false",
+            "4",
+        ],
+    );
+    assert_eq!(spoken["status"], "ok", "{spoken}");
+    let sources = spoken["value"]["sources"].as_array().unwrap();
+    assert!(!sources.is_empty(), "{spoken}");
+    assert!(sources[0].as_str().unwrap().contains("الفقرة"), "{spoken}");
     std::fs::remove_dir_all(&dir).ok();
 }
 

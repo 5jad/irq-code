@@ -1,0 +1,698 @@
+mod memory
+use llm
+
+# The narrator: an exact memory of the training text beside the small model.
+#
+# The model learns the language; the memory keeps the text, word for word.
+# For the next token, the memory finds the longest recent context (up to 16
+# tokens) that occurs in the text and counts what followed it there. The two
+# are mixed with a weight learned per context length: the longer the match,
+# the more the memory is trusted. When the memory's words are copied, each
+# copied span is traced to the paragraph it came from: an isnad by
+# construction, not added afterwards.
+#
+# A continuation can be counted two ways: every occurrence (as n-gram models
+# do), or once per paragraph that has it ("independent"): a phrase repeated
+# in one article is one source; a phrase found in a hundred articles is
+# mutawatir. `evaluate` measures both.
+#
+# Contexts are hashed to 40 bits; a table holds hash × 2048 + next token,
+# sorted, so a count is two binary searches.
+
+pub struct Memory
+  orders: list<u64>
+  keys: list<i64>
+  starts: list<u64>
+
+fn fv(xs: list<f64>, i: u64) -> f64
+  body:
+    match get(xs, i):
+      ok(v):
+        return v
+      err(e):
+        return 0.0
+
+fn iv(xs: list<i64>, i: u64) -> i64
+  body:
+    match get(xs, i):
+      ok(v):
+        return v
+      err(e):
+        return 0
+
+fn uv(xs: list<u64>, i: u64) -> u64
+  body:
+    match get(xs, i):
+      ok(v):
+        return v
+      err(e):
+        return 0
+
+fn signed(n: u64) -> i64
+  body:
+    match to_i64(n):
+      ok(v):
+        return v
+      err(e):
+        return 0
+
+fn unsigned(n: i64) -> u64
+  body:
+    match to_u64(n):
+      ok(v):
+        return v
+      err(e):
+        return 0
+
+fn modulus() -> i64
+  body:
+    return 1099511627689
+
+# The hash of the n tokens of xs ending at `end`.
+fn context_hash(xs: list<i64>, end: u64, n: u64) -> i64
+  body:
+    let mut h: i64 = 0
+    let mut j: u64 = end + 1 - n
+    while j <= end:
+      h = (h * 1031 + iv(xs, j) + 1) % modulus()
+      j = j + 1
+    return h
+
+# The memory of tokens[0..upto], for each context length in `orders`.
+pub fn build(all: list<i64>, upto: u64, orders: list<u64>, independent: bool) -> Memory
+  body:
+    let mut keys: list<i64> = []
+    let mut starts: list<u64> = []
+    for n in orders:
+      starts = push(starts, len(keys))
+      let mut table: list<i64> = []
+      let mut seen: map<i64, bool> = {}
+      let mut i: u64 = n - 1
+      while i + 1 < upto:
+        if iv(all, i) == 1:
+          seen = {}
+        let key: i64 = context_hash(all, i, n) * 2048 + iv(all, i + 1)
+        if not independent:
+          table = push(table, key)
+        else if not has(seen, key):
+          seen = put(seen, key, true)
+          table = push(table, key)
+        i = i + 1
+      for k in sort(table):
+        keys = push(keys, k)
+    starts = push(starts, len(keys))
+    return Memory(orders: orders, keys: keys, starts: starts)
+
+# The first place in xs[from..to] (sorted) not below v.
+fn bound(xs: list<i64>, from: u64, to: u64, v: i64) -> u64
+  body:
+    let mut lo: u64 = from
+    let mut hi: u64 = to
+    while lo < hi:
+      let mid: u64 = lo + (hi - lo) / 2
+      if iv(xs, mid) < v:
+        lo = mid + 1
+      else:
+        hi = mid
+    return lo
+
+# What the memory knows about the token after xs[end], using at most `room`
+# tokens of context: the longest order that matched (1-based, 0 for none),
+# how often `target` followed it, and how often anything did.
+pub struct Hit
+  order: u64
+  count: i64
+  total: i64
+  from: u64
+  to: u64
+
+pub fn recall(m: Memory, xs: list<i64>, end: u64, room: u64, target: i64) -> Hit
+  body:
+    let mut k: u64 = len(m.orders)
+    while k > 0:
+      k = k - 1
+      let n: u64 = uv(m.orders, k)
+      if n <= room:
+        let base: i64 = context_hash(xs, end, n) * 2048
+        let s: u64 = uv(m.starts, k)
+        let e: u64 = uv(m.starts, k + 1)
+        let lo: u64 = bound(m.keys, s, e, base)
+        let hi: u64 = bound(m.keys, lo, e, base + 2048)
+        if hi > lo:
+          let a: u64 = bound(m.keys, lo, hi, base + target)
+          let b: u64 = bound(m.keys, a, hi, base + target + 1)
+          return Hit(order: k + 1, count: signed(b - a), total: signed(hi - lo), from: lo, to: hi)
+    return Hit(order: 0, count: 0, total: 0, from: 0, to: 0)
+
+# The memory's distribution of the next token over the vocabulary, from the
+# table range of a hit.
+fn distribution(m: Memory, hit: Hit, vocab: u64) -> list<f64>
+  body:
+    let mut out: list<f64> = []
+    let mut v: u64 = 0
+    while v < vocab:
+      out = push(out, 0.0)
+      v = v + 1
+    if hit.total == 0:
+      return out
+    let mut i: u64 = hit.from
+    while i < hit.to:
+      let next: i64 = iv(m.keys, i) % 2048
+      let at: u64 = unsigned(next)
+      let j: u64 = bound(m.keys, i, hit.to, iv(m.keys, i) + 1)
+      match set(out, at, to_f64(j - i) / to_f64(hit.total)):
+        ok(o):
+          out = o
+        err(e):
+          pass
+      i = j
+    return out
+
+# The share of the most frequent continuation in a hit's range: how decisive
+# the memory is.
+fn peak(m: Memory, hit: Hit) -> f64
+  body:
+    if hit.total == 0:
+      return 0.0
+    let mut top: u64 = 0
+    let mut i: u64 = hit.from
+    while i < hit.to:
+      let j: u64 = bound(m.keys, i, hit.to, iv(m.keys, i) + 1)
+      top = max(top, j - i)
+      i = j
+    return to_f64(top) / to_f64(hit.total)
+
+# ---------------------------------------------------------------------------
+# The balance (الميزان): a gate that weighs the narrator against the model
+#
+# λ = σ(w · f), with f: one flag per order (which context length matched),
+# ln(1 + narrations), how decisive the memory is (its top share), and how
+# sure the model is (its top probability). The next token's probability is
+# λ × memory + (1 − λ) × model. w is learned on held-out text by gradient
+# descent on the loss of that mixture.
+
+fn sigmoid(z: f64) -> f64
+  body:
+    if z >= 0.0:
+      return 1.0 / (1.0 + exp(0.0 - z))
+    let e: f64 = exp(z)
+    return e / (1.0 + e)
+
+# The features of one prediction.
+pub fn features(orders: u64, order: u64, total: i64, decisive: f64, sure: f64) -> list<f64>
+  body:
+    let mut f: list<f64> = []
+    let mut k: u64 = 0
+    while k <= orders:
+      if k == order:
+        f = push(f, 1.0)
+      else:
+        f = push(f, 0.0)
+      k = k + 1
+    let narrations: f64 = match ln(1.0 + to_f64(total)):
+      ok(v): v
+      err(e): 0.0
+    f = push(f, narrations)
+    f = push(f, decisive)
+    f = push(f, sure)
+    return f
+
+fn dot(w: list<f64>, f: list<f64>) -> f64
+  body:
+    let mut s: f64 = 0.0
+    let mut i: u64 = 0
+    while i < len(f):
+      s = s + fv(w, i) * fv(f, i)
+      i = i + 1
+    return s
+
+pub fn gate(w: list<f64>, f: list<f64>) -> f64
+  body:
+    if fv(f, 0) == 1.0:
+      return 0.0
+    return sigmoid(dot(w, f))
+
+# Learns the gate's weights on records [0, upto): `feats` holds each
+# record's features, `width` per record.
+fn fit_gate(feats: list<f64>, width: u64, pm: list<f64>, pn: list<f64>, upto: u64) -> list<f64>
+  body:
+    let mut w: list<f64> = []
+    let mut k: u64 = 0
+    while k < width:
+      w = push(w, 0.0)
+      k = k + 1
+    let mut m: list<f64> = w
+    let mut v: list<f64> = w
+    let mut round: u64 = 0
+    while round < 400:
+      let mut g: list<f64> = []
+      let mut z: u64 = 0
+      while z < width:
+        g = push(g, 0.0)
+        z = z + 1
+      let mut i: u64 = 0
+      while i < upto:
+        let mut f: list<f64> = []
+        let mut j: u64 = 0
+        while j < width:
+          f = push(f, fv(feats, i * width + j))
+          j = j + 1
+        if fv(f, 0) != 1.0:
+          let lam: f64 = sigmoid(dot(w, f))
+          let a: f64 = fv(pm, i)
+          let b: f64 = fv(pn, i)
+          let mix: f64 = max(lam * a + (1.0 - lam) * b, 1e-30)
+          let dz: f64 = 0.0 - (a - b) / mix * lam * (1.0 - lam)
+          let mut next: list<f64> = []
+          let mut q: u64 = 0
+          while q < width:
+            next = push(next, fv(g, q) + dz * fv(f, q))
+            q = q + 1
+          g = next
+        i = i + 1
+      # Adam on the mean gradient.
+      let t: f64 = to_f64(round + 1)
+      let mut nw: list<f64> = []
+      let mut nm: list<f64> = []
+      let mut nv: list<f64> = []
+      let mut q: u64 = 0
+      while q < width:
+        let gq: f64 = fv(g, q) / to_f64(max(upto, 1))
+        let mq: f64 = 0.9 * fv(m, q) + 0.1 * gq
+        let vq: f64 = 0.999 * fv(v, q) + 0.001 * gq * gq
+        let mh: f64 = mq / (1.0 - pow_or(0.9, t))
+        nm = push(nm, mq)
+        nv = push(nv, vq)
+        nw = push(nw, fv(w, q) - 0.05 * mh / (sqrt_or(vq / (1.0 - pow_or(0.999, t))) + 0.00000001))
+        q = q + 1
+      w = nw
+      m = nm
+      v = nv
+      round = round + 1
+    return w
+
+fn sqrt_or(x: f64) -> f64
+  body:
+    match sqrt(x):
+      ok(r):
+        return r
+      err(e):
+        return 0.0
+
+fn pow_or(b: f64, e: f64) -> f64
+  body:
+    match pow(b, e):
+      ok(r):
+        return r
+      err(e2):
+        return 0.0
+
+# ---------------------------------------------------------------------------
+# How far to trust the memory
+#
+# The memory's weight depends on two things, like grading a narration: how
+# long the matched context is (the order), and how many times the context
+# was seen (the number of narrations): once, 2-3, 4-9, 10-29, or 30 and more.
+
+pub fn tiers() -> u64
+  body:
+    return 5
+
+fn tier(total: i64) -> u64
+  body:
+    if total <= 1:
+      return 0
+    if total <= 3:
+      return 1
+    if total <= 9:
+      return 2
+    if total <= 29:
+      return 3
+    return 4
+
+# The bucket of a hit: one weight is learned for each.
+pub fn bucket(hit: Hit) -> u64
+  body:
+    if hit.order == 0:
+      return 0
+    return (hit.order - 1) * tiers() + tier(hit.total) + 1
+
+fn buckets_of(orders: list<u64>) -> u64
+  body:
+    return len(orders) * tiers()
+
+# ---------------------------------------------------------------------------
+# Measuring
+
+pub struct Report
+  tokens: u64
+  model: f64
+  memory: f64
+  mixed: f64
+  gated: f64
+  weights: list<f64>
+  gate: list<f64>
+  share: list<f64>
+  model_by_order: list<f64>
+  gated_by_order: list<f64>
+
+fn nll(p: f64) -> f64
+  body:
+    match ln(max(p, 1e-30)):
+      ok(v):
+        return 0.0 - v
+      err(e):
+        return 69.0
+
+# The weight of the memory, per order, that best predicts the dev records:
+# a grid of 0.00 to 0.99.
+fn fit_weights(orders: list<u64>, pm: list<f64>, pn: list<f64>, upto: u64, buckets: u64) -> list<f64>
+  body:
+    let mut weights: list<f64> = []
+    let mut b: u64 = 0
+    while b <= buckets:
+      let mut best: f64 = 0.0
+      let mut best_loss: f64 = 1e300
+      let mut step: u64 = 0
+      while step < 100:
+        let lam: f64 = to_f64(step) / 100.0
+        let mut loss: f64 = 0.0
+        let mut i: u64 = 0
+        while i < upto:
+          if uv(orders, i) == b:
+            loss = loss + nll(lam * fv(pm, i) + (1.0 - lam) * fv(pn, i))
+          i = i + 1
+        if loss < best_loss:
+          best_loss = loss
+          best = lam
+        step = step + 1
+      weights = push(weights, best)
+      b = b + 1
+    return weights
+
+# Measures, on the held-out last 1% of a token file (as `train.fit` keeps
+# it), in windows of the model's context: the mean loss per token of the
+# model alone, of the memory alone (mixed with a uniform guess), and of the
+# two mixed. The weights are fitted on the first half of the held-out tokens
+# and the losses measured on the second half. The memory sees only the text
+# before the held-out part, and only the context the model sees.
+pub fn evaluate(d: Dir, model: str, tokens_file: str, orders: list<u64>, independent: bool, count: u64) -> Report | err(NotFound, Denied, InvalidPath, InvalidData)
+  reads: fs
+  body:
+    let c: llm.Config = try llm.config(d, model)
+    let w: llm.Weights = try llm.weights(d, model, c)
+    let size: u64 = try file_size(d, tokens_file)
+    let all: list<i64> = try read_i32s(d, tokens_file, 0, size / 4)
+    let held: u64 = len(all) - len(all) / 100
+    let m: Memory = build(all, held, orders, independent)
+    let mut ord: list<u64> = []
+    let mut bk: list<u64> = []
+    let mut feats: list<f64> = []
+    let mut pm: list<f64> = []
+    let mut pn: list<f64> = []
+    let mut pos: u64 = held
+    while pos + 1 < len(all) and len(pn) < count:
+      let stop: u64 = min(pos + c.seq_len, len(all))
+      let mut keys: list<f64> = []
+      let mut values: list<f64> = []
+      let mut t: u64 = pos
+      while t + 1 < stop and len(pn) < count:
+        let tok: u64 = unsigned(iv(all, t))
+        let step: llm.Step = llm.forward(c, w, tok, t - pos, keys, values)
+        for k in step.keys:
+          keys = push(keys, k)
+        for v in step.values:
+          values = push(values, v)
+        let target: i64 = iv(all, t + 1)
+        let probs: list<f64> = llm.softmax(step.logits)
+        let hit: Hit = recall(m, all, t, t - pos + 1, target)
+        ord = push(ord, hit.order)
+        bk = push(bk, bucket(hit))
+        for x in features(len(orders), hit.order, hit.total, peak(m, hit), fv(probs, llm.argmax(probs))):
+          feats = push(feats, x)
+        pn = push(pn, fv(probs, unsigned(target)))
+        if hit.total > 0:
+          pm = push(pm, to_f64(hit.count) / to_f64(hit.total))
+        else:
+          pm = push(pm, 0.0)
+        t = t + 1
+      pos = stop
+    let n: u64 = len(pn)
+    let half: u64 = n / 2
+    let buckets: u64 = buckets_of(orders)
+    let weights: list<f64> = fit_weights(bk, pm, pn, half, buckets)
+    # The memory alone: mixed with a uniform guess, weights fitted alike.
+    let mut uniform: list<f64> = []
+    let mut u: u64 = 0
+    while u < n:
+      uniform = push(uniform, 1.0 / to_f64(c.vocab))
+      u = u + 1
+    let alone: list<f64> = fit_weights(bk, pm, uniform, half, buckets)
+    let width: u64 = len(orders) + 4
+    let gw: list<f64> = fit_gate(feats, width, pm, pn, half)
+    let mut gated_loss: f64 = 0.0
+    let mut model_loss: f64 = 0.0
+    let mut memory_loss: f64 = 0.0
+    let mut mixed_loss: f64 = 0.0
+    let mut counts: list<f64> = []
+    let mut by_model: list<f64> = []
+    let mut by_gated: list<f64> = []
+    let mut b: u64 = 0
+    while b <= len(orders):
+      counts = push(counts, 0.0)
+      by_model = push(by_model, 0.0)
+      by_gated = push(by_gated, 0.0)
+      b = b + 1
+    let mut i: u64 = half
+    while i < n:
+      let o: u64 = uv(ord, i)
+      let lam: f64 = fv(weights, uv(bk, i))
+      let lone: f64 = fv(alone, uv(bk, i))
+      model_loss = model_loss + nll(fv(pn, i))
+      memory_loss = memory_loss + nll(lone * fv(pm, i) + (1.0 - lone) / to_f64(c.vocab))
+      mixed_loss = mixed_loss + nll(lam * fv(pm, i) + (1.0 - lam) * fv(pn, i))
+      let mut f: list<f64> = []
+      let mut j: u64 = 0
+      while j < width:
+        f = push(f, fv(feats, i * width + j))
+        j = j + 1
+      let gl: f64 = gate(gw, f)
+      let one: f64 = nll(gl * fv(pm, i) + (1.0 - gl) * fv(pn, i))
+      gated_loss = gated_loss + one
+      match set(by_model, o, fv(by_model, o) + nll(fv(pn, i))):
+        ok(x):
+          by_model = x
+        err(e):
+          pass
+      match set(by_gated, o, fv(by_gated, o) + one):
+        ok(x):
+          by_gated = x
+        err(e):
+          pass
+      match set(counts, o, fv(counts, o) + 1.0):
+        ok(nc):
+          counts = nc
+        err(e):
+          pass
+      i = i + 1
+    let tested: f64 = to_f64(max(n - half, 1))
+    let mut share: list<f64> = []
+    let mut mean_model: list<f64> = []
+    let mut mean_gated: list<f64> = []
+    let mut q: u64 = 0
+    for x in counts:
+      share = push(share, x / tested)
+      mean_model = push(mean_model, fv(by_model, q) / max(x, 1.0))
+      mean_gated = push(mean_gated, fv(by_gated, q) / max(x, 1.0))
+      q = q + 1
+    return ok(Report(tokens: n - half, model: model_loss / tested, memory: memory_loss / tested, mixed: mixed_loss / tested, gated: gated_loss / tested, weights: weights, gate: gw, share: share, model_by_order: mean_model, gated_by_order: mean_gated))
+
+# ---------------------------------------------------------------------------
+# Speaking with an isnad
+
+pub struct Spoken
+  text: str
+  grounded: f64
+  sources: list<str>
+
+fn unit(seed: i64) -> f64
+  body:
+    return (to_f64(seed) + 0.5) / 2147483647.0
+
+# The positions where tokens[i..i+n] of `ids` start in all[0..upto].
+fn places(all: list<i64>, upto: u64, ids: list<i64>, i: u64, n: u64) -> list<u64>
+  body:
+    let first: i64 = iv(ids, i)
+    let mut out: list<u64> = []
+    let mut p: u64 = 0
+    while p + n <= upto:
+      if iv(all, p) == first:
+        let mut k: u64 = 1
+        while k < n and iv(all, p + k) == iv(ids, i + k):
+          k = k + 1
+        if k == n:
+          out = push(out, p)
+      p = p + 1
+    return out
+
+# The paragraph a position is in: the number of BOS tokens before it, from
+# the sorted list of BOS positions.
+fn paragraph(starts: list<u64>, p: u64) -> u64
+  body:
+    let mut lo: u64 = 0
+    let mut hi: u64 = len(starts)
+    while lo < hi:
+      let mid: u64 = lo + (hi - lo) / 2
+      if uv(starts, mid) <= p:
+        lo = mid + 1
+      else:
+        hi = mid
+    return lo
+
+fn tokens_text(t: llm.Tokenizer, all: list<i64>, from: u64, to: u64) -> str
+  body:
+    let mut ids: list<i64> = []
+    let mut i: u64 = from
+    while i < to:
+      ids = push(ids, iv(all, i))
+      i = i + 1
+    return llm.text_of(t, ids, 0)
+
+# Writes after a prompt, with the model and the memory mixed by the gate
+# (its weights `gate_weights` from `evaluate`). Then each span of
+# at least `span` tokens of what was written that occurs word for word in the
+# text is traced: which paragraph it is from, and in how many paragraphs it
+# occurs (independent sources). `grounded` is the share of written tokens
+# that the memory had matched with at least 4 tokens of context.
+pub fn speak(d: Dir, model: str, vocab_file: str, tokens_file: str, prompt: str, steps: u64, temperature: dec, seed: i64, orders: list<u64>, gate_weights: list<f64>, independent: bool, span: u64) -> Spoken | err(NotFound, Denied, InvalidPath, InvalidData)
+  reads: fs
+  body:
+    let c: llm.Config = try llm.config(d, model)
+    let w: llm.Weights = try llm.weights(d, model, c)
+    let t: llm.Tokenizer = try llm.tokenizer(d, vocab_file, c.vocab)
+    let size: u64 = try file_size(d, tokens_file)
+    let all: list<i64> = try read_i32s(d, tokens_file, 0, size / 4)
+    let held: u64 = len(all) - len(all) / 100
+    let m: Memory = build(all, held, orders, independent)
+    let prompt_ids: list<i64> = llm.encode(t, prompt, true)
+    let mut ids: list<i64> = prompt_ids
+    let mut keys: list<f64> = []
+    let mut values: list<f64> = []
+    let temp: f64 = to_f64(temperature)
+    let mut state: i64 = max(1, seed % 2147483647)
+    let mut grounded: u64 = 0
+    let mut written: u64 = 0
+    let mut pos: u64 = 0
+    let limit: u64 = min(steps, c.seq_len)
+    while pos < limit:
+      let tok: u64 = unsigned(iv(ids, pos))
+      let step: llm.Step = llm.forward(c, w, tok, pos, keys, values)
+      for k in step.keys:
+        keys = push(keys, k)
+      for v in step.values:
+        values = push(values, v)
+      if pos + 1 >= len(ids):
+        let mut scaled: list<f64> = []
+        for x in step.logits:
+          scaled = push(scaled, x / max(temp, 0.05))
+        let pn: list<f64> = llm.softmax(scaled)
+        let hit: Hit = recall(m, ids, pos, pos + 1, 0)
+        let pm: list<f64> = distribution(m, hit, c.vocab)
+        let lam: f64 = gate(gate_weights, features(len(orders), hit.order, hit.total, peak(m, hit), fv(pn, llm.argmax(pn))))
+        let mut mixed: list<f64> = []
+        let mut i: u64 = 0
+        while i < c.vocab:
+          mixed = push(mixed, lam * fv(pm, i) + (1.0 - lam) * fv(pn, i))
+          i = i + 1
+        let mut next: u64 = 0
+        if temp == 0.0:
+          next = llm.argmax(mixed)
+        else:
+          state = llm.next_seed(state)
+          next = llm.sample_top_p(mixed, 0.95, unit(state))
+        let nid: i64 = signed(next)
+        if nid == 1 or nid == 2:
+          break
+        if hit.order > 0 and uv(orders, hit.order - 1) >= 4:
+          grounded = grounded + 1
+        written = written + 1
+        ids = push(ids, nid)
+      pos = pos + 1
+    # The isnad of each long copied span.
+    let mut starts: list<u64> = []
+    let mut b: u64 = 0
+    while b < held:
+      if iv(all, b) == 1:
+        starts = push(starts, b)
+      b = b + 1
+    let mut sources: list<str> = []
+    let mut i: u64 = len(prompt_ids)
+    while i + span <= len(ids):
+      let found: list<u64> = places(all, held, ids, i, span)
+      if len(found) == 0:
+        i = i + 1
+      else:
+        # Extend while some occurrence still matches.
+        let mut n: u64 = span
+        let mut alive: list<u64> = found
+        let mut going: bool = true
+        while going and i + n < len(ids):
+          let mut kept: list<u64> = []
+          for p in alive:
+            if p + n < held and iv(all, p + n) == iv(ids, i + n):
+              kept = push(kept, p)
+          if len(kept) == 0:
+            going = false
+          else:
+            alive = kept
+            n = n + 1
+        let mut paras: map<u64, bool> = {}
+        for p in alive:
+          paras = put(paras, paragraph(starts, p), true)
+        let first: u64 = uv(alive, 0)
+        let para: u64 = paragraph(starts, first)
+        let opening: u64 = uv(starts, para - 1)
+        sources = push(sources, "«" + tokens_text(t, ids, i, i + n) + "» ← الفقرة " + to_str(para) + " «" + tokens_text(t, all, opening + 1, min(opening + 9, held)) + "…»، في " + to_str(len(keys(paras))) + " فقرة مستقلة")
+        i = i + n
+    let mut share: f64 = 0.0
+    if written > 0:
+      share = to_f64(grounded) / to_f64(written)
+    return ok(Spoken(text: llm.text_of(t, ids, 1), grounded: share, sources: sources))
+
+# ---------------------------------------------------------------------------
+# Tests
+
+test "the memory counts what followed each context"
+  body:
+    # Two paragraphs: "a b c a b d" and "a b c".
+    let all: list<i64> = [1, 10, 11, 12, 10, 11, 13, 1, 10, 11, 12]
+    let m: Memory = build(all, len(all), [1, 2], false)
+    # After "a b" (10 11): c twice, d once.
+    let h: Hit = recall(m, all, 5, 2, 12)
+    assert(h.order == 2)
+    assert(h.count == 2)
+    assert(h.total == 3)
+    let d: list<f64> = distribution(m, h, 16)
+    assert(fv(d, 12) > 0.66 and fv(d, 12) < 0.67)
+    assert(fv(d, 13) > 0.33 and fv(d, 13) < 0.34)
+
+test "an independent memory counts a phrase once per paragraph"
+  body:
+    let all: list<i64> = [1, 10, 11, 12, 10, 11, 12, 1, 10, 11, 13]
+    let m: Memory = build(all, len(all), [2], true)
+    let h: Hit = recall(m, all, 2, 2, 12)
+    assert(h.count == 1)
+    assert(h.total == 2)
+
+test "with too little context nothing is recalled"
+  body:
+    let all: list<i64> = [1, 10, 11, 12]
+    let m: Memory = build(all, len(all), [3], false)
+    let h: Hit = recall(m, all, 2, 2, 12)
+    assert(h.order == 0)
+
+test "the weights follow which source predicts better"
+  body:
+    let w: list<f64> = fit_weights([1, 1, 0], [0.9, 0.8, 0.0], [0.1, 0.1, 0.5], 3, 1)
+    assert(fv(w, 1) > 0.8)
+    assert(fv(w, 0) == 0.0)

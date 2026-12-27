@@ -71,6 +71,9 @@ most likely token), top-p and the seed. It is not yet connected to the chat.
 vocabulary, the tokens, and the weights by backpropagation and Adam.
 [`engine/models/`](engine/models/README.md) holds the first one, a small Arabic model
 trained on Arabic Wikipedia: it writes grammatical Arabic, with invented facts.
+[`engine/memory.irq`](engine/memory.irq) puts an exact memory of the training text
+beside it, weighed by a learned gate, and traces every copied span to its paragraph:
+perplexity 24% lower ([the study](../docs/ai/mizan-small.md)).
 
 ## Settings
 
