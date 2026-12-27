@@ -1917,6 +1917,22 @@ impl<'m, 'h> Machine<'m, 'h> {
                 }
                 Value::Str(s.chars().skip(a as usize).take((b - a) as usize).collect())
             }
+            "from_utf8" => {
+                let Value::List(items) = &values[0] else {
+                    unreachable!()
+                };
+                let mut bytes = Vec::with_capacity(items.len());
+                for item in items {
+                    match u8::try_from(int(item)) {
+                        Ok(b) => bytes.push(b),
+                        Err(_) => return Ok(Err("InvalidData".into())),
+                    }
+                }
+                match String::from_utf8(bytes) {
+                    Ok(s) => Value::Str(s),
+                    Err(_) => return Ok(Err("InvalidData".into())),
+                }
+            }
             "parse_i64" => match string(&values[0]).parse::<i64>() {
                 Ok(n) => Value::Int(n.into()),
                 Err(_) => return Ok(Err("InvalidNumber".into())),

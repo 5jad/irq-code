@@ -759,6 +759,20 @@ pub const INTRINSICS: &[(&str, &[&str])] = &[
         &["NotFound", "Denied", "InvalidPath", "IoError"],
     ),
     ("list_dir", &["NotFound", "Denied", "InvalidPath"]),
+    (
+        "read_f32s",
+        &["NotFound", "Denied", "InvalidPath", "InvalidData"],
+    ),
+    (
+        "read_i32s",
+        &["NotFound", "Denied", "InvalidPath", "InvalidData"],
+    ),
+    (
+        "read_bytes",
+        &["NotFound", "Denied", "InvalidPath", "InvalidData"],
+    ),
+    ("file_size", &["NotFound", "Denied", "InvalidPath"]),
+    ("from_utf8", &["InvalidData"]),
     ("path_exists", &["Denied", "InvalidPath"]),
     ("subdir", &["NotFound", "Denied", "InvalidPath"]),
     ("len", &[]),
@@ -1163,7 +1177,8 @@ pub const WRITE_RESOURCES: &[&str] = &["db", "events", "fs", "io", "mail", "net"
 /// Effects of an intrinsic: `(reads, writes)` resources.
 pub fn intrinsic_effects(name: &str) -> (&'static [&'static str], &'static [&'static str]) {
     match name {
-        "read_text" | "list_dir" | "path_exists" | "subdir" => (&["fs"], &[]),
+        "read_text" | "list_dir" | "path_exists" | "subdir" | "read_f32s" | "read_i32s"
+        | "read_bytes" | "file_size" => (&["fs"], &[]),
         "write_text" => (&[], &["fs"]),
         "print" => (&[], &["io"]),
         "read_line" | "read_all" => (&["io"], &[]),

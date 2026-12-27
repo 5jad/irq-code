@@ -1476,6 +1476,7 @@ fn lower_expr(
                 | "sign_out" | "stylesheet" | "script" => lower(&arguments[0], Some(&Type::Str))?,
                 "fragment" => lower(&arguments[0], Some(&Type::List(Box::new(Type::Html))))?,
                 "join" => lower(&arguments[0], Some(&Type::List(Box::new(Type::Str))))?,
+                "from_utf8" => lower(&arguments[0], Some(&Type::List(Box::new(Type::U32))))?,
                 "sort" | "reverse" | "abs" => lower(&arguments[0], hint)?,
                 "format_time" | "weekday" => lower(&arguments[0], Some(&Type::I64))?,
                 "int_part" | "round_dec" | "format_dec" => lower(&arguments[0], Some(&Type::Dec))?,
@@ -1506,6 +1507,7 @@ fn lower_expr(
                         Some(Type::List(Box::new(Type::Str)))
                     }
                     ("sandbox_check" | "sandbox_run" | "sandbox_verify", _) => Some(Type::Str),
+                    ("read_f32s" | "read_i32s" | "read_bytes" | "file_size", 1) => Some(Type::Str),
                     ("print" | "env_var" | "has_role" | "verify_password" | "read_secret", 1)
                     | (
                         "http_get" | "http_post" | "http_get_with" | "http_post_with"
@@ -1590,6 +1592,11 @@ fn lower_expr(
                 | "log10" | "exp" | "sin" | "cos" | "tan" | "pow" | "atan2" => Type::F64,
                 "format_dec" | "format_f64" | "error_message" => Type::Str,
                 "write_text" => Type::Unit,
+                "read_f32s" => Type::List(Box::new(Type::F64)),
+                "read_i32s" => Type::List(Box::new(Type::I64)),
+                "read_bytes" => Type::List(Box::new(Type::U32)),
+                "file_size" => Type::U64,
+                "from_utf8" => Type::Str,
                 "path_exists" => Type::Bool,
                 "subdir" => Type::Dir,
                 _ => Type::Str,
@@ -1908,6 +1915,11 @@ fn expression_type(
                 | "log10" | "exp" | "sin" | "cos" | "tan" | "pow" | "atan2" => Type::F64,
                 "format_dec" | "format_f64" | "error_message" => Type::Str,
                 "write_text" => Type::Unit,
+                "read_f32s" => Type::List(Box::new(Type::F64)),
+                "read_i32s" => Type::List(Box::new(Type::I64)),
+                "read_bytes" => Type::List(Box::new(Type::U32)),
+                "file_size" => Type::U64,
+                "from_utf8" => Type::Str,
                 "path_exists" => Type::Bool,
                 "subdir" => Type::Dir,
                 "get" | "sum" => match expression_type(&arguments[0], locals, signatures)? {

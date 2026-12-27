@@ -5,6 +5,20 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
 ## Unreleased
 
+- **A language-model inference engine written in IRQ** ([`irq-ai/engine/llm.irq`](irq-ai/engine/llm.irq)).
+  It runs Llama-architecture models in the llama2.c format: the SentencePiece tokenizer
+  (merges and byte fallback, so Arabic works), RMSNorm, rotary positions, grouped
+  key/value heads, a key/value cache, SwiGLU, and greedy or top-p sampling. On a tiny
+  random model it gives the same tokens as an independent NumPy reference
+  (`crates/irq-cli/tests/engine.rs`). Compiled, a 15M-parameter model writes about ten
+  tokens a second on one core.
+- **Compiled code lends large arguments instead of copying them.** Lists, strings, maps
+  and structs passed between IRQ functions are passed by reference (they are immutable,
+  so the meaning is unchanged), and a field of a local is read in place. On the engine
+  this took 40 tokens of a 15M-parameter model from 7 minutes to 4 seconds.
+- **Binary file reading:** `file_size`, `read_f32s`, `read_i32s`, `read_bytes` (a range
+  of a file under a `Dir`) and `from_utf8`.
+
 - **IRQ AI, a chat site that proves its answers** ([`irq-ai/`](irq-ai/README.md)). An
   Arabic-first chat written in IRQ with irq-web: accounts, stored conversations, answers
   streamed word by word, light and dark themes. When an answer computes something, the

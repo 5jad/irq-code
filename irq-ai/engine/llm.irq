@@ -1,0 +1,766 @@
+mod llm
+
+# An inference engine for Llama-style language models, written in IRQ.
+#
+# It reads a model in the llama2.c format (a header of seven int32 values,
+# then float32 weights) and its tokenizer, and generates text: token
+# embeddings, RMSNorm, rotary positions (RoPE), multi-head attention with
+# grouped key/value heads and a key/value cache, a SwiGLU feed-forward layer,
+# and sampling (greedy, temperature, top-p) from a seeded generator, so a run
+# can be repeated exactly.
+#
+# Everything here is IRQ: the binary files are read with `read_i32s`,
+# `read_f32s` and `read_bytes`, and the tokenizer's float32 scores are decoded
+# from their bytes by arithmetic. It runs compiled (`irq run`), on the CPU of
+# any machine that runs IRQ; a larger model only takes longer.
+
+# The shape of a model, from its header.
+pub struct Config
+  dim: u64
+  hidden: u64
+  layers: u64
+  heads: u64
+  kv_heads: u64
+  vocab: u64
+  seq_len: u64
+  shared: bool
+  head_size: u64
+  kv_dim: u64
+
+# A model's weights: each kind of matrix for all layers in one list, layer
+# after layer, row-major. Layer l of a matrix W (rows × cols) starts at
+# l × rows × cols, and W[r][c] is at that start + r × cols + c. The engine
+# reads them in place: IRQ lends a list to a function instead of copying it.
+pub struct Weights
+  embedding: list<f64>
+  rms_att: list<f64>
+  wq: list<f64>
+  wk: list<f64>
+  wv: list<f64>
+  wo: list<f64>
+  rms_ffn: list<f64>
+  w1: list<f64>
+  w2: list<f64>
+  w3: list<f64>
+  rms_final: list<f64>
+  classifier: list<f64>
+
+# A tokenizer: each token's text as bytes, its merge score, and the index of
+# each piece that is valid text.
+pub struct Tokenizer
+  pieces: list<list<u32>>
+  scores: list<f64>
+  index: map<str, i64>
+
+# One step of the model: the scores of the next token, and the keys and
+# values of this position for every layer, to append to the cache.
+pub struct Step
+  logits: list<f64>
+  keys: list<f64>
+  values: list<f64>
+
+# ---------------------------------------------------------------------------
+# Loading
+
+fn positive(n: i64) -> u64 | err(InvalidData)
+  body:
+    if n <= 0:
+      return err(InvalidData)
+    match to_u64(n):
+      ok(v):
+        return ok(v)
+      err(e):
+        return err(InvalidData)
+
+fn item(xs: list<i64>, i: u64) -> i64
+  body:
+    match get(xs, i):
+      ok(v):
+        return v
+      err(e):
+        return 0
+
+pub fn config(d: Dir, path: str) -> Config | err(NotFound, Denied, InvalidPath, InvalidData)
+  reads: fs
+  body:
+    let h: list<i64> = try read_i32s(d, path, 0, 7)
+    let vocab: i64 = item(h, 5)
+    let mut shared: bool = true
+    let mut v: i64 = vocab
+    if vocab < 0:
+      shared = false
+      v = 0 - vocab
+    let dim: u64 = try positive(item(h, 0))
+    let heads: u64 = try positive(item(h, 3))
+    let kv_heads: u64 = try positive(item(h, 4))
+    if dim % heads != 0 or heads % kv_heads != 0:
+      return err(InvalidData)
+    let head_size: u64 = dim / heads
+    return ok(Config(dim: dim, hidden: try positive(item(h, 1)), layers: try positive(item(h, 2)), heads: heads, kv_heads: kv_heads, vocab: try positive(v), seq_len: try positive(item(h, 6)), shared: shared, head_size: head_size, kv_dim: kv_heads * head_size))
+
+pub fn weights(d: Dir, path: str, c: Config) -> Weights | err(NotFound, Denied, InvalidPath, InvalidData)
+  reads: fs
+  body:
+    let mut at: u64 = 28
+    let embedding: list<f64> = try read_f32s(d, path, at, c.vocab * c.dim)
+    at = at + c.vocab * c.dim * 4
+    let rms_att: list<f64> = try read_f32s(d, path, at, c.layers * c.dim)
+    at = at + c.layers * c.dim * 4
+    let wq: list<f64> = try read_f32s(d, path, at, c.layers * c.dim * c.dim)
+    at = at + c.layers * c.dim * c.dim * 4
+    let wk: list<f64> = try read_f32s(d, path, at, c.layers * c.dim * c.kv_dim)
+    at = at + c.layers * c.dim * c.kv_dim * 4
+    let wv: list<f64> = try read_f32s(d, path, at, c.layers * c.dim * c.kv_dim)
+    at = at + c.layers * c.dim * c.kv_dim * 4
+    let wo: list<f64> = try read_f32s(d, path, at, c.layers * c.dim * c.dim)
+    at = at + c.layers * c.dim * c.dim * 4
+    let rms_ffn: list<f64> = try read_f32s(d, path, at, c.layers * c.dim)
+    at = at + c.layers * c.dim * 4
+    let w1: list<f64> = try read_f32s(d, path, at, c.layers * c.dim * c.hidden)
+    at = at + c.layers * c.dim * c.hidden * 4
+    let w2: list<f64> = try read_f32s(d, path, at, c.layers * c.hidden * c.dim)
+    at = at + c.layers * c.hidden * c.dim * 4
+    let w3: list<f64> = try read_f32s(d, path, at, c.layers * c.dim * c.hidden)
+    at = at + c.layers * c.dim * c.hidden * 4
+    let rms_final: list<f64> = try read_f32s(d, path, at, c.dim)
+    at = at + c.dim * 4
+    # The file keeps precomputed rotary tables; positions are computed here.
+    at = at + c.seq_len * c.head_size * 4
+    let mut classifier: list<f64> = embedding
+    if not c.shared:
+      classifier = try read_f32s(d, path, at, c.vocab * c.dim)
+    return ok(Weights(embedding: embedding, rms_att: rms_att, wq: wq, wk: wk, wv: wv, wo: wo, rms_ffn: rms_ffn, w1: w1, w2: w2, w3: w3, rms_final: rms_final, classifier: classifier))
+
+# A float32 from its four little-endian bytes, by arithmetic on its sign,
+# exponent and fraction; none for infinity and NaN.
+pub fn float32(b0: u32, b1: u32, b2: u32, b3: u32) -> opt<f64>
+  body:
+    let negative: bool = b3 >= 128
+    let exponent: i64 = to_i64(b3 % 128) * 2 + to_i64(b2 / 128)
+    let fraction: f64 = to_f64(to_i64(b2 % 128) * 65536 + to_i64(b1) * 256 + to_i64(b0))
+    let mut value: f64 = 0.0
+    if exponent == 255:
+      return none
+    if exponent == 0:
+      value = fraction * pow2(-149)
+    else:
+      value = (1.0 + fraction / 8388608.0) * pow2(exponent - 127)
+    if negative:
+      return some(0.0 - value)
+    return some(value)
+
+fn pow2(e: i64) -> f64
+  body:
+    match pow(2.0, to_f64(e)):
+      ok(v):
+        return v
+      err(x):
+        return 0.0
+
+# The tokenizer file of llama2.c: an int32 (the longest token), then for each
+# token a float32 score, an int32 length and that many bytes.
+pub fn tokenizer(d: Dir, path: str, vocab: u64) -> Tokenizer | err(NotFound, Denied, InvalidPath, InvalidData)
+  reads: fs
+  body:
+    let size: u64 = try file_size(d, path)
+    let bytes: list<u32> = try read_bytes(d, path, 0, size)
+    let mut pieces: list<list<u32>> = []
+    let mut scores: list<f64> = []
+    let mut index: map<str, i64> = {}
+    let mut at: u64 = 4
+    let mut id: i64 = 0
+    let mut n: u64 = 0
+    while n < vocab:
+      if at + 8 > size:
+        return err(InvalidData)
+      let mut b: list<u32> = []
+      let mut k: u64 = 0
+      while k < 8:
+        match get(bytes, at + k):
+          ok(x):
+            b = push(b, x)
+          err(e):
+            return err(InvalidData)
+        k = k + 1
+      let score: f64 = match float32(at_u32(b, 0), at_u32(b, 1), at_u32(b, 2), at_u32(b, 3)):
+        some(s): s
+        none: 0.0
+      let length: u64 = to_u64(at_u32(b, 4)) + to_u64(at_u32(b, 5)) * 256 + to_u64(at_u32(b, 6)) * 65536
+      at = at + 8
+      if at + length > size or at_u32(b, 7) != 0:
+        return err(InvalidData)
+      let mut piece: list<u32> = []
+      let mut j: u64 = 0
+      while j < length:
+        match get(bytes, at + j):
+          ok(x):
+            piece = push(piece, x)
+          err(e):
+            return err(InvalidData)
+        j = j + 1
+      at = at + length
+      match from_utf8(piece):
+        ok(text):
+          if not has(index, text):
+            index = put(index, text, id)
+        err(e):
+          pass
+      pieces = push(pieces, piece)
+      scores = push(scores, score)
+      id = id + 1
+      n = n + 1
+    return ok(Tokenizer(pieces: pieces, scores: scores, index: index))
+
+fn at_u32(xs: list<u32>, i: u64) -> u32
+  body:
+    match get(xs, i):
+      ok(v):
+        return v
+      err(e):
+        return 0
+
+# ---------------------------------------------------------------------------
+# Text to tokens and back
+
+fn score_of(t: Tokenizer, id: i64) -> f64
+  body:
+    match to_u64(id):
+      ok(i):
+        match get(t.scores, i):
+          ok(s):
+            return s
+          err(e):
+            return 0.0
+      err(e):
+        return 0.0
+
+fn piece_text(t: Tokenizer, id: i64) -> str
+  body:
+    match to_u64(id):
+      ok(i):
+        match get(t.pieces, i):
+          ok(p):
+            match from_utf8(p):
+              ok(s):
+                return s
+              err(e):
+                return ""
+          err(e):
+            return ""
+      err(e):
+        return ""
+
+# Text as tokens, as llama2.c and SentencePiece make them: BOS (1), a space
+# before the text, each character as its token (or its UTF-8 bytes as byte
+# tokens, 3 + byte), then the pair of neighbours whose joined text is the
+# best-scoring token is merged, again and again, until no pair is a token.
+pub fn encode(t: Tokenizer, text: str, bos: bool) -> list<i64>
+  body:
+    let mut ids: list<i64> = []
+    if bos:
+      ids = push(ids, 1)
+    if len(text) > 0:
+      match lookup(t.index, " "):
+        some(space):
+          ids = push(ids, space)
+        none:
+          pass
+    for c in split(text, ""):
+      match lookup(t.index, c):
+        some(id):
+          ids = push(ids, id)
+        none:
+          for b in utf8_bytes(c):
+            ids = push(ids, to_i64(b) + 3)
+    let mut merging: bool = true
+    while merging:
+      let mut best: f64 = -1e10
+      let mut best_id: i64 = -1
+      let mut best_at: u64 = 0
+      let mut i: u64 = 0
+      let mut previous: str = ""
+      let mut first: bool = true
+      for id in ids:
+        let here: str = piece_text(t, id)
+        if not first:
+          match lookup(t.index, previous + here):
+            some(joined):
+              let s: f64 = score_of(t, joined)
+              if s > best:
+                best = s
+                best_id = joined
+                best_at = i - 1
+            none:
+              pass
+        previous = here
+        first = false
+        i = i + 1
+      if best_id < 0:
+        merging = false
+      else:
+        let mut next: list<i64> = []
+        let mut k: u64 = 0
+        for id in ids:
+          if k == best_at:
+            next = push(next, best_id)
+          else if k != best_at + 1:
+            next = push(next, id)
+          k = k + 1
+        ids = next
+    return ids
+
+# The UTF-8 bytes of one character.
+pub fn utf8_bytes(c: str) -> list<u32>
+  body:
+    let n: u32 = match code_at(c, 0):
+      ok(v): v
+      err(e): 0
+    if n < 128:
+      return [n]
+    if n < 2048:
+      return [192 + n / 64, 128 + n % 64]
+    if n < 65536:
+      return [224 + n / 4096, 128 + (n / 64) % 64, 128 + n % 64]
+    return [240 + n / 262144, 128 + (n / 4096) % 64, 128 + (n / 64) % 64, 128 + n % 64]
+
+# The bytes a token adds to the text: its piece, without the space that
+# follows BOS, and the byte itself for a byte token ("<0x0A>").
+pub fn decode(t: Tokenizer, previous: i64, id: i64) -> list<u32>
+  body:
+    let text: str = piece_text(t, id)
+    if starts_with(text, "<0x") and ends_with(text, ">") and len(text) == 6:
+      match hex_byte(text):
+        some(b):
+          return [b]
+        none:
+          pass
+    let mut bytes: list<u32> = []
+    match to_u64(id):
+      ok(i):
+        match get(t.pieces, i):
+          ok(p):
+            bytes = p
+          err(e):
+            pass
+      err(e):
+        pass
+    if previous == 1 and len(bytes) > 0:
+      match get(bytes, 0):
+        ok(first):
+          if first == 32:
+            let mut rest: list<u32> = []
+            let mut k: u64 = 0
+            for b in bytes:
+              if k > 0:
+                rest = push(rest, b)
+              k = k + 1
+            return rest
+        err(e):
+          pass
+    return bytes
+
+fn hex_byte(text: str) -> opt<u32>
+  body:
+    let digits: str = "0123456789ABCDEF"
+    let mut value: u32 = 0
+    let mut k: u64 = 3
+    while k < 5:
+      match char_at(text, k):
+        ok(c):
+          match index_of(digits, upper(c)):
+            some(i):
+              match to_u32(i):
+                ok(d):
+                  value = value * 16 + d
+                err(e):
+                  return none
+            none:
+              return none
+        err(e):
+          return none
+      k = k + 1
+    return some(value)
+
+# ---------------------------------------------------------------------------
+# The transformer
+
+# W (rows × cols, starting at `at` in w) times x (cols).
+pub fn matmul(w: list<f64>, at: u64, x: list<f64>, rows: u64, cols: u64) -> list<f64>
+  body:
+    let mut out: list<f64> = []
+    let mut r: u64 = 0
+    while r < rows:
+      let mut s: f64 = 0.0
+      let base: u64 = at + r * cols
+      let mut c: u64 = 0
+      while c < cols:
+        match get(w, base + c):
+          ok(a):
+            match get(x, c):
+              ok(b):
+                s = s + a * b
+              err(e):
+                pass
+          err(e):
+            pass
+        c = c + 1
+      out = push(out, s)
+      r = r + 1
+    return out
+
+pub fn rmsnorm(x: list<f64>, weight: list<f64>, at: u64) -> list<f64>
+  body:
+    let mut ss: f64 = 0.0
+    for v in x:
+      ss = ss + v * v
+    let scale: f64 = match sqrt(ss / to_f64(len(x)) + 0.00001):
+      ok(r): 1.0 / r
+      err(e): 1.0
+    let mut out: list<f64> = []
+    let mut i: u64 = 0
+    while i < len(x):
+      match get(weight, at + i):
+        ok(w):
+          out = push(out, w * scale * get_f(x, i))
+        err(e):
+          out = push(out, 0.0)
+      i = i + 1
+    return out
+
+fn get_f(xs: list<f64>, i: u64) -> f64
+  body:
+    match get(xs, i):
+      ok(v):
+        return v
+      err(e):
+        return 0.0
+
+pub fn softmax(x: list<f64>) -> list<f64>
+  body:
+    let mut top: f64 = -1e300
+    for v in x:
+      top = max(top, v)
+    let mut out: list<f64> = []
+    let mut total: f64 = 0.0
+    for v in x:
+      let e: f64 = exp(v - top)
+      out = push(out, e)
+      total = total + e
+    let mut norm: list<f64> = []
+    for e in out:
+      norm = push(norm, e / total)
+    return norm
+
+fn add(a: list<f64>, b: list<f64>) -> list<f64>
+  body:
+    let mut out: list<f64> = []
+    let mut i: u64 = 0
+    while i < len(a):
+      out = push(out, get_f(a, i) + get_f(b, i))
+      i = i + 1
+    return out
+
+# Rotary positions: each pair (2i, 2i+1) of a head turned by pos × freq, with
+# freq = 10000^(-(2i mod head_size) / head_size). `count` values are turned.
+pub fn rope(v: list<f64>, pos: u64, head_size: u64) -> list<f64>
+  body:
+    let mut out: list<f64> = v
+    let mut i: u64 = 0
+    while i + 1 < len(v):
+      let hd: f64 = to_f64(i % head_size)
+      let freq: f64 = match pow(10000.0, hd / to_f64(head_size)):
+        ok(p): 1.0 / p
+        err(e): 0.0
+      let angle: f64 = to_f64(pos) * freq
+      let fr: f64 = cos(angle)
+      let fi: f64 = sin(angle)
+      let a: f64 = get_f(v, i)
+      let b: f64 = get_f(v, i + 1)
+      match set(out, i, a * fr - b * fi):
+        ok(o):
+          out = o
+        err(e):
+          pass
+      match set(out, i + 1, a * fi + b * fr):
+        ok(o):
+          out = o
+        err(e):
+          pass
+      i = i + 2
+    return out
+
+# One position through the model. `keys` and `values` hold the earlier
+# positions: position t, layer l starts at (t × layers + l) × kv_dim.
+pub fn forward(c: Config, w: Weights, token: u64, pos: u64, keys: list<f64>, values: list<f64>) -> Step
+  body:
+    let mut x: list<f64> = []
+    let mut i: u64 = 0
+    while i < c.dim:
+      x = push(x, get_f(w.embedding, token * c.dim + i))
+      i = i + 1
+    let mut new_keys: list<f64> = []
+    let mut new_values: list<f64> = []
+    let kv_mul: u64 = c.heads / c.kv_heads
+    let scale: f64 = match sqrt(to_f64(c.head_size)):
+      ok(r): r
+      err(e): 1.0
+    let mut l: u64 = 0
+    while l < c.layers:
+      let xb: list<f64> = rmsnorm(x, w.rms_att, l * c.dim)
+      let q: list<f64> = rope(matmul(w.wq, l * c.dim * c.dim, xb, c.dim, c.dim), pos, c.head_size)
+      let k: list<f64> = rope(matmul(w.wk, l * c.kv_dim * c.dim, xb, c.kv_dim, c.dim), pos, c.head_size)
+      let v: list<f64> = matmul(w.wv, l * c.kv_dim * c.dim, xb, c.kv_dim, c.dim)
+      for kv in k:
+        new_keys = push(new_keys, kv)
+      for vv in v:
+        new_values = push(new_values, vv)
+      # Attention, head by head, over positions 0..pos.
+      let mut att_out: list<f64> = []
+      let mut h: u64 = 0
+      while h < c.heads:
+        let qo: u64 = h * c.head_size
+        let ko: u64 = (h / kv_mul) * c.head_size
+        let mut scores: list<f64> = []
+        let mut t: u64 = 0
+        while t <= pos:
+          let mut s: f64 = 0.0
+          let mut j: u64 = 0
+          if t == pos:
+            while j < c.head_size:
+              s = s + get_f(q, qo + j) * get_f(k, ko + j)
+              j = j + 1
+          else:
+            let base: u64 = (t * c.layers + l) * c.kv_dim + ko
+            while j < c.head_size:
+              match get(keys, base + j):
+                ok(kk):
+                  s = s + get_f(q, qo + j) * kk
+                err(e):
+                  pass
+              j = j + 1
+          scores = push(scores, s / scale)
+          t = t + 1
+        let att: list<f64> = softmax(scores)
+        let mut j: u64 = 0
+        while j < c.head_size:
+          let mut s: f64 = 0.0
+          let mut t2: u64 = 0
+          while t2 <= pos:
+            let a: f64 = get_f(att, t2)
+            if t2 == pos:
+              s = s + a * get_f(v, ko + j)
+            else:
+              match get(values, (t2 * c.layers + l) * c.kv_dim + ko + j):
+                ok(vv):
+                  s = s + a * vv
+                err(e):
+                  pass
+            t2 = t2 + 1
+          att_out = push(att_out, s)
+          j = j + 1
+        h = h + 1
+      x = add(x, matmul(w.wo, l * c.dim * c.dim, att_out, c.dim, c.dim))
+      # Feed-forward: w2(silu(w1 x) * w3 x).
+      let xn: list<f64> = rmsnorm(x, w.rms_ffn, l * c.dim)
+      let h1: list<f64> = matmul(w.w1, l * c.hidden * c.dim, xn, c.hidden, c.dim)
+      let h3: list<f64> = matmul(w.w3, l * c.hidden * c.dim, xn, c.hidden, c.dim)
+      let mut gated: list<f64> = []
+      let mut m: u64 = 0
+      while m < c.hidden:
+        let a: f64 = get_f(h1, m)
+        gated = push(gated, a / (1.0 + exp(0.0 - a)) * get_f(h3, m))
+        m = m + 1
+      x = add(x, matmul(w.w2, l * c.dim * c.hidden, gated, c.dim, c.hidden))
+      l = l + 1
+    let final: list<f64> = rmsnorm(x, w.rms_final, 0)
+    return Step(logits: matmul(w.classifier, 0, final, c.vocab, c.dim), keys: new_keys, values: new_values)
+
+# ---------------------------------------------------------------------------
+# Sampling
+
+# The next state of the seeded generator (Park and Miller's minimal standard,
+# exact in i64) and a number in [0, 1) from it.
+pub fn next_seed(seed: i64) -> i64
+  body:
+    return (seed * 48271) % 2147483647
+
+fn as_i64(n: u64) -> i64
+  body:
+    match to_i64(n):
+      ok(v):
+        return v
+      err(e):
+        return 0
+
+fn close(a: f64, b: f64, within: f64) -> bool
+  body:
+    return a - b < within and b - a < within
+
+fn unit(seed: i64) -> f64
+  body:
+    return to_f64(seed) / 2147483647.0
+
+pub fn argmax(xs: list<f64>) -> u64
+  body:
+    let mut best: u64 = 0
+    let mut top: f64 = -1e300
+    let mut i: u64 = 0
+    for v in xs:
+      if v > top:
+        top = v
+        best = i
+      i = i + 1
+    return best
+
+# Top-p sampling: the smallest set of tokens whose probabilities sum past p,
+# then one of them by probability, with `r` in [0, 1).
+pub fn sample_top_p(probs: list<f64>, p: f64, r: f64) -> u64
+  body:
+    let mut order: list<u64> = []
+    let mut i: u64 = 0
+    for v in probs:
+      if v > 0.0:
+        order = push(order, i)
+      i = i + 1
+    let sorted: list<u64> = sort_by(order, k => 0.0 - get_f(probs, k))
+    let mut kept: list<u64> = []
+    let mut total: f64 = 0.0
+    for k in sorted:
+      kept = push(kept, k)
+      total = total + get_f(probs, k)
+      if total > p:
+        break
+    let target: f64 = r * total
+    let mut acc: f64 = 0.0
+    for k in kept:
+      acc = acc + get_f(probs, k)
+      if target < acc:
+        return k
+    match get(kept, len(kept) - 1):
+      ok(k):
+        return k
+      err(e):
+        return 0
+
+# ---------------------------------------------------------------------------
+# Generation
+
+# The tokens of a prompt and of what the model writes after it, up to `steps`
+# positions in all. With temperature 0 it always takes the most likely token;
+# otherwise it samples with top-p from `seed`. It stops at BOS or EOS (1, 2).
+pub fn run(c: Config, w: Weights, t: Tokenizer, prompt: str, steps: u64, temperature: dec, top_p: dec, seed: i64) -> list<i64>
+  body:
+    let ids: list<i64> = encode(t, prompt, true)
+    let mut all: list<i64> = [1]
+    let mut keys: list<f64> = []
+    let mut values: list<f64> = []
+    let mut token: i64 = 1
+    let mut pos: u64 = 0
+    let mut state: i64 = max(1, seed % 2147483647)
+    let temp: f64 = to_f64(temperature)
+    let p: f64 = to_f64(top_p)
+    let limit: u64 = min(steps, c.seq_len)
+    while pos < limit:
+      let tok: u64 = match to_u64(token):
+        ok(v): v
+        err(e): 0
+      let step: Step = forward(c, w, tok, pos, keys, values)
+      for k in step.keys:
+        keys = push(keys, k)
+      for v in step.values:
+        values = push(values, v)
+      let mut next: i64 = 0
+      if pos + 1 < len(ids):
+        match get(ids, pos + 1):
+          ok(n):
+            next = n
+          err(e):
+            next = 0
+      else:
+        if temp == 0.0:
+          next = as_i64(argmax(step.logits))
+        else:
+          let mut scaled: list<f64> = []
+          for v in step.logits:
+            scaled = push(scaled, v / temp)
+          state = next_seed(state)
+          next = as_i64(sample_top_p(softmax(scaled), p, unit(state)))
+        if next == 1 or next == 2:
+          break
+      all = push(all, next)
+      token = next
+      pos = pos + 1
+    return all
+
+# The text of the tokens after the prompt's.
+pub fn text_of(t: Tokenizer, all: list<i64>, prompt_tokens: u64) -> str
+  body:
+    let mut out: list<u32> = []
+    let mut previous: i64 = 1
+    let mut i: u64 = 0
+    for id in all:
+      if i >= prompt_tokens:
+        for b in decode(t, previous, id):
+          out = push(out, b)
+      previous = id
+      i = i + 1
+    match from_utf8(out):
+      ok(s):
+        return s
+      err(e):
+        return "�"
+
+# Loads a model and its tokenizer and writes after a prompt; the prompt and
+# what follows, as text.
+pub fn generate(d: Dir, model: str, vocab_file: str, prompt: str, steps: u64, temperature: dec, top_p: dec, seed: i64) -> str | err(NotFound, Denied, InvalidPath, InvalidData)
+  reads: fs
+  body:
+    let c: Config = try config(d, model)
+    let w: Weights = try weights(d, model, c)
+    let t: Tokenizer = try tokenizer(d, vocab_file, c.vocab)
+    let all: list<i64> = run(c, w, t, prompt, steps, temperature, top_p, seed)
+    return ok(prompt + text_of(t, all, len(encode(t, prompt, true))))
+
+# The same, as token ids: the prompt's, then the model's.
+pub fn generate_ids(d: Dir, model: str, vocab_file: str, prompt: str, steps: u64, temperature: dec, top_p: dec, seed: i64) -> list<i64> | err(NotFound, Denied, InvalidPath, InvalidData)
+  reads: fs
+  body:
+    let c: Config = try config(d, model)
+    let w: Weights = try weights(d, model, c)
+    let t: Tokenizer = try tokenizer(d, vocab_file, c.vocab)
+    return ok(run(c, w, t, prompt, steps, temperature, top_p, seed))
+
+test "float32 bytes are read exactly"
+  body:
+    assert(float32(0, 0, 128, 63) == some(1.0))
+    assert(float32(0, 0, 192, 191) == some(-1.5))
+    assert(float32(0, 0, 0, 0) == some(0.0))
+    assert(float32(0, 0, 128, 127) == none)
+    assert(float32(1, 0, 0, 0) == some(pow2(-149)))
+
+test "a character's UTF-8 bytes"
+  body:
+    assert(utf8_bytes("a") == [97])
+    assert(utf8_bytes("ع") == [216, 185])
+    assert(utf8_bytes("€") == [226, 130, 172])
+
+test "the building blocks of the transformer"
+  body:
+    assert(matmul([1.0, 2.0, 3.0, 4.0, 5.0, 6.0], 0, [1.0, 1.0], 3, 2) == [3.0, 7.0, 11.0])
+    assert(matmul([9.0, 1.0, 2.0, 3.0, 4.0], 1, [1.0, 1.0], 2, 2) == [3.0, 7.0])
+    let s: list<f64> = softmax([1.0, 1.0])
+    assert(s == [0.5, 0.5])
+    let n: list<f64> = rmsnorm([3.0, 4.0], [1.0, 1.0], 0)
+    assert(close(get_f(n, 0), 3.0 / 3.5355374, 0.00001))
+    assert(rope([1.0, 0.0], 0, 2) == [1.0, 0.0])
+    let turned: list<f64> = rope([1.0, 0.0], 1, 2)
+    assert(close(get_f(turned, 0), cos(1.0), 1e-12))
+    assert(close(get_f(turned, 1), sin(1.0), 1e-12))
+    assert(argmax([0.1, 0.7, 0.2]) == 1)
+
+test "sampling follows the probabilities"
+  body:
+    assert(sample_top_p([0.1, 0.6, 0.3], 0.9, 0.0) == 1)
+    assert(sample_top_p([0.1, 0.6, 0.3], 0.85, 0.99) == 2)
+    assert(sample_top_p([0.1, 0.6, 0.3], 0.5, 0.99) == 1)
+    assert(next_seed(1) == 48271)

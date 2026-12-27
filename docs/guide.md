@@ -654,7 +654,10 @@ pub fn halve_or_keep(n: i64) -> i64
     ...
 ```
 
-- Parameters are passed **by value** (copied) and are immutable.
+- Parameters are immutable, so passing a value has value semantics: the callee can never
+  change the caller's value. Compiled code lends lists, strings, maps and structs to the
+  callee instead of copying them, so passing a large list costs the same as passing a
+  number.
 - The return type is required. Use `()` for a function that only performs an action and
   write `return ()`.
 - Functions may call each other in any order, and may be **recursive**.
@@ -1819,6 +1822,11 @@ fallible and needs `try` or `match`.
 | `write_text(d, p, t)` | `Dir`, `str`, `str` | `()` | `NotFound`, `Denied`, `InvalidPath`, `IoError` |
 | `list_dir(d, p)` | `Dir`, `str` | `list<str>` | `NotFound`, `Denied`, `InvalidPath` |
 | `path_exists(d, p)` | `Dir`, `str` | `bool` | `Denied`, `InvalidPath` |
+| `file_size(d, p)` | `Dir`, `str` | `u64`: bytes | `NotFound`, `Denied`, `InvalidPath` |
+| `read_f32s(d, p, offset, count)` | `Dir`, `str`, `u64`, `u64` | `list<f64>`: `count` little-endian float32 from byte `offset` | `NotFound`, `Denied`, `InvalidPath`, `InvalidData` (past the end, NaN or infinity) |
+| `read_i32s(d, p, offset, count)` | `Dir`, `str`, `u64`, `u64` | `list<i64>`: little-endian int32 | `NotFound`, `Denied`, `InvalidPath`, `InvalidData` |
+| `read_bytes(d, p, offset, count)` | `Dir`, `str`, `u64`, `u64` | `list<u32>`: one per byte | `NotFound`, `Denied`, `InvalidPath`, `InvalidData` |
+| `from_utf8(bytes)` | `list<u32>` | `str` | `InvalidData` |
 | `subdir(d, p)` | `Dir`, `str` | `Dir` | `NotFound`, `Denied`, `InvalidPath` |
 | `print(o, text)` | `Stdout` or `Stderr`, `str` | `()` | `IoError` |
 | `read_line(i)` / `read_all(i)` | `Stdin` | `opt<str>` / `str` | `IoError`, `InvalidData` |

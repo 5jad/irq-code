@@ -54,6 +54,19 @@ assistant follows, and each line of it is something the code does:
 | Knowledge guards you | Imam Ali to Kumayl, Nahj al-Balagha | chats are their owner's only; model code cannot reach the server |
 | No rulings | | for khums, zakat and inheritance it computes by the rule given, and says to ask one's marja |
 
+## The engine
+
+[`engine/llm.irq`](engine/llm.irq) runs Llama-architecture language models (the llama2.c
+file format) in IRQ itself: the tokenizer, the transformer and sampling. It matches an
+independent reference on a tiny model (`crates/irq-cli/tests/engine.rs`):
+
+```sh
+irq run engine/llm.irq generate <dir> model.bin tokenizer.bin "Once upon a time" 100 0.8 0.9 42
+```
+
+The arguments after the prompt are the number of positions, the temperature (0 takes the
+most likely token), top-p and the seed. It is not yet connected to the chat.
+
 ## Settings
 
 | Variable | What it is |

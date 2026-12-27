@@ -2487,6 +2487,9 @@ fn intrinsic(
         "filter" | "map" | "any" | "every" | "first_where" | "sort_by" => 2,
         "sum" => 1,
         "replace" => 3,
+        "read_f32s" | "read_i32s" | "read_bytes" => 4,
+        "from_utf8" => 1,
+        "file_size" => 2,
         "get" | "push" | "char_at" | "code_at" | "split" | "read_text" | "list_dir"
         | "path_exists" | "subdir" | "remove" | "lookup" | "has" => 2,
         _ => 3,
@@ -3096,6 +3099,27 @@ fn intrinsic(
                 ));
             }
             ty
+        }
+        "read_f32s" | "read_i32s" | "read_bytes" => {
+            expect(0, "Dir")?;
+            expect(1, "str")?;
+            expect(2, "u64")?;
+            expect(3, "u64")?;
+            match name {
+                "read_f32s" => "list<f64>",
+                "read_i32s" => "list<i64>",
+                _ => "list<u32>",
+            }
+            .to_owned()
+        }
+        "file_size" => {
+            expect(0, "Dir")?;
+            expect(1, "str")?;
+            "u64".to_owned()
+        }
+        "from_utf8" => {
+            expect(0, "list<u32>")?;
+            "str".to_owned()
         }
         "read_text" | "list_dir" | "path_exists" | "subdir" | "write_text" => {
             expect(0, "Dir")?;

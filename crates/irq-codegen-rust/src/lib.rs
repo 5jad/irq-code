@@ -996,6 +996,72 @@ fn __rt_read_text(dir: &IrqDir, path: &str) -> Result<String, IrqError> {
     String::from_utf8(bytes).map_err(|_| IrqError::InvalidData)
 }
 
+/// Reads `count` little-endian values of `width` bytes at byte `offset`,
+/// without reading the rest of the file: model weights can be gigabytes.
+#[allow(dead_code)]
+fn __rt_read_raw(dir: &IrqDir, path: &str, offset: u64, count: u64, width: u64) -> Result<Vec<u8>, IrqError> {
+    use std::io::{Read, Seek, SeekFrom};
+    let target = __rt_resolve(dir, path, false)?;
+    let meta = std::fs::symlink_metadata(&target).map_err(|e| __rt_io_error(e, IrqError::Denied))?;
+    if !meta.is_file() {
+        return Err(IrqError::NotFound);
+    }
+    let size = count.checked_mul(width).ok_or(IrqError::InvalidData)?;
+    let end = offset.checked_add(size).ok_or(IrqError::InvalidData)?;
+    if end > meta.len() || size > (1u64 << 34) {
+        return Err(IrqError::InvalidData);
+    }
+    let mut file = std::fs::File::open(&target).map_err(|e| __rt_io_error(e, IrqError::Denied))?;
+    file.seek(SeekFrom::Start(offset)).map_err(|e| __rt_io_error(e, IrqError::Denied))?;
+    let mut bytes = vec![0u8; size as usize];
+    file.read_exact(&mut bytes).map_err(|e| __rt_io_error(e, IrqError::InvalidData))?;
+    Ok(bytes)
+}
+
+#[allow(dead_code)]
+fn __rt_read_f32s(dir: &IrqDir, path: &str, offset: u64, count: u64) -> Result<Vec<IrqF64>, IrqError> {
+    let bytes = __rt_read_raw(dir, path, offset, count, 4)?;
+    let mut out = Vec::with_capacity(count as usize);
+    for c in bytes.chunks_exact(4) {
+        let v = f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+        if !v.is_finite() {
+            return Err(IrqError::InvalidData);
+        }
+        out.push(IrqF64(if v == 0.0 { 0.0 } else { v as f64 }));
+    }
+    Ok(out)
+}
+
+#[allow(dead_code)]
+fn __rt_read_i32s(dir: &IrqDir, path: &str, offset: u64, count: u64) -> Result<Vec<i64>, IrqError> {
+    let bytes = __rt_read_raw(dir, path, offset, count, 4)?;
+    Ok(bytes.chunks_exact(4).map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]]) as i64).collect())
+}
+
+#[allow(dead_code)]
+fn __rt_read_bytes(dir: &IrqDir, path: &str, offset: u64, count: u64) -> Result<Vec<u32>, IrqError> {
+    Ok(__rt_read_raw(dir, path, offset, count, 1)?.into_iter().map(u32::from).collect())
+}
+
+#[allow(dead_code)]
+fn __rt_file_size(dir: &IrqDir, path: &str) -> Result<u64, IrqError> {
+    let target = __rt_resolve(dir, path, false)?;
+    let meta = std::fs::symlink_metadata(&target).map_err(|e| __rt_io_error(e, IrqError::Denied))?;
+    if !meta.is_file() {
+        return Err(IrqError::NotFound);
+    }
+    Ok(meta.len())
+}
+
+#[allow(dead_code)]
+fn __rt_from_utf8(bytes: &[u32]) -> Result<String, IrqError> {
+    let mut raw = Vec::with_capacity(bytes.len());
+    for b in bytes {
+        raw.push(<u8 as ::std::convert::TryFrom<u32>>::try_from(*b).map_err(|_| IrqError::InvalidData)?);
+    }
+    String::from_utf8(raw).map_err(|_| IrqError::InvalidData)
+}
+
 #[allow(dead_code)]
 fn __rt_write_text(dir: &IrqDir, path: &str, text: &str) -> Result<(), IrqError> {
     let target = __rt_resolve(dir, path, false)?;
@@ -1240,6 +1306,7 @@ fn emit_items(module: &Module, db: &DbIds, out: &mut String) -> Result<(), Codeg
         .unwrap();
         emit_enum_json(def, out);
     }
+    PROJECT.with(|p| record_borrows(module, &p.borrow()));
     for function in &module.functions {
         emit_function(function, out)?;
         out.push('\n');
@@ -1266,6 +1333,7 @@ pub fn emit(module: &Module) -> Result<String, CodegenError> {
 /// module `__irqm_<name>`. Qualified IRQ names become `super::__irqm_<m>::...`.
 pub fn emit_project(modules: &[Module]) -> Result<String, CodegenError> {
     let mut out = String::new();
+    PROJECT.with(|p| *p.borrow_mut() = modules.to_vec());
     let db = uses_db(&modules.iter().collect::<Vec<_>>());
     emit_prelude(
         error_tags(modules.iter()),
@@ -1283,6 +1351,7 @@ pub fn emit_project(modules: &[Module]) -> Result<String, CodegenError> {
         emit_items(module, &db, &mut out)?;
         out.push_str("}\n\n");
     }
+    PROJECT.with(|p| p.borrow_mut().clear());
     Ok(out)
 }
 
@@ -1576,12 +1645,73 @@ fn runner(
     Ok(out)
 }
 
-/// Rust path of an IRQ function, `f` or `module.f`.
+/// Rust path of an IRQ function, `f` or `module.f`, as IRQ code calls it: the
+/// variant that borrows its large parameters (`__irqb_`).
 fn fn_path(callee: &str) -> String {
     match callee.split_once('.') {
-        Some((module, name)) => format!("super::__irqm_{module}::__irq_{name}"),
-        None => format!("__irq_{callee}"),
+        Some((module, name)) => format!("super::__irqm_{module}::__irqb_{name}"),
+        None => format!("__irqb_{callee}"),
     }
+}
+
+/// Whether a parameter of this type is passed by reference between IRQ
+/// functions. IRQ values are immutable once passed, so a callee can read the
+/// caller's value instead of a copy: a list of a million numbers costs a
+/// pointer, not a megabyte, per call. Type parameters stay by value.
+fn borrowed(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Str
+            | Type::Html
+            | Type::Upload
+            | Type::Download
+            | Type::EventStream
+            | Type::List(_)
+            | Type::Struct(..)
+            | Type::Opt(_)
+            | Type::Map(..)
+            | Type::Enum(..)
+            | Type::Error
+            | Type::Dir
+    ) || *ty == Type::Cap("CurrentUser".into())
+}
+
+thread_local! {
+    /// For each function the code being emitted can call (`f`, and `module.f` in a
+    /// project), which of its parameters are borrowed.
+    static BORROWS: std::cell::RefCell<std::collections::HashMap<String, Vec<bool>>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+fn borrow_flags(f: &Function) -> Vec<bool> {
+    f.parameters.iter().map(|(_, ty)| borrowed(ty)).collect()
+}
+
+/// Records the callable functions of `module` (bare names), and of every module
+/// of a project (qualified names).
+fn record_borrows(module: &Module, project: &[Module]) {
+    BORROWS.with(|b| {
+        let mut b = b.borrow_mut();
+        b.clear();
+        for m in project {
+            for f in &m.functions {
+                b.insert(format!("{}.{}", m.name, f.name), borrow_flags(f));
+            }
+        }
+        for f in &module.functions {
+            b.insert(f.name.clone(), borrow_flags(f));
+        }
+    });
+}
+
+thread_local! {
+    /// The parameters of the function being emitted that it receives by reference.
+    static LENT: std::cell::RefCell<std::collections::HashSet<String>> =
+        std::cell::RefCell::new(std::collections::HashSet::new());
+}
+
+thread_local! {
+    static PROJECT: std::cell::RefCell<Vec<Module>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Rust path of an IRQ struct, `S` or `module.S`; a variant payload `E::V`
@@ -1678,18 +1808,38 @@ fn result_type(f: &Function) -> String {
 }
 
 fn emit_function(f: &Function, out: &mut String) -> Result<(), CodegenError> {
-    let params = f
+    let owned_params = f
         .parameters
         .iter()
         .map(|(name, ty)| format!("__irq_{name}: {}", rust_type(ty)))
         .collect::<Vec<_>>()
         .join(", ");
+    let params = f
+        .parameters
+        .iter()
+        .map(|(name, ty)| {
+            if borrowed(ty) {
+                format!("__irq_{name}: &{}", rust_type(ty))
+            } else {
+                format!("__irq_{name}: {}", rust_type(ty))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    LENT.with(|l| {
+        *l.borrow_mut() = f
+            .parameters
+            .iter()
+            .filter(|(_, ty)| borrowed(ty))
+            .map(|(name, _)| name.clone())
+            .collect();
+    });
     let visibility = if f.public { "pub " } else { "" };
     let has_contracts = f.requires.is_some() || f.ensures.is_some();
     let body_name = if has_contracts {
         format!("__body_{}", f.name)
     } else {
-        format!("__irq_{}", f.name)
+        format!("__irqb_{}", f.name)
     };
 
     writeln!(out, "{FN_ALLOWS}").unwrap();
@@ -1726,11 +1876,46 @@ fn emit_function(f: &Function, out: &mut String) -> Result<(), CodegenError> {
     emit_block(&f.body, 1, out)?;
     writeln!(out, "}}").unwrap();
 
+    // The by-value entry point, for the runtime (main, routes, jobs).
+    let generic_names = if f.type_params.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "::<{}>",
+            f.type_params
+                .iter()
+                .map(|p| format!("IrqParam{p}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
+    let lent = f
+        .parameters
+        .iter()
+        .map(|(name, ty)| {
+            if borrowed(ty) {
+                format!("&__irq_{name}")
+            } else {
+                format!("__irq_{name}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    writeln!(out, "{FN_ALLOWS}").unwrap();
+    writeln!(
+        out,
+        "{visibility}fn __irq_{}{generics}({owned_params}) -> {} {{ __irqb_{}{generic_names}({lent}) }}",
+        f.name,
+        result_type(f),
+        f.name
+    )
+    .unwrap();
+
     if has_contracts {
         writeln!(out, "{FN_ALLOWS}").unwrap();
         writeln!(
             out,
-            "{visibility}fn __irq_{}{generics}({params}) -> {} {{",
+            "{visibility}fn __irqb_{}{generics}({params}) -> {} {{",
             f.name,
             result_type(f)
         )
@@ -1746,7 +1931,13 @@ fn emit_function(f: &Function, out: &mut String) -> Result<(), CodegenError> {
         let args = f
             .parameters
             .iter()
-            .map(|(name, _)| format!("__irq_{name}.clone()"))
+            .map(|(name, ty)| {
+                if borrowed(ty) {
+                    format!("__irq_{name}")
+                } else {
+                    format!("__irq_{name}.clone()")
+                }
+            })
             .collect::<Vec<_>>()
             .join(", ");
         writeln!(out, "    let __tmp_outcome = {body_name}({args})?;").unwrap();
@@ -1970,7 +2161,11 @@ fn emit_fallible(expr: &Expression) -> Result<String, CodegenError> {
             callee,
             arguments,
             fallible: true,
-        } => Ok(format!("{}({})?", fn_path(callee), emit_args(arguments)?)),
+        } => Ok(format!(
+            "{}({})?",
+            fn_path(callee),
+            emit_args(callee, arguments)?
+        )),
         ExpressionKind::Builtin { name, left, right } => {
             let ty = rust_type(&left.ty);
             let l = emit_expr(left)?;
@@ -2018,12 +2213,21 @@ fn emit_fallible(expr: &Expression) -> Result<String, CodegenError> {
     }
 }
 
-fn emit_args(arguments: &[Expression]) -> Result<String, CodegenError> {
-    Ok(arguments
-        .iter()
-        .map(emit_expr)
-        .collect::<Result<Vec<_>, _>>()?
-        .join(", "))
+fn emit_args(callee: &str, arguments: &[Expression]) -> Result<String, CodegenError> {
+    let flags = BORROWS.with(|b| b.borrow().get(callee).cloned());
+    let mut out = Vec::with_capacity(arguments.len());
+    for (i, argument) in arguments.iter().enumerate() {
+        let lend = match &flags {
+            Some(flags) => flags.get(i).copied().unwrap_or(false),
+            None => borrowed(&argument.ty),
+        };
+        out.push(if lend {
+            emit_borrow(argument)?
+        } else {
+            emit_expr(argument)?
+        });
+    }
+    Ok(out.join(", "))
 }
 
 fn emit_expr(expr: &Expression) -> Result<String, CodegenError> {
@@ -2097,15 +2301,19 @@ fn emit_expr(expr: &Expression) -> Result<String, CodegenError> {
             ExpressionKind::Local(name) => format!("__irq_{name}.0.clone()"),
             _ => format!("({}).0.clone()", emit_expr(value)?),
         }),
-        ExpressionKind::Field { value, field } => Ok(match &value.kind {
+        ExpressionKind::Field { value, field } => Ok(match place(value) {
             // Read the field without cloning the whole struct.
-            ExpressionKind::Local(name) => format!("__irq_{name}.__irq_{field}.clone()"),
-            _ => format!("({}).__irq_{field}.clone()", emit_expr(value)?),
+            Some(base) => format!("{base}.__irq_{field}.clone()"),
+            None => format!("({}).__irq_{field}.clone()", emit_expr(value)?),
         }),
         ExpressionKind::List(elements) => Ok(format!(
             "{{ let __tmp_list: {} = vec![{}]; __tmp_list }}",
             rust_type(&expr.ty),
-            emit_args(elements)?
+            elements
+                .iter()
+                .map(emit_expr)
+                .collect::<Result<Vec<_>, _>>()?
+                .join(", ")
         )),
         ExpressionKind::Intrinsic {
             name,
@@ -2153,7 +2361,11 @@ fn emit_expr(expr: &Expression) -> Result<String, CodegenError> {
             callee,
             arguments,
             fallible: false,
-        } => Ok(format!("{}({})?", fn_path(callee), emit_args(arguments)?)),
+        } => Ok(format!(
+            "{}({})?",
+            fn_path(callee),
+            emit_args(callee, arguments)?
+        )),
         ExpressionKind::Convert {
             value,
             fallible: false,
@@ -2424,9 +2636,25 @@ fn emit_str_ref(expr: &Expression, owned: &str) -> String {
 }
 
 fn emit_borrow(expr: &Expression) -> Result<String, CodegenError> {
+    match place(expr) {
+        Some(path) => Ok(format!("&{path}")),
+        None => Ok(format!("&({})", emit_expr(expr)?)),
+    }
+}
+
+/// The Rust place of a local or of a field of one (`__irq_w.__irq_a`), which can
+/// be borrowed or read without copying what holds it.
+fn place(expr: &Expression) -> Option<String> {
     match &expr.kind {
-        ExpressionKind::Local(name) => Ok(format!("&__irq_{name}")),
-        _ => Ok(format!("&({})", emit_expr(expr)?)),
+        ExpressionKind::Local(name) => Some(if LENT.with(|l| l.borrow().contains(name)) {
+            format!("(*__irq_{name})")
+        } else {
+            format!("__irq_{name}")
+        }),
+        ExpressionKind::Field { value, field } => {
+            place(value).map(|base| format!("{base}.__irq_{field}"))
+        }
+        _ => None,
     }
 }
 
@@ -2835,6 +3063,19 @@ fn emit_intrinsic(name: &str, args: &[Expression], ty: &Type) -> Result<String, 
             emit_borrow(&args[0])?,
             emit_borrow(&args[1])?
         ),
+        "read_f32s" | "read_i32s" | "read_bytes" => format!(
+            "__rt_{name}({}, ({}).as_str(), {}, {})",
+            emit_borrow(&args[0])?,
+            emit_borrow(&args[1])?,
+            index(2)?,
+            index(3)?
+        ),
+        "file_size" => format!(
+            "__rt_file_size({}, ({}).as_str())",
+            emit_borrow(&args[0])?,
+            emit_borrow(&args[1])?
+        ),
+        "from_utf8" => format!("__rt_from_utf8({})", emit_borrow(&args[0])?),
         "write_text" => format!(
             "__rt_write_text({}, ({}).as_str(), ({}).as_str())",
             emit_borrow(&args[0])?,

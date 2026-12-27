@@ -357,6 +357,7 @@ test "name"          # §22، بنفس الملف
 | `every` |  |  |  |
 | `execute` | `DbError` |  | `db` |
 | `exp` |  |  |  |
+| `file_size` | `NotFound` `Denied` `InvalidPath` | `fs` |  |
 | `filter` |  |  |  |
 | `first_where` |  |  |  |
 | `floor` |  |  |  |
@@ -364,6 +365,7 @@ test "name"          # §22، بنفس الملف
 | `format_f64` |  |  |  |
 | `format_time` |  |  |  |
 | `fragment` |  |  |  |
+| `from_utf8` | `InvalidData` |  |  |
 | `get` | `OutOfBounds` |  |  |
 | `has` |  |  |  |
 | `has_role` |  |  |  |
@@ -407,6 +409,9 @@ test "name"          # §22، بنفس الملف
 | `query_page` | `DbError` | `db` |  |
 | `range` |  |  |  |
 | `read_all` | `IoError` `InvalidData` | `io` |  |
+| `read_bytes` | `NotFound` `Denied` `InvalidPath` `InvalidData` | `fs` |  |
+| `read_f32s` | `NotFound` `Denied` `InvalidPath` `InvalidData` | `fs` |  |
+| `read_i32s` | `NotFound` `Denied` `InvalidPath` `InvalidData` | `fs` |  |
 | `read_line` | `IoError` `InvalidData` | `io` |  |
 | `read_secret` |  | `secrets` |  |
 | `read_text` | `NotFound` `Denied` `InvalidPath` `InvalidData` | `fs` |  |
