@@ -1,5 +1,6 @@
 mod memory
 use llm
+use train
 
 # The narrator: an exact memory of the training text beside the small model.
 #
@@ -143,6 +144,46 @@ pub fn recall(m: Memory, xs: list<i64>, end: u64, room: u64, target: i64) -> Hit
           let b: u64 = bound(m.keys, a, hi, base + target + 1)
           return Hit(order: k + 1, count: signed(b - a), total: signed(hi - lo), from: lo, to: hi)
     return Hit(order: 0, count: 0, total: 0, from: 0, to: 0)
+
+# The same, for a position of the text the memory was built from, without
+# counting that position itself (leave one out): what the memory would say
+# had it not seen this very occurrence. Orders seen only here are skipped.
+# Also gives how decisive the rest is (its top share).
+pub fn recall_without(m: Memory, xs: list<i64>, end: u64, room: u64, target: i64) -> Hit
+  body:
+    let mut k: u64 = len(m.orders)
+    while k > 0:
+      k = k - 1
+      let n: u64 = uv(m.orders, k)
+      if n <= room:
+        let base: i64 = context_hash(xs, end, n) * 2048
+        let s: u64 = uv(m.starts, k)
+        let e: u64 = uv(m.starts, k + 1)
+        let lo: u64 = bound(m.keys, s, e, base)
+        let hi: u64 = bound(m.keys, lo, e, base + 2048)
+        if hi > lo + 1:
+          let a: u64 = bound(m.keys, lo, hi, base + target)
+          let b: u64 = bound(m.keys, a, hi, base + target + 1)
+          let count: u64 = (b - a) - min(b - a, 1)
+          return Hit(order: k + 1, count: signed(count), total: signed(hi - lo - 1), from: lo, to: hi)
+    return Hit(order: 0, count: 0, total: 0, from: 0, to: 0)
+
+# How decisive a leave-one-out hit is: the top share once one occurrence of
+# `target` is taken away.
+fn peak_without(m: Memory, hit: Hit, target: i64) -> f64
+  body:
+    if hit.total <= 0:
+      return 0.0
+    let mut top: u64 = 0
+    let mut i: u64 = hit.from
+    while i < hit.to:
+      let j: u64 = bound(m.keys, i, hit.to, iv(m.keys, i) + 1)
+      let mut c: u64 = j - i
+      if iv(m.keys, i) % 2048 == target:
+        c = c - 1
+      top = max(top, c)
+      i = j
+    return to_f64(top) / to_f64(hit.total)
 
 # The memory's distribution of the next token over the vocabulary, from the
 # table range of a hit.
@@ -508,6 +549,89 @@ pub fn evaluate(d: Dir, model: str, tokens_file: str, orders: list<u64>, indepen
     return ok(Report(tokens: n - half, model: model_loss / tested, memory: memory_loss / tested, mixed: mixed_loss / tested, gated: gated_loss / tested, weights: weights, gate: gw, share: share, model_by_order: mean_model, gated_by_order: mean_gated))
 
 # ---------------------------------------------------------------------------
+# Training the model beside the memory
+#
+# The model is trained on the loss of the mixture it will be used in: at
+# each position the gate weighs the memory (leave-one-out, so it cannot see
+# the answer) against the model. Where the memory already knows the next
+# token, the model's gradient shrinks; its few parameters go to what the
+# memory cannot give: the language itself. `gate_weights` come from
+# `evaluate` on a model trained alone; the model's own confidence is left
+# out of the gate here (taken as 0), so the gate stays fixed while the model
+# learns. `blend` (0 to 1) is the share of the mixture's loss; the rest is
+# the model's own loss, so it still learns some of what the memory knows.
+# Otherwise as `train.fit`.
+pub fn fit_beside(d: Dir, log: Stderr, clock: Clock, tokens_file: str, out: str, vocab: u64, dim: u64, layers: u64, heads: u64, hidden: u64, seq: u64, batch: u64, steps: u64, lr: dec, seed: i64, orders: list<u64>, gate_weights: list<f64>, blend: dec) -> f64 | err(NotFound, Denied, InvalidPath, IoError, InvalidData)
+  reads: fs, io, clock
+  writes: fs, io
+  body:
+    let c: train.Shape = train.shape(dim, hidden, layers, heads, vocab, seq)
+    let o: train.Layout = train.layout(c)
+    let size: u64 = try file_size(d, tokens_file)
+    let all: list<i64> = try read_i32s(d, tokens_file, 0, size / 4)
+    let held: u64 = len(all) - len(all) / 100
+    if held < seq + 2:
+      return err(InvalidData)
+    let m: Memory = build(all, held, orders, false)
+    let p: list<f64> = train.initial(c, seed)
+    let mut zeros: list<f64> = []
+    let mut z: u64 = 0
+    while z < o.total:
+      zeros = push(zeros, 0.0)
+      z = z + 1
+    let mut state: train.Adam = train.Adam(p: p, m: zeros, v: zeros)
+    try print(log, "parameters " + to_str(o.total) + ", tokens " + to_str(len(all)) + ", memory " + to_str(len(m.keys)) + "\n")
+    let mut r: i64 = max(1, seed % 2147483647)
+    let top: f64 = to_f64(lr)
+    let started: i64 = now_ms(clock)
+    let mut running: f64 = 0.0
+    let mut step: u64 = 0
+    while step < steps:
+      let mut g: list<f64> = []
+      let mut loss: f64 = 0.0
+      let mut b: u64 = 0
+      while b < batch:
+        r = llm.next_seed(r)
+        let start: u64 = match to_u64(r):
+          ok(v): v % (held - seq - 1)
+          err(e): 0
+        let mut pm: list<f64> = []
+        let mut lams: list<f64> = []
+        let mut k: u64 = 0
+        while k < seq:
+          let target: i64 = iv(all, start + k + 1)
+          let hit: Hit = recall_without(m, all, start + k, k + 1, target)
+          if hit.order == 0:
+            pm = push(pm, 0.0)
+            lams = push(lams, 0.0)
+          else:
+            pm = push(pm, to_f64(hit.count) / to_f64(hit.total))
+            lams = push(lams, gate(gate_weights, features(len(orders), hit.order, hit.total, peak_without(m, hit, target), 0.0)))
+          k = k + 1
+        let one: train.Grad = train.gradient_blend(c, state.p, train.window(all, start, seq + 1), pm, lams, to_f64(blend))
+        g = train.sum_grads(g, one.g)
+        loss = loss + one.loss
+        b = b + 1
+      let mut mean: list<f64> = []
+      for x in g:
+        mean = push(mean, x / to_f64(batch))
+      state = train.adam(state, mean, train.rate(top, step, steps), step + 1)
+      loss = loss / to_f64(batch)
+      if step == 0:
+        running = loss
+      else:
+        running = 0.95 * running + 0.05 * loss
+      step = step + 1
+      if step % 10 == 0 or step == steps:
+        let seconds: f64 = to_f64(now_ms(clock) - started) / 1000.0
+        let speed: f64 = to_f64(step * batch * seq) / max(seconds, 0.001)
+        try print(log, "step " + to_str(step) + " mixed loss " + train.text_f64(running) + " tokens/s " + format_f64(speed, 0) + "\n")
+      if step % 100 == 0 or step == steps:
+        try train.save(d, out, c, state.p)
+        try print(log, "saved; held-out loss of the model alone " + train.text_f64(train.held_out_loss(c, state.p, all, held, 8)) + "\n")
+    return ok(train.held_out_loss(c, state.p, all, held, 16))
+
+# ---------------------------------------------------------------------------
 # Speaking with an isnad
 
 pub struct Spoken
@@ -684,6 +808,21 @@ test "an independent memory counts a phrase once per paragraph"
     assert(h.count == 1)
     assert(h.total == 2)
 
+test "leaving one out does not count the occurrence itself"
+  body:
+    # "a b c" twice and "a b d" once: at the first "a b", without itself,
+    # c follows once and d once.
+    let all: list<i64> = [1, 10, 11, 12, 10, 11, 12, 10, 11, 13]
+    let m: Memory = build(all, len(all), [2], false)
+    let h: Hit = recall_without(m, all, 2, 2, 12)
+    assert(h.count == 1)
+    assert(h.total == 2)
+    assert(peak_without(m, h, 12) == 0.5)
+    # A context seen only once is not recalled at all.
+    let only: list<i64> = [1, 10, 11, 12]
+    let m2: Memory = build(only, len(only), [2], false)
+    assert(recall_without(m2, only, 2, 2, 12).order == 0)
+
 test "with too little context nothing is recalled"
   body:
     let all: list<i64> = [1, 10, 11, 12]
@@ -696,3 +835,40 @@ test "the weights follow which source predicts better"
     let w: list<f64> = fit_weights([1, 1, 0], [0.9, 0.8, 0.0], [0.1, 0.1, 0.5], 3, 1)
     assert(fv(w, 1) > 0.8)
     assert(fv(w, 0) == 0.0)
+
+# The share of positions whose longest match is each order: on `count`
+# training positions with leave-one-out (as `fit_beside` sees them), and on
+# the held-out text (as `evaluate` does), both with 64 tokens of window.
+pub fn match_shares(d: Dir, tokens_file: str, orders: list<u64>, count: u64) -> list<list<f64>> | err(NotFound, Denied, InvalidPath, InvalidData)
+  reads: fs
+  body:
+    let size: u64 = try file_size(d, tokens_file)
+    let all: list<i64> = try read_i32s(d, tokens_file, 0, size / 4)
+    let held: u64 = len(all) - len(all) / 100
+    let m: Memory = build(all, held, orders, false)
+    let mut seen: list<f64> = []
+    let mut fresh: list<f64> = []
+    let mut b: u64 = 0
+    while b <= len(orders):
+      seen = push(seen, 0.0)
+      fresh = push(fresh, 0.0)
+      b = b + 1
+    let mut i: u64 = 0
+    while i < count:
+      let p: u64 = 1000 + (held - 2000) / count * i
+      let room: u64 = i % 64 + 1
+      let o: u64 = recall_without(m, all, p, room, iv(all, p + 1)).order
+      match set(seen, o, fv(seen, o) + 1.0 / to_f64(count)):
+        ok(x):
+          seen = x
+        err(e):
+          pass
+      let q: u64 = held + (len(all) - held - 2) / count * i
+      let o2: u64 = recall(m, all, q, room, iv(all, q + 1)).order
+      match set(fresh, o2, fv(fresh, o2) + 1.0 / to_f64(count)):
+        ok(x):
+          fresh = x
+        err(e):
+          pass
+      i = i + 1
+    return ok([seen, fresh])

@@ -20,6 +20,10 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
   regular model 3.5 times larger trained for the same time (7.06), and
   every copied span is traced to its paragraph and counted across independent paragraphs.
   The match length also tells when the model is likely wrong.
+- **Training beside the memory** (`memory.fit_beside`, `train.gradient_blend`): the model
+  trained on the loss of its mixture with the memory (leave-one-out, gradient checked for
+  every parameter). A negative result, recorded in the study: the full mixture loss made
+  the mix worse (1.589 against 1.527) and a half blend tied (1.526).
 - **Training in IRQ** ([`irq-ai/engine/train.irq`](irq-ai/engine/train.irq)). It learns a
   byte-pair vocabulary from text (`learn_vocab`), turns text into tokens
   (`encode_corpus`), and trains the same model the engine runs (`fit`): backpropagation

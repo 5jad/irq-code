@@ -106,6 +106,19 @@ fn the_gradient_matches_finite_differences_for_every_parameter() {
     let gap = run_project(&dir, &["train", "gradient_check", "1"]);
     assert_eq!(gap["status"], "ok", "{gap}");
     assert!(gap["value"].as_f64().unwrap() < 1e-6, "{gap}");
+    // The loss of a mixture with the memory, as `memory.fit_beside` trains.
+    let mixed = run_project(
+        &dir,
+        &[
+            "train",
+            "mixed_check",
+            "1",
+            "[0.5,0.0,0.9,0.2]",
+            "[0.3,0.0,0.8,0.5]",
+        ],
+    );
+    assert_eq!(mixed["status"], "ok", "{mixed}");
+    assert!(mixed["value"].as_f64().unwrap() < 1e-6, "{mixed}");
 }
 
 #[test]

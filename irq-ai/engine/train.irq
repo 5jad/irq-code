@@ -585,6 +585,21 @@ fn acts_of(xs: list<Acts>, l: u64) -> Acts
 # of the parameters.
 pub fn gradient(c: Shape, p: list<f64>, tokens: list<i64>) -> Grad
   body:
+    return gradient_mixed(c, p, tokens, [], [])
+
+# The gradient of the loss of a mixture: at position t the next token has
+# probability λ[t]·pm[t] + (1 − λ[t])·model, where pm[t] is another
+# predictor's probability of the true next token. The other predictor and λ
+# are fixed (empty lists: λ = 0); only the model learns, and it learns most
+# where the other predictor is weak: the gradient of each position is the
+# usual one scaled by the model's share of the mixture's probability.
+pub fn gradient_mixed(c: Shape, p: list<f64>, tokens: list<i64>, pm: list<f64>, lams: list<f64>) -> Grad
+  body:
+    return gradient_blend(c, p, tokens, pm, lams, 1.0)
+
+# The gradient of blend × the mixture's loss + (1 − blend) × the model's own.
+pub fn gradient_blend(c: Shape, p: list<f64>, tokens: list<i64>, pm: list<f64>, lams: list<f64>, blend: f64) -> Grad
+  body:
     let o: Layout = layout(c)
     let n: u64 = len(tokens) - 1
     let d: u64 = c.dim
@@ -627,14 +642,18 @@ pub fn gradient(c: Shape, p: list<f64>, tokens: list<i64>) -> Grad
       while j2 < c.vocab:
         total = total + exp(fv(logits, t2 * c.vocab + j2) - top)
         j2 = j2 + 1
+      let pt: f64 = exp(fv(logits, t2 * c.vocab + target) - top) / total
+      let lam: f64 = fv(lams, t2)
+      let mix: f64 = lam * fv(pm, t2) + (1.0 - lam) * pt
+      let share: f64 = blend * (1.0 - lam) * pt / max(mix, 1e-300) + (1.0 - blend)
+      loss = loss + blend * nll(mix) + (1.0 - blend) * nll(pt)
       let mut j3: u64 = 0
       while j3 < c.vocab:
         let pr: f64 = exp(fv(logits, t2 * c.vocab + j3) - top) / total
         if j3 == target:
-          dlog = push(dlog, (pr - 1.0) / to_f64(n))
-          loss = loss + nll(pr)
+          dlog = push(dlog, share * (pr - 1.0) / to_f64(n))
         else:
-          dlog = push(dlog, pr / to_f64(n))
+          dlog = push(dlog, share * pr / to_f64(n))
         j3 = j3 + 1
       t2 = t2 + 1
     # Back through the classifier (the embedding) and the final norm.
@@ -801,7 +820,7 @@ pub fn adam(s: Adam, g: list<f64>, lr: f64, step: u64) -> Adam
 
 # The learning rate at a step: up over the first 2% of the steps, then down
 # along a cosine to a tenth.
-fn rate(top: f64, step: u64, steps: u64) -> f64
+pub fn rate(top: f64, step: u64, steps: u64) -> f64
   body:
     let warm: u64 = max(1, steps / 50)
     if step < warm:
@@ -809,7 +828,7 @@ fn rate(top: f64, step: u64, steps: u64) -> f64
     let done: f64 = to_f64(step - warm) / to_f64(max(1, steps - warm))
     return top * (0.1 + 0.45 * (1.0 + cos(3.141592653589793 * done)))
 
-fn window(all: list<i64>, start: u64, n: u64) -> list<i64>
+pub fn window(all: list<i64>, start: u64, n: u64) -> list<i64>
   body:
     let mut out: list<i64> = []
     let mut i: u64 = 0
@@ -818,14 +837,14 @@ fn window(all: list<i64>, start: u64, n: u64) -> list<i64>
       i = i + 1
     return out
 
-fn sum_grads(a: list<f64>, b: list<f64>) -> list<f64>
+pub fn sum_grads(a: list<f64>, b: list<f64>) -> list<f64>
   body:
     if len(a) == 0:
       return b
     return plus(a, b)
 
 # The mean loss on `count` windows of the held-out tokens, spread evenly.
-fn held_out_loss(c: Shape, p: list<f64>, all: list<i64>, from: u64, count: u64) -> f64
+pub fn held_out_loss(c: Shape, p: list<f64>, all: list<i64>, from: u64, count: u64) -> f64
   body:
     let room: u64 = len(all) - from - c.seq - 1
     let mut total: f64 = 0.0
@@ -836,7 +855,7 @@ fn held_out_loss(c: Shape, p: list<f64>, all: list<i64>, from: u64, count: u64) 
       i = i + 1
     return total / to_f64(max(1, count))
 
-fn text_f64(x: f64) -> str
+pub fn text_f64(x: f64) -> str
   body:
     return format_f64(x, 3)
 
@@ -1151,12 +1170,21 @@ fn tiny() -> Shape
 # matters).
 pub fn gradient_check(stride: u64) -> f64
   body:
+    return mixed_check(stride, [], [])
+
+# The same, for the loss of a mixture with fixed other probabilities.
+pub fn mixed_check(stride: u64, pm: list<f64>, lams: list<f64>) -> f64
+  body:
+    return blend_check(stride, pm, lams, 1.0)
+
+pub fn blend_check(stride: u64, pm: list<f64>, lams: list<f64>, blend: f64) -> f64
+  body:
     let c: Shape = tiny()
     let mut big: list<f64> = []
     for x in initial(c, 11):
       big = push(big, x * 10.0)
     let tokens: list<i64> = [1, 3, 2, 6, 3]
-    let g: list<f64> = gradient(c, big, tokens).g
+    let g: list<f64> = gradient_blend(c, big, tokens, pm, lams, blend).g
     if len(g) != len(big):
       return 1.0
     let h: f64 = 0.000001
@@ -1175,7 +1203,7 @@ pub fn gradient_check(stride: u64) -> f64
           down = u
         err(e):
           pass
-      let numeric: f64 = (gradient(c, up, tokens).loss - gradient(c, down, tokens).loss) / (2.0 * h)
+      let numeric: f64 = (gradient_blend(c, up, tokens, pm, lams, blend).loss - gradient_blend(c, down, tokens, pm, lams, blend).loss) / (2.0 * h)
       let size: f64 = max(max(fv(g, i), 0.0 - fv(g, i)), 1.0)
       worst = max(worst, max(numeric - fv(g, i), fv(g, i) - numeric) / size)
       i = i + max(stride, 1)
@@ -1196,6 +1224,11 @@ test "the gradient agrees with finite differences"
   body:
     # Every 13th parameter here; `gradient_check` (compiled) checks them all.
     assert(gradient_check(13) < 0.000001)
+
+test "the gradient of a mixture agrees with finite differences"
+  body:
+    assert(mixed_check(13, [0.5, 0.0, 0.9, 0.2], [0.3, 0.0, 0.8, 0.5]) < 0.000001)
+    assert(blend_check(13, [0.5, 0.0, 0.9, 0.2], [0.3, 0.0, 0.8, 0.5], 0.5) < 0.000001)
 
 test "Adam moves a parameter against its gradient"
   body:
