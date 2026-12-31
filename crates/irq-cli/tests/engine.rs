@@ -245,6 +245,35 @@ fn a_model_trained_in_irq_learns_arabic_and_runs_in_the_engine() {
     let model = value["model"].as_f64().unwrap();
     let gated = value["gated"].as_f64().unwrap();
     assert!(gated < model, "{report}");
+    // The running narrator of the text read so far, alone. The model knows
+    // this repetitive text already, so the gate must at least not hurt.
+    let sources = run_project(
+        &dir,
+        &[
+            "memory",
+            "evaluate_sources",
+            d,
+            "model.bin",
+            "tokens.bin",
+            "20",
+            "true",
+            "false",
+            "",
+            "",
+            orders,
+            "4000",
+        ],
+    );
+    assert_eq!(sources["status"], "ok", "{sources}");
+    assert!(
+        sources["value"]["gated"].as_f64().unwrap()
+            < sources["value"]["model"].as_f64().unwrap() + 0.01,
+        "{sources}"
+    );
+    assert!(
+        sources["value"]["near_share"].as_f64().unwrap() > 0.5,
+        "{sources}"
+    );
     let gate = value["gate"].to_string();
     let spoken = run_project(
         &dir,

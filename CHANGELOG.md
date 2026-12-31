@@ -20,6 +20,12 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
   regular model 3.5 times larger trained for the same time (7.06), and
   every copied span is traced to its paragraph and counted across independent paragraphs.
   The match length also tells when the model is likely wrong.
+- **Several narrators** (`memory.evaluate_sources`): a running memory of the text read
+  so far (each token added after it is predicted), a memory of the nearby text and one of
+  everything, weighed by a softmax gate (with one narrator, exactly the earlier gate). All
+  three together beat each alone on both kinds of text: perplexity 6.05 to 4.36 on the
+  text near the training text and 65 to 14.7 on distant text. The running memory alone
+  gives back what nearness gave, by reading the text before.
 - **A memory 32 times larger** (`memory.evaluate_from`): on random paragraphs of a part
   of Arabic Wikipedia that no memory holds, perplexity falls with the memory's size, with no
   training: 65 for the model alone, 45 with the original memory, 17 with a memory of 100
