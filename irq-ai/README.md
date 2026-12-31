@@ -73,7 +73,8 @@ vocabulary, the tokens, and the weights by backpropagation and Adam.
 trained on Arabic Wikipedia: it writes grammatical Arabic, with invented facts.
 [`engine/memory.irq`](engine/memory.irq) puts an exact memory of the training text
 beside it, weighed by a learned gate, and traces every copied span to its paragraph:
-perplexity 24% lower ([the study](../docs/ai/mizan-small.md)).
+perplexity 24% lower on text near the training text, and 74% lower (65 to 17) on distant
+text with a memory of 100 million tokens, without training ([the study](../docs/ai/mizan-small.md)).
 
 ## Settings
 

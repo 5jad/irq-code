@@ -20,6 +20,12 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
   regular model 3.5 times larger trained for the same time (7.06), and
   every copied span is traced to its paragraph and counted across independent paragraphs.
   The match length also tells when the model is likely wrong.
+- **A memory 32 times larger** (`memory.evaluate_from`): on random paragraphs of a part
+  of Arabic Wikipedia that no memory holds, perplexity falls with the memory's size, with no
+  training: 65 for the model alone, 45 with the original memory, 17 with a memory of 100
+  million tokens. On the original held-out text, which neighbours the training text, a larger
+  memory does slightly worse: part of the first gain came from that nearness, as the study
+  now says.
 - **Training beside the memory** (`memory.fit_beside`, `train.gradient_blend`): the model
   trained on the loss of its mixture with the memory (leave-one-out, gradient checked for
   every parameter). A negative result, recorded in the study: the full mixture loss made

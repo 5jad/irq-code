@@ -440,12 +440,28 @@ fn fit_weights(orders: list<u64>, pm: list<f64>, pn: list<f64>, upto: u64, bucke
 pub fn evaluate(d: Dir, model: str, tokens_file: str, orders: list<u64>, independent: bool, count: u64) -> Report | err(NotFound, Denied, InvalidPath, InvalidData)
   reads: fs
   body:
+    let r: Report = try evaluate_from(d, model, tokens_file, "", 1, orders, independent, count)
+    return ok(r)
+
+# The same, with the memory built from all of `memory_file` instead (empty:
+# the text of `tokens_file` before the held-out part): to measure memories of
+# different sizes on the same held-out text, the last `percent`% of
+# `tokens_file`. `memory_file` must not hold the held-out text.
+pub fn evaluate_from(d: Dir, model: str, tokens_file: str, memory_file: str, percent: u64, orders: list<u64>, independent: bool, count: u64) -> Report | err(NotFound, Denied, InvalidPath, InvalidData)
+  reads: fs
+  body:
     let c: llm.Config = try llm.config(d, model)
     let w: llm.Weights = try llm.weights(d, model, c)
     let size: u64 = try file_size(d, tokens_file)
     let all: list<i64> = try read_i32s(d, tokens_file, 0, size / 4)
-    let held: u64 = len(all) - len(all) / 100
-    let m: Memory = build(all, held, orders, independent)
+    let held: u64 = len(all) - len(all) * min(percent, 100) / 100
+    let mut m: Memory = Memory(orders: orders, keys: [], starts: [])
+    if memory_file == "":
+      m = build(all, held, orders, independent)
+    else:
+      let msize: u64 = try file_size(d, memory_file)
+      let text: list<i64> = try read_i32s(d, memory_file, 0, msize / 4)
+      m = build(text, len(text), orders, independent)
     let mut ord: list<u64> = []
     let mut bk: list<u64> = []
     let mut feats: list<f64> = []
