@@ -17,13 +17,22 @@ use train
 # in one article is one source; a phrase found in a hundred articles is
 # mutawatir. `evaluate` measures both.
 #
-# Contexts are hashed to 40 bits; a table holds hash × 2048 + next token,
-# sorted, so a count is two binary searches.
+# Two indexes of the same text answer the same questions:
+#
+# - tables: contexts are hashed to 40 bits; a table per context length holds
+#   hash × 2048 + next token, sorted, so a count is two binary searches.
+#   64 bytes per token for 8 lengths.
+# - a suffix array: the start of every suffix of the text, sorted by the
+#   suffix's first `cap` tokens. The occurrences of a context are one range
+#   of it, and within the range its continuations are sorted too. 8 bytes per
+#   token (the text and the array as u32), for any length up to `cap`.
 
 pub struct Memory
   orders: list<u64>
   keys: list<i64>
   starts: list<u64>
+  text: list<u32>
+  sa: list<u32>
 
 fn fv(xs: list<f64>, i: u64) -> f64
   body:
@@ -102,7 +111,7 @@ pub fn build(all: list<i64>, upto: u64, orders: list<u64>, independent: bool) ->
       for k in sort(table):
         keys = push(keys, k)
     starts = push(starts, len(keys))
-    return Memory(orders: orders, keys: keys, starts: starts)
+    return Memory(orders: orders, keys: keys, starts: starts, text: [], sa: [])
 
 # The first place in xs[from..to] (sorted) not below v.
 fn bound(xs: list<i64>, from: u64, to: u64, v: i64) -> u64
@@ -129,6 +138,8 @@ pub struct Hit
 
 pub fn recall(m: Memory, xs: list<i64>, end: u64, room: u64, target: i64) -> Hit
   body:
+    if len(m.sa) > 0:
+      return recall_sa(m, xs, end, room, target)
     let mut k: u64 = len(m.orders)
     while k > 0:
       k = k - 1
@@ -144,6 +155,222 @@ pub fn recall(m: Memory, xs: list<i64>, end: u64, room: u64, target: i64) -> Hit
           let b: u64 = bound(m.keys, a, hi, base + target + 1)
           return Hit(order: k + 1, count: signed(b - a), total: signed(hi - lo), from: lo, to: hi)
     return Hit(order: 0, count: 0, total: 0, from: 0, to: 0)
+
+# ---------------------------------------------------------------------------
+# The suffix array
+
+fn wide(v: u32) -> u64
+  body:
+    return to_u64(v)
+
+fn narrow(v: i64) -> u32
+  body:
+    match to_u32(v):
+      ok(x):
+        return x
+      err(e):
+        return 0
+
+pub fn empty(orders: list<u64>) -> Memory
+  body:
+    return Memory(orders: orders, keys: [], starts: [0], text: [], sa: [])
+
+fn u32_at(xs: list<u32>, i: u64) -> u64
+  body:
+    match get(xs, i):
+      ok(v):
+        return wide(v)
+      err(e):
+        return 0
+
+# The token at p, or −1 past the end (below every token).
+fn tok_at(text: list<u32>, p: u64) -> i64
+  body:
+    if p >= len(text):
+      return -1
+    match get(text, p):
+      ok(v):
+        return signed(wide(v))
+      err(e):
+        return -1
+
+# The sort key of suffix i when its first 2h tokens are being ordered: its
+# rank on the first h tokens, then the rank of the h after them (0 past the
+# end).
+fn pair_key(rank: list<u32>, i: u32, h: u64) -> i64
+  body:
+    let at: u64 = wide(i)
+    let first: i64 = signed(u32_at(rank, at))
+    let mut second: i64 = 0
+    if at + h < len(rank):
+      second = signed(u32_at(rank, at + h))
+    return first * 4294967296 + second
+
+# The suffix array of `tokens`, sorted by each suffix's first `cap` tokens
+# (prefix doubling: each pass sorts by twice as many tokens, using the ranks
+# of the pass before). Suffixes equal on their first `cap` tokens keep their
+# text order.
+pub fn suffix_array(tokens: list<u32>, cap: u64) -> list<u32> | err(Overflow, OutOfBounds)
+  body:
+    let n: u64 = len(tokens)
+    let mut rank: list<u32> = []
+    for t in tokens:
+      rank = push(rank, t + 1)
+    let mut sa: list<u32> = []
+    let mut i: u64 = 0
+    while i < n:
+      sa = push(sa, try to_u32(i))
+      i = i + 1
+    let mut h: u64 = 1
+    while h < cap:
+      sa = sort_by(sa, x => pair_key(rank, x, h))
+      let mut fresh: list<u32> = rank
+      let mut r: u32 = 0
+      let mut prev: i64 = -1
+      for x in sa:
+        let k: i64 = pair_key(rank, x, h)
+        if k != prev:
+          r = r + 1
+          prev = k
+        fresh = try set(fresh, wide(x), r)
+      rank = fresh
+      if wide(r) == n:
+        h = cap
+      else:
+        h = h * 2
+    return ok(sa)
+
+# Compares the first `n` tokens of the suffix at p with xs[start..start+n]:
+# −1 below, 0 equal, 1 above.
+fn compare_at(text: list<u32>, p: u64, xs: list<i64>, start: u64, n: u64) -> i64
+  body:
+    let mut j: u64 = 0
+    while j < n:
+      let a: i64 = tok_at(text, p + j)
+      let b: i64 = iv(xs, start + j)
+      if a < b:
+        return -1
+      if a > b:
+        return 1
+      j = j + 1
+    return 0
+
+# The first index in sa[from..to) whose suffix's first n tokens are not below
+# (`above` false) or are above (`above` true) xs[start..start+n].
+fn sa_bound(m: Memory, from: u64, to: u64, xs: list<i64>, start: u64, n: u64, above: bool) -> u64
+  body:
+    let mut lo: u64 = from
+    let mut hi: u64 = to
+    while lo < hi:
+      let mid: u64 = lo + (hi - lo) / 2
+      let c: i64 = compare_at(m.text, u32_at(m.sa, mid), xs, start, n)
+      if c < 0 or (above and c == 0):
+        lo = mid + 1
+      else:
+        hi = mid
+    return lo
+
+# Within a range whose suffixes share their first n tokens: the first index
+# whose token at offset n is not below v.
+fn next_bound(m: Memory, from: u64, to: u64, n: u64, v: i64) -> u64
+  body:
+    let mut lo: u64 = from
+    let mut hi: u64 = to
+    while lo < hi:
+      let mid: u64 = lo + (hi - lo) / 2
+      if tok_at(m.text, u32_at(m.sa, mid) + n) < v:
+        lo = mid + 1
+      else:
+        hi = mid
+    return lo
+
+# `recall` with the suffix array: the same answers as the tables (but for
+# hash collisions), for the longest order that occurs.
+fn recall_sa(m: Memory, xs: list<i64>, end: u64, room: u64, target: i64) -> Hit
+  body:
+    let mut k: u64 = len(m.orders)
+    while k > 0:
+      k = k - 1
+      let n: u64 = uv(m.orders, k)
+      if n <= room and n <= end + 1:
+        let start: u64 = end + 1 - n
+        let lo: u64 = sa_bound(m, 0, len(m.sa), xs, start, n, false)
+        let hi: u64 = sa_bound(m, lo, len(m.sa), xs, start, n, true)
+        # An occurrence at the very end of the text has no next token; it
+        # sorts first (past the end is below every token).
+        let mut from: u64 = lo
+        if hi > lo and u32_at(m.sa, lo) + n >= len(m.text):
+          from = lo + 1
+        if hi > from:
+          let a: u64 = next_bound(m, from, hi, n, target)
+          let b: u64 = next_bound(m, a, hi, n, target + 1)
+          return Hit(order: k + 1, count: signed(b - a), total: signed(hi - from), from: from, to: hi)
+    return Hit(order: 0, count: 0, total: 0, from: 0, to: 0)
+
+# A file of int32 values as u32, read a million at a time, so only the u32
+# copy is kept whole.
+fn read_u32s(d: Dir, file: str) -> list<u32> | err(NotFound, Denied, InvalidPath, InvalidData)
+  reads: fs
+  body:
+    let total: u64 = try file_size(d, file) / 4
+    let mut out: list<u32> = []
+    let mut at: u64 = 0
+    while at < total:
+      let count: u64 = min(1000000, total - at)
+      let chunk: list<i64> = try read_i32s(d, file, at * 4, count)
+      for t in chunk:
+        match to_u32(t):
+          ok(v):
+            out = push(out, v)
+          err(e):
+            return err(InvalidData)
+      at = at + count
+    return ok(out)
+
+# The memory of all of a token file: tables ("tables") or a suffix array
+# over the first 64 tokens of each suffix ("suffixes"). A suffix array saved
+# beside the file by `save_suffixes` (file + ".sa") is read instead of built:
+# then only the text and the array are in memory, 8 bytes per token.
+pub fn load(d: Dir, file: str, orders: list<u64>, index: str, independent: bool) -> Memory | err(NotFound, Denied, InvalidPath, InvalidData)
+  reads: fs
+  body:
+    if index != "suffixes":
+      let size: u64 = try file_size(d, file)
+      let all: list<i64> = try read_i32s(d, file, 0, size / 4)
+      return ok(build(all, len(all), orders, independent))
+    let text: list<u32> = try read_u32s(d, file)
+    if try path_exists(d, file + ".sa"):
+      let saved: list<u32> = try read_u32s(d, file + ".sa")
+      if len(saved) != len(text):
+        return err(InvalidData)
+      return ok(Memory(orders: orders, keys: [], starts: [0], text: text, sa: saved))
+    match suffix_array(text, 64):
+      ok(sa):
+        return ok(Memory(orders: orders, keys: [], starts: [0], text: text, sa: sa))
+      err(e):
+        return err(InvalidData)
+
+# Builds the suffix array of a token file once and saves it beside it
+# (file + ".sa", int32 values), for `load` to read on any machine. Gives the
+# number of suffixes.
+pub fn save_suffixes(d: Dir, file: str) -> u64 | err(NotFound, Denied, InvalidPath, IoError, InvalidData)
+  reads: fs
+  writes: fs
+  body:
+    let text: list<u32> = try read_u32s(d, file)
+    match suffix_array(text, 64):
+      ok(sa):
+        try write_bytes(d, file + ".sa", [])
+        let mut chunk: list<i64> = []
+        for x in sa:
+          chunk = push(chunk, signed(wide(x)))
+          if len(chunk) >= 1000000:
+            try append_i32s(d, file + ".sa", chunk)
+            chunk = []
+        try append_i32s(d, file + ".sa", chunk)
+        return ok(len(sa))
+      err(e):
+        return err(InvalidData)
 
 # The same, for a position of the text the memory was built from, without
 # counting that position itself (leave one out): what the memory would say
@@ -196,6 +423,19 @@ fn distribution(m: Memory, hit: Hit, vocab: u64) -> list<f64>
       v = v + 1
     if hit.total == 0:
       return out
+    if len(m.sa) > 0:
+      let n: u64 = uv(m.orders, hit.order - 1)
+      let mut a: u64 = hit.from
+      while a < hit.to:
+        let next: i64 = tok_at(m.text, u32_at(m.sa, a) + n)
+        let b: u64 = next_bound(m, a, hit.to, n, next + 1)
+        match set(out, unsigned(next), to_f64(b - a) / to_f64(hit.total)):
+          ok(o):
+            out = o
+          err(e):
+            pass
+        a = b
+      return out
     let mut i: u64 = hit.from
     while i < hit.to:
       let next: i64 = iv(m.keys, i) % 2048
@@ -215,6 +455,16 @@ fn peak(m: Memory, hit: Hit) -> f64
   body:
     if hit.total == 0:
       return 0.0
+    if len(m.sa) > 0:
+      let n: u64 = uv(m.orders, hit.order - 1)
+      let mut best: u64 = 0
+      let mut a: u64 = hit.from
+      while a < hit.to:
+        let next: i64 = tok_at(m.text, u32_at(m.sa, a) + n)
+        let b: u64 = next_bound(m, a, hit.to, n, next + 1)
+        best = max(best, b - a)
+        a = b
+      return to_f64(best) / to_f64(hit.total)
     let mut top: u64 = 0
     let mut i: u64 = hit.from
     while i < hit.to:
@@ -440,14 +690,14 @@ fn fit_weights(orders: list<u64>, pm: list<f64>, pn: list<f64>, upto: u64, bucke
 pub fn evaluate(d: Dir, model: str, tokens_file: str, orders: list<u64>, independent: bool, count: u64) -> Report | err(NotFound, Denied, InvalidPath, InvalidData)
   reads: fs
   body:
-    let r: Report = try evaluate_from(d, model, tokens_file, "", 1, orders, independent, count)
+    let r: Report = try evaluate_from(d, model, tokens_file, "", 1, orders, "tables", independent, count)
     return ok(r)
 
 # The same, with the memory built from all of `memory_file` instead (empty:
 # the text of `tokens_file` before the held-out part): to measure memories of
 # different sizes on the same held-out text, the last `percent`% of
 # `tokens_file`. `memory_file` must not hold the held-out text.
-pub fn evaluate_from(d: Dir, model: str, tokens_file: str, memory_file: str, percent: u64, orders: list<u64>, independent: bool, count: u64) -> Report | err(NotFound, Denied, InvalidPath, InvalidData)
+pub fn evaluate_from(d: Dir, model: str, tokens_file: str, memory_file: str, percent: u64, orders: list<u64>, index: str, independent: bool, count: u64) -> Report | err(NotFound, Denied, InvalidPath, InvalidData)
   reads: fs
   body:
     let c: llm.Config = try llm.config(d, model)
@@ -455,13 +705,11 @@ pub fn evaluate_from(d: Dir, model: str, tokens_file: str, memory_file: str, per
     let size: u64 = try file_size(d, tokens_file)
     let all: list<i64> = try read_i32s(d, tokens_file, 0, size / 4)
     let held: u64 = len(all) - len(all) * min(percent, 100) / 100
-    let mut m: Memory = Memory(orders: orders, keys: [], starts: [])
+    let mut m: Memory = empty(orders)
     if memory_file == "":
       m = build(all, held, orders, independent)
     else:
-      let msize: u64 = try file_size(d, memory_file)
-      let text: list<i64> = try read_i32s(d, memory_file, 0, msize / 4)
-      m = build(text, len(text), orders, independent)
+      m = try load(d, memory_file, orders, index, independent)
     let mut ord: list<u64> = []
     let mut bk: list<u64> = []
     let mut feats: list<f64> = []
@@ -743,7 +991,7 @@ fn fit_softmax_gate(feats: list<f64>, width: u64, sources: u64, pm: list<f64>, p
 # `near_share` is the share of tested tokens where the running narrator had
 # a match. With `per_paragraph`, the running narrator forgets at each
 # paragraph's start (BOS): each paragraph is its own conversation.
-pub fn evaluate_sources(d: Dir, model: str, tokens_file: str, percent: u64, near: bool, per_paragraph: bool, near_file: str, far_file: str, orders: list<u64>, count: u64) -> Sources | err(NotFound, Denied, InvalidPath, InvalidData)
+pub fn evaluate_sources(d: Dir, model: str, tokens_file: str, percent: u64, near: bool, per_paragraph: bool, near_file: str, far_file: str, orders: list<u64>, index: str, count: u64) -> Sources | err(NotFound, Denied, InvalidPath, InvalidData)
   reads: fs
   body:
     let c: llm.Config = try llm.config(d, model)
@@ -751,19 +999,15 @@ pub fn evaluate_sources(d: Dir, model: str, tokens_file: str, percent: u64, near
     let size: u64 = try file_size(d, tokens_file)
     let all: list<i64> = try read_i32s(d, tokens_file, 0, size / 4)
     let held: u64 = len(all) - len(all) * min(percent, 100) / 100
-    let mut fixed_near: Memory = Memory(orders: orders, keys: [], starts: [0])
+    let mut fixed_near: Memory = empty(orders)
     let mut has_near: bool = false
     if near_file != "":
-      let s1: u64 = try file_size(d, near_file)
-      let t1: list<i64> = try read_i32s(d, near_file, 0, s1 / 4)
-      fixed_near = build(t1, len(t1), orders, false)
+      fixed_near = try load(d, near_file, orders, index, false)
       has_near = true
-    let mut fixed_far: Memory = Memory(orders: orders, keys: [], starts: [0])
+    let mut fixed_far: Memory = empty(orders)
     let mut has_far: bool = false
     if far_file != "":
-      let s2: u64 = try file_size(d, far_file)
-      let t2: list<i64> = try read_i32s(d, far_file, 0, s2 / 4)
-      fixed_far = build(t2, len(t2), orders, false)
+      fixed_far = try load(d, far_file, orders, index, false)
       has_far = true
     let sources: u64 = 3
     let width: u64 = len(orders) + 4
@@ -1186,6 +1430,46 @@ test "the softmax gate learns to trust the narrator that is right"
     assert(fv(w, 1) > 1.0)
     let floor: f64 = -1.0
     assert(fv(w, 3) < floor)
+
+test "the suffix array orders every suffix"
+  body:
+    # b a n a n a, as 2 1 3 1 3 1: suffixes sorted are a, ana, anana, banana,
+    # na, nana: positions 5 3 1 0 4 2.
+    let text: list<u32> = [2, 1, 3, 1, 3, 1]
+    match suffix_array(text, 64):
+      ok(sa):
+        let want: list<u32> = [5, 3, 1, 0, 4, 2]
+        assert(sa == want)
+      err(e):
+        assert(false)
+
+test "the suffix array answers as the tables do"
+  body:
+    let all: list<i64> = [1, 10, 11, 12, 10, 11, 13, 1, 10, 11, 12, 10, 11]
+    let orders: list<u64> = [1, 2, 3]
+    let tables: Memory = build(all, len(all), orders, false)
+    let mut text: list<u32> = []
+    for t in all:
+      text = push(text, narrow(t))
+    match suffix_array(text, 64):
+      ok(sa):
+        let m: Memory = Memory(orders: orders, keys: [], starts: [0], text: text, sa: sa)
+        let targets: list<i64> = [10, 11, 12, 13]
+        let mut end: u64 = 0
+        while end < len(all):
+          for target in targets:
+            let room: u64 = min(3, end + 1)
+            let a: Hit = recall(tables, all, end, room, target)
+            let b: Hit = recall(m, all, end, room, target)
+            assert(a.order == b.order)
+            assert(a.count == b.count)
+            assert(a.total == b.total)
+            if a.total > 0:
+              assert(peak(tables, a) == peak(m, b))
+              assert(distribution(tables, a, 16) == distribution(m, b, 16))
+          end = end + 1
+      err(e):
+        assert(false)
 
 test "with too little context nothing is recalled"
   body:

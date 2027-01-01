@@ -20,6 +20,11 @@ The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
   regular model 3.5 times larger trained for the same time (7.06), and
   every copied span is traced to its paragraph and counted across independent paragraphs.
   The match length also tells when the model is likely wrong.
+- **A suffix array for the memory** (`memory.suffix_array`, `memory.save_suffixes`,
+  `index` in `evaluate_from` and `evaluate_sources`): the same answers as the hashed tables
+  (checked at every position) at 8 bytes per token instead of 64, built in IRQ by prefix
+  doubling. For 100 million tokens, built once in 87 seconds and saved, then read with a
+  peak of 1.57 GB instead of 13.29 GB, at the same speed and result.
 - **Several narrators** (`memory.evaluate_sources`): a running memory of the text read
   so far (each token added after it is predicted), a memory of the nearby text and one of
   everything, weighed by a softmax gate (with one narrator, exactly the earlier gate). All

@@ -261,6 +261,7 @@ fn a_model_trained_in_irq_learns_arabic_and_runs_in_the_engine() {
             "",
             "",
             orders,
+            "tables",
             "4000",
         ],
     );
@@ -274,6 +275,37 @@ fn a_model_trained_in_irq_learns_arabic_and_runs_in_the_engine() {
         sources["value"]["near_share"].as_f64().unwrap() > 0.5,
         "{sources}"
     );
+    // The suffix array, built and saved once, gives what the tables give. The
+    // memory is the text before the held-out last 1%.
+    let tokens = std::fs::read(dir.join("tokens.bin")).unwrap();
+    let count = tokens.len() / 4;
+    let held = count - count / 100;
+    std::fs::write(dir.join("memory.bin"), &tokens[..held * 4]).unwrap();
+    let saved = run_project(&dir, &["memory", "save_suffixes", d, "memory.bin"]);
+    assert_eq!(saved["status"], "ok", "{saved}");
+    let gated_with = |index: &str| {
+        let r = run_project(
+            &dir,
+            &[
+                "memory",
+                "evaluate_from",
+                d,
+                "model.bin",
+                "tokens.bin",
+                "memory.bin",
+                "1",
+                orders,
+                index,
+                "false",
+                "4000",
+            ],
+        );
+        assert_eq!(r["status"], "ok", "{r}");
+        r["value"]["gated"].as_f64().unwrap()
+    };
+    let tables = gated_with("tables");
+    let suffixes = gated_with("suffixes");
+    assert!((tables - suffixes).abs() < 1e-9, "{tables} {suffixes}");
     let gate = value["gate"].to_string();
     let spoken = run_project(
         &dir,
