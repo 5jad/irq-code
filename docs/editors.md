@@ -49,7 +49,7 @@ not on the Marketplace yet, so build it and install the `.vsix`:
 
 ```console
 $ cd editors/vscode && npm ci && npx @vscode/vsce package
-$ code --install-extension irq-0.10.0.vsix
+$ code --install-extension irq-1.0.0-rc.1.vsix
 ```
 
 Set `irq.path` if `irq` is not on your `PATH`. `npm test` checks the grammar with VS

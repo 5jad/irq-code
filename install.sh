@@ -4,7 +4,7 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/5jad/irq-code/main/install.sh | sh
 #
-# IRQ_VERSION=v0.10.0  a release tag (default: the latest release)
+# IRQ_VERSION=v1.0.0-rc.1  a release tag (default: the latest final release)
 # IRQ_INSTALL_DIR=dir  where `irq` goes (default: ~/.irq/bin)
 # IRQ_BASE_URL=url     where the release files are (for mirrors and tests)
 set -eu

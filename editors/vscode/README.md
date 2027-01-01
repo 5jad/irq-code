@@ -21,7 +21,7 @@ Support for `.irq` files:
 $ cd editors/vscode
 $ npm ci
 $ npx @vscode/vsce package
-$ code --install-extension irq-0.10.0.vsix
+$ code --install-extension irq-1.0.0-rc.1.vsix
 ```
 
 If `irq` is not on your `PATH`, set **IRQ: Path** (`irq.path`) to the program.

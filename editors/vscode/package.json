@@ -2,7 +2,7 @@
   "name": "irq",
   "displayName": "IRQ",
   "description": "The IRQ language: highlighting, and diagnostics, formatting, go to definition and hover from `irq lsp`.",
-  "version": "0.10.0",
+  "version": "1.0.0-rc.1",
   "publisher": "irq-lang",
   "license": "MIT OR Apache-2.0",
   "repository": { "type": "git", "url": "https://github.com/5jad/irq-code" },

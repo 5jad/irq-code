@@ -6,7 +6,7 @@
 hard to get silently wrong.**
 
 [![CI](https://github.com/5jad/irq-code/actions/workflows/ci.yml/badge.svg)](https://github.com/5jad/irq-code/actions/workflows/ci.yml)
-![version](https://img.shields.io/badge/version-0.10.0-blue)
+![version](https://img.shields.io/badge/version-1.0.0--rc.1-blue)
 ![rust](https://img.shields.io/badge/rust-1.88%2B-orange)
 ![unsafe](https://img.shields.io/badge/unsafe-forbidden-success)
 ![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-lightgrey)
@@ -78,7 +78,8 @@ curl -fsSL https://raw.githubusercontent.com/5jad/irq-code/main/install.sh | sh 
 irm https://raw.githubusercontent.com/5jad/irq-code/main/install.ps1 | iex          # Windows PowerShell
 ```
 
-`IRQ_VERSION=v0.10.0` picks a release, and `IRQ_INSTALL_DIR` picks the folder (default
+`IRQ_VERSION=v1.0.0-rc.1` picks a release (the default is the latest final release, which
+skips release candidates), and `IRQ_INSTALL_DIR` picks the folder (default
 `~/.irq/bin`). You can also download a binary from the
 [releases](https://github.com/5jad/irq-code/releases) page.
 
@@ -236,14 +237,16 @@ The compiler has no runtime dependencies beyond the Rust standard library (plus
 
 ## Status
 
-IRQ **0.9** is a public preview, before 1.0. The language may still change; changes are
-recorded in [`CHANGELOG.md`](CHANGELOG.md). 1.0 waits for the benchmark run on real models.
+IRQ **1.0.0-rc.1** is the first release candidate for 1.0. The language is what 1.0 is
+meant to freeze ([the compatibility policy](docs/release-1.0.md)); only fixes are planned
+before 1.0. The final 1.0 waits for the benchmark run on real models. Changes are recorded
+in [`CHANGELOG.md`](CHANGELOG.md).
 
 - **Works today:** everything described in the [guide](docs/guide.md): integers, `bool`,
   `str`, lists, key-ordered maps, structs, enums with exhaustive `match`, `opt<T>` instead
   of null, generics, new types (`type Email = str`), JSON, modules, explicit errors, contracts, capabilities for files, terminal,
   environment and clock, command-line programs, static verification of loop-free code,
-  formatter, LSP.
+  formatter, LSP, the `irq-web` framework.
 - **Not yet:** traits, tuples, `char`, `irq verify` for lists, strings and enums. See the [roadmap](TODO.md) and [the road to 1.0](docs/release-1.0.md).
 - **Security model:** file access is confined at the language level, not by an OS sandbox.
   Read [`docs/threat-model.md`](docs/threat-model.md) and [`SECURITY.md`](SECURITY.md).

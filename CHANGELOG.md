@@ -3,7 +3,18 @@
 Versions before 1.0 may change the language; each entry links the normative change.
 The current, consolidated specification is [`docs/spec.md`](docs/spec.md).
 
-## Unreleased
+## 1.0.0-rc.1 — 2027-01-01
+
+The first release candidate for 1.0. The language here is what 1.0 is meant to freeze
+under [the compatibility policy](docs/release-1.0.md); until 1.0 only fixes are planned.
+The four decisions that were open are settled without a breaking change
+([`docs/decisions-1.0.md`](docs/decisions-1.0.md)): `Result` and `parallel` stay reserved
+for 1.x, `check` is special only after a `type` line, and the generic bounds stay `Ordered`
+and `Number`. The final 1.0 waits for the benchmark on real models. Known gaps accepted for
+this candidate: the check-then-open race on files (TOCTOU) and no memory limit inside the
+language ([details](docs/release-1.0.md)). Release candidates are published as
+pre-releases, so the installers keep giving the latest final release unless
+`IRQ_VERSION=v1.0.0-rc.1` is set.
 
 - **A language-model inference engine written in IRQ** ([`irq-ai/engine/llm.irq`](irq-ai/engine/llm.irq)).
   It runs Llama-architecture models in the llama2.c format: the SentencePiece tokenizer

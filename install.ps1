@@ -3,7 +3,7 @@
 #
 #   irm https://raw.githubusercontent.com/5jad/irq-code/main/install.ps1 | iex
 #
-# $env:IRQ_VERSION      a release tag (default: the latest release)
+# $env:IRQ_VERSION      a release tag (default: the latest final release)
 # $env:IRQ_INSTALL_DIR  where irq.exe goes (default: %USERPROFILE%\.irq\bin)
 # $env:IRQ_BASE_URL     where the release files are (for mirrors and tests)
 $ErrorActionPreference = 'Stop'

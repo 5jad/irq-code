@@ -112,7 +112,9 @@ jobs:
         run: |
           tag="${GITHUB_REF_NAME}"
           prerelease=""
-          case "$tag" in v0.*) prerelease="--prerelease" ;; esac
+          # Before 1.0 and release candidates (v1.0.0-rc.1) are pre-releases, which
+          # `releases/latest` (and so the installers' default) skips.
+          case "$tag" in v0.* | v*-*) prerelease="--prerelease" ;; esac
           if gh release view "$tag" > /dev/null 2>&1; then
             # Made on GitHub ("Create a new release"): attach the binaries, and fill in
             # the notes only if the release has none.

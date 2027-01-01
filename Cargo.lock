@@ -423,7 +423,7 @@ dependencies = [
 
 [[package]]
 name = "irq"
-version = "0.10.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "image",
  "irq-ast",
@@ -446,11 +446,11 @@ dependencies = [
 
 [[package]]
 name = "irq-ast"
-version = "0.10.0"
+version = "1.0.0-rc.1"
 
 [[package]]
 name = "irq-check"
-version = "0.10.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "irq-ast",
  "irq-diagnostics",
@@ -459,7 +459,7 @@ dependencies = [
 
 [[package]]
 name = "irq-codegen-rust"
-version = "0.10.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "irq-ast",
  "irq-check",
@@ -469,14 +469,14 @@ dependencies = [
 
 [[package]]
 name = "irq-diagnostics"
-version = "0.10.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "irq-hir"
-version = "0.10.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "irq-ast",
  "irq-check",
@@ -485,7 +485,7 @@ dependencies = [
 
 [[package]]
 name = "irq-interp"
-version = "0.10.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "irq-ast",
  "irq-check",
@@ -498,14 +498,14 @@ dependencies = [
 
 [[package]]
 name = "irq-lexer"
-version = "0.10.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "irq-diagnostics",
 ]
 
 [[package]]
 name = "irq-parser"
-version = "0.10.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "irq-ast",
  "irq-check",
@@ -515,7 +515,7 @@ dependencies = [
 
 [[package]]
 name = "irq-playground"
-version = "0.10.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "irq-ast",
  "irq-check",
@@ -528,7 +528,7 @@ dependencies = [
 
 [[package]]
 name = "irq-project"
-version = "0.10.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "irq-ast",
  "irq-lexer",
@@ -538,7 +538,7 @@ dependencies = [
 
 [[package]]
 name = "irq-verify"
-version = "0.10.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "irq-ast",
  "irq-check",
@@ -548,7 +548,7 @@ dependencies = [
 
 [[package]]
 name = "irq-web"
-version = "0.10.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "argon2",
  "getrandom 0.4.3",

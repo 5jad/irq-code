@@ -8,7 +8,7 @@
 الخطأ الصامت.**
 
 [![CI](https://github.com/5jad/irq-code/actions/workflows/ci.yml/badge.svg)](https://github.com/5jad/irq-code/actions/workflows/ci.yml)
-![version](https://img.shields.io/badge/version-0.10.0-blue)
+![version](https://img.shields.io/badge/version-1.0.0--rc.1-blue)
 ![rust](https://img.shields.io/badge/rust-1.88%2B-orange)
 ![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-lightgrey)
 
@@ -138,17 +138,19 @@ irq interpret hello.irq greet IRQ   # نفس النتيجة بالمفسّر ا�
 
 ## الحالة
 
-IRQ في الإصدار **0.9**، وهو نسخة تجريبية عامة قبل 1.0. قد تتغير اللغة، وكل تغيير مسجل في
-[`CHANGELOG.md`](CHANGELOG.md). ينتظر 1.0 تشغيل الـbenchmark على نماذج حقيقية.
+IRQ في الإصدار **1.0.0-rc.1**، أول نسخة مرشّحة لـ1.0. اللغة هي اللي راح تتجمّد بـ1.0
+([سياسة التوافق](docs/release-1.0.md))، وقبل 1.0 بس إصلاحات. و1.0 النهائي ينتظر تشغيل
+الـbenchmark على نماذج حقيقية. كل تغيير مسجل في [`CHANGELOG.md`](CHANGELOG.md).
 
 - **يعمل الآن:**
   - الأعداد الصحيحة و`bool` و`str` والقوائم والـmaps المرتبة والـstructs والـenums مع `match` شامل، و`opt<T>` بدل `null`؛
   - الوحدات والأخطاء الصريحة والعقود؛
   - JSON، وقدرات الملفات والطرفية والبيئة والوقت، وبرامج سطر الأوامر (`irq build --bin`)؛
-  - إثبات الكود بلا حلقات؛
-  - المنسق وLSP.
-- **غير موجود بعد:** الأعداد العشرية، والـstructs العامة، والشبكة، والبيانات الثنائية،
-  وثوابت الحلقات في `irq verify`. انظر [خارطة الطريق](TODO.md).
+  - الأعداد العشرية (`dec` و`f64`)، والدوال والـstructs والـenums العامة، والأنواع الجديدة (`type Email = str`)؛
+  - إثبات الكود بـ`irq verify`، ومعه الحلقات؛
+  - المنسق وLSP، وإطار الويب `irq-web`.
+- **غير موجود بعد:** الـtraits، والـtuples، و`char`، و`irq verify` للقوائم والنصوص والـenums.
+  انظر [خارطة الطريق](TODO.md) و[الطريق إلى 1.0](docs/release-1.0.md).
 - **الأمان:** حصر الملفات على مستوى اللغة، لا sandbox على مستوى نظام التشغيل. اقرأ
   [`docs/threat-model.md`](docs/threat-model.md).
 
